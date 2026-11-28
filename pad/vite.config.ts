@@ -4,6 +4,7 @@ import { cp, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { defineConfig, type Plugin } from "vite";
+import { oneSanitizer } from "../packages/workspace-ui/build/one-sanitizer.ts";
 
 /**
  * Cross-origin isolation.
@@ -135,6 +136,7 @@ const SUGGEST = existsSync(new URL("./public/packages/ajar-complete.json", impor
 
 export default defineConfig({
   plugins: [isolation, vendorSdk],
+  resolve: { alias: [oneSanitizer()] },
   server: {
     port: 5175,
     strictPort: true,

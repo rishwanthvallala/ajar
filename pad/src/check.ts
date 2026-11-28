@@ -488,6 +488,30 @@ async function main() {
       is(counted.every(Boolean), true, `a file's bytes counted a line at a time are its UTF-8 (${counted.join(",")})`);
     }
 
+    // Monaco draws a hover's Markdown through DOMPurify. The copy it ships
+    // inside itself is swapped for this page's at build (workspace-ui/build/
+    // one-sanitizer.ts) — a newer one than this Monaco was written against:
+    // that it still draws with it, and that what it draws is still clean.
+    {
+      const { renderMarkdown } = await import("monaco-editor/esm/vs/base/browser/markdownRenderer.js");
+      const drawn = renderMarkdown({
+        value: '**bold** and `code` <img src="x" onerror="self.__ran = 1"> <span onclick="self.__ran = 1">text</span> [a link](javascript:void(1))',
+        supportHtml: true,
+      });
+      is(drawn.element.querySelector("strong")?.textContent, "bold", "Monaco's Markdown is drawn through the page's sanitizer");
+      is(drawn.element.querySelector("span")?.textContent, "text", "with the HTML a hover may carry");
+      is(drawn.element.querySelectorAll("[onerror], [onclick], [href^='javascript:' i], [data-href^='javascript:' i]").length, 0, "and nothing in it that runs");
+      drawn.dispose();
+
+      // One module is still two sanitizers. Monaco takes every hook off the
+      // one it uses after each use; the page formats a Markdown file with one
+      // of its own making, whose hook is what keeps a code block's language.
+      const { renderMarkdown: formatted } = await import("@ajar/workspace-ui/markdown");
+      const file = await formatted('```js\nlet a = 1;\n```\n\n<img src="x" onerror="self.__ran = 1">', "notes.md", { image: async () => null, colorize: async () => null });
+      is(file.querySelector("code")?.className, "language-js", "a Markdown file formatted after it keeps what the page's own sanitizer keeps");
+      is(file.querySelectorAll("[onerror]").length, 0, "and loses what it takes out");
+    }
+
     // Places that hand each other their updates a moment later, as the network would.
     let places: DocSession[] = [];
     const place = (id: number) => {
