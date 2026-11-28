@@ -46,6 +46,12 @@ part_web() {
   echo "── the pad page's inline scripts, against the CSP ────"
   node pad/scripts/csp-check.mjs
 
+  # What the dependency files have to keep true and nothing else notices:
+  # every platform's packages in the lockfile, the egress server's lockfile
+  # in step with this one, one DOMPurify in each page and it the one pinned.
+  echo "── the lockfiles, and each page's sanitizer ──────────"
+  node scripts/check-deps.mjs
+
   # Deleting a workspace and forgetting the Dockerfile is a build that only
   # breaks at release time. This is the cheap half of `docker build`.
   echo "── dockerfile: every COPY source exists ──────────────"
