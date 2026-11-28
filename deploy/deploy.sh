@@ -17,9 +17,6 @@ HOST="${1:-}"
 MODE="${2:-}"
 TARGET="${AJAR_TARGET:-aarch64-unknown-linux-gnu}"
 DOMAIN="${AJAR_DOMAIN:-ajar.rishwanth.dev}"
-# Pinned: this is the version the egress checks were run against.
-WISP_VERSION="${AJAR_WISP_VERSION:-0.4.1}"
-
 [ -n "$HOST" ] || { echo "usage: $0 user@host [--bootstrap | --config-only]" >&2; exit 1; }
 
 # Everything below writes to /usr/local/bin, /etc and /srv. Root does that
@@ -330,27 +327,66 @@ ssh "$HOST" "$SUDO install -m 644 /tmp/ajar-limits.env /etc/ajar/limits.env && r
 # static binary — so it is installed on demand rather than in the bootstrap,
 # which keeps a box that never runs it from carrying it.
 scp -q deploy/wisp-server.mjs "$HOST:/tmp/wisp-server.mjs"
+scp -q deploy/wisp/package.json "$HOST:/tmp/ajar-wisp-package.json"
+scp -q deploy/wisp/package-lock.json "$HOST:/tmp/ajar-wisp-package-lock.json"
 scp -q deploy/ajar-wisp.service "$HOST:/tmp/ajar-wisp.service"
-ssh "$HOST" "$SUDO bash -euo pipefail -s" <<WISP
+ssh "$HOST" "$SUDO bash -euo pipefail -s" <<'WISP'
 if ! command -v node >/dev/null; then
     apt-get update -qq
     apt-get install -y -qq nodejs npm
 fi
 mkdir -p /srv/ajar/wisp
-mv /tmp/wisp-server.mjs /srv/ajar/wisp/wisp-server.mjs
-# Pinned, and installed on the box rather than rsynced, so what runs here is
-# the same tree npm would resolve and not whatever a laptop happened to have.
-# --omit=optional skips bufferutil, which is a native build and only a speed-up.
-cd /srv/ajar/wisp
-if [ ! -d node_modules/@mercuryworkshop/wisp-js ]; then
-    npm install --no-fund --no-audit --omit=optional \
-        @mercuryworkshop/wisp-js@$WISP_VERSION ws ipaddr.js >/dev/null 2>&1
+# What it runs on is what deploy/wisp/package-lock.json names and nothing
+# else: `npm ci` installs exactly those versions and refuses a package whose
+# bytes are not the ones locked, and the tree is made again whenever the
+# lockfile here differs from the one it was made from. Until 28 November it
+# was `npm install wisp-js@0.4.1 ws ipaddr.js`, once, if the folder was not
+# there: `ws` — the library that reads every frame a stranger sends this
+# process — at whatever was newest on the day the box was first set up, and
+# never again. An update to it in the repository reached nothing.
+#
+# Installed on the box rather than rsynced, so the tree is npm's and not a
+# laptop's; into a folder of its own and then moved, so one that fails half
+# way leaves what is running as it was. --ignore-scripts: nothing a package
+# brings runs as root here, and bufferutil — a dependency of wisp-js, a
+# speed-up for ws — is not compiled; ws uses the build its package carries
+# for this machine if it has one, and its own JavaScript if not.
+if ! cmp -s /tmp/ajar-wisp-package-lock.json /srv/ajar/wisp/package-lock.json \
+    || [ ! -d /srv/ajar/wisp/node_modules/@mercuryworkshop/wisp-js ]; then
+    rm -rf /srv/ajar/wisp.next
+    mkdir -p /srv/ajar/wisp.next
+    install -m 644 /tmp/ajar-wisp-package.json /srv/ajar/wisp.next/package.json
+    install -m 644 /tmp/ajar-wisp-package-lock.json /srv/ajar/wisp.next/package-lock.json
+    if ! (cd /srv/ajar/wisp.next && npm ci --omit=dev --ignore-scripts --no-fund --no-audit) >/tmp/ajar-wisp-npm.log 2>&1; then
+        echo "  the egress server's packages did not install; what was running still is. npm said:" >&2
+        tail -n 20 /tmp/ajar-wisp-npm.log >&2
+        exit 1
+    fi
+    rm -rf /srv/ajar/wisp/node_modules
+    mv /srv/ajar/wisp.next/node_modules /srv/ajar/wisp/node_modules
+    mv /srv/ajar/wisp.next/package.json /srv/ajar/wisp.next/package-lock.json /srv/ajar/wisp/
+    rmdir /srv/ajar/wisp.next
+    echo "  the egress server's packages: installed from deploy/wisp/package-lock.json"
 fi
+rm -f /tmp/ajar-wisp-package.json /tmp/ajar-wisp-package-lock.json /tmp/ajar-wisp-npm.log
+mv /tmp/wisp-server.mjs /srv/ajar/wisp/wisp-server.mjs
 chown -R ajar:ajar /srv/ajar/wisp
 mv /tmp/ajar-wisp.service /etc/systemd/system/ajar-wisp.service
 systemctl daemon-reload
 systemctl enable ajar-wisp >/dev/null 2>&1 || true
 systemctl restart ajar-wisp
+# It was restarted and never asked: a tree it could not start on would have
+# shown as `pip install` hanging in somebody's pad, days later.
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if curl -fs -m 2 -o /dev/null http://127.0.0.1:8788/healthz; then
+        echo "  the egress server answers"
+        exit 0
+    fi
+    sleep 1
+done
+echo "  the egress server does not answer on 127.0.0.1:8788 after its restart. Its journal:" >&2
+journalctl -u ajar-wisp -n 30 --no-pager >&2 || true
+exit 1
 WISP
 # To a temporary name first, then moved into place: a half-copied binary that
 # systemd tries to exec is a worse outage than a few seconds of downtime.

@@ -1,0 +1,10 @@
+{
+  "name": "ajar-wisp",
+  "version": "0.0.0",
+  "private": true,
+  "description": "What deploy/wisp-server.mjs runs on, on the box: installed there from the lockfile beside this (deploy/deploy.sh)",
+  "type": "module",
+  "dependencies": {
+    "@mercuryworkshop/wisp-js": "0.4.1"
+  }
+}
