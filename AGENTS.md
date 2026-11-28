@@ -5,7 +5,7 @@ to reach and deploy them, how to test, and the conventions this repository
 keeps. The reasons behind them are in [docs/dev/](docs/dev/README.md) — read
 [architecture.md](docs/dev/architecture.md) first, and
 [operations.md](docs/dev/operations.md) before touching the server. Kept as of
-19 November 2026; when something here stops being true, fix it here.
+28 November 2026; when something here stops being true, fix it here.
 
 Nothing secret is in this file or anywhere in the repository. Sign-in's client
 secrets live on the server alone (below).
@@ -153,6 +153,32 @@ node scripts/perf/run.mjs --save             # the new numbers become the baseli
 The lab (`scripts/perf/lab.sh`) is production's nginx and the relay in podman
 on a shaped link, so a number moves because the code did, not the network.
 On mains power, lid open, nothing else heavy running.
+
+## Other people's code
+
+Where every crate, npm package and system package in production gets its
+version, and what 28 November's update found, is in
+[dependencies.md](docs/dev/dependencies.md).
+
+```sh
+node scripts/audit.mjs                # the three lockfiles against OSV.dev's advisories; needs the network, not in the gate
+node scripts/audit.mjs --fresh        # and what, new since HEAD, was published under a week ago
+node scripts/relock.mjs update --before=<a week ago> <package>     # any npm command that changes package-lock.json
+node scripts/check-deps.mjs           # after `npm run build`; in the gate
+```
+
+- **An update takes the newest release that is a week old**, unless a newer
+  one closes an advisory: `--before` for npm, `cargo update` and then
+  `cargo update -p <crate> --precise <version>` for what `--fresh` lists.
+- **Never `npm install` or `npm update` in the tree to change the
+  lockfile**: on one machine npm drops other platforms' packages from it.
+  `relock.mjs` is the same command, run where it cannot.
+- The egress server's packages are `deploy/wisp/package-lock.json`, which
+  has to name the versions the root lockfile does.
+- DOMPurify is pinned in `packages/workspace-ui`, and both builds give
+  Monaco that one in place of the copy Monaco ships.
+- The agent's crates reach a host only with a release; the box's own
+  packages are not in the repository at all.
 
 ## Tests
 

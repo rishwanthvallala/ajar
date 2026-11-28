@@ -56,7 +56,16 @@ not what would be nice.
 
 ## Waiting on a decision
 
-### The agent's share of 20 November is in no release
+### The agent's share of 20 and 28 November is in no release
+
+**Since 28 November this is also a security update**: the agent that
+0.0.9's hosts run verifies the relay's certificate with a `rustls` and a
+`rustls-webpki` that have five published advisories between them — one
+accepts chains through intermediates whose private keys are public
+([dependencies.md](dev/dependencies.md#28-november-2026-what-was-found-and-changed)).
+What a session carries is sealed end to end beneath that connection, so
+what is exposed is the connection, not the folder; `main` has the fixes,
+and only a release puts them on a host's machine.
 
 What made a session quicker on 20 November
 ([ajar-performance.md](dev/ajar-performance.md)) is in two halves. The
@@ -484,6 +493,35 @@ behind one address meeting `MAX_OPEN_PER_IP = 8`
 ([scaling.md](dev/scaling.md)); and the Python package's 9.3 MB, the largest
 part of a first Run.
 
+### The box's own packages, which nothing here can see
+
+The repository now says what every crate and npm package in production is
+and whether one has a published flaw (`scripts/audit.mjs`). It cannot say
+that of the box's own system — Node, nginx, OpenSSL, the kernel — and an
+agent may not look. Three things are open, each the maintainer's
+([dependencies.md](dev/dependencies.md#the-boxs-own-packages) has the one
+command that answers the first two):
+
+- **Which Node runs the egress server.** If it is the one the deploy
+  installs, it is Ubuntu's 18.19.1 of February 2024, out of its own
+  project's support since April 2025 and in a part of Ubuntu's archive that
+  gets security fixes only through Ubuntu Pro. Node 24 from NodeSource,
+  installed by `deploy.sh`, or `pro attach`, or both.
+- **Whether updates are applied, and whether a reboot is owed** for a
+  kernel that has been updated on disk and not in memory.
+- **Nothing asks on a schedule.** `audit.mjs` is run by hand. A weekly
+  workflow that runs it and fails is twenty lines, and would mail the
+  maintainer when an advisory lands on something locked; not written,
+  because a red run every time somebody publishes an advisory is a thing
+  to want before having.
+
+Smaller, and also open: the actions CI runs — the deploy's among them,
+which holds the AWS role — are named by tag (`@v4`, `@stable`), not by
+commit, so whoever can move a tag can run code in the deploy; Monaco is two
+minors behind in both pages, with no advisory of its own; and Caddy's
+`go.mod` has not been audited, because Caddy has not served since 14
+November — before going back to it, it should be.
+
 ### Nothing builds the container image but a person
 
 The Dockerfile had not made a relay that starts since accounts (mid
@@ -500,11 +538,11 @@ the relay's release build, and not written.
 `scripts/` use it while declaring nothing, and work only because npm workspaces
 hoist. `pad/` declares and uses its own.
 
-Left alone deliberately. Fixing it means editing a `package.json`, which means
-regenerating `package-lock.json`, which on a mac strips every platform binary
-out of it — see [dev/operations.md](dev/operations.md#do-not-casually-regenerate-package-lockjson).
-The declaration being in the wrong place costs nothing today; a lockfile that
-only builds on one platform costs a CI run and an afternoon.
+Left alone deliberately, while fixing it meant regenerating
+`package-lock.json` by hand, which on a mac strips every platform binary out
+of it. Since 28 November `scripts/relock.mjs` does that safely
+([dev/dependencies.md](dev/dependencies.md#changing-what-the-lockfile-holds)),
+so it is now only a thing nobody has needed.
 
 ### The pad's network
 

@@ -256,8 +256,9 @@ The rest of a new domain is three more settings. `AJAR_DOMAIN` replaces
 — and, since 18 October, the one page origin whose requests may use the
 sign-in cookie (`Auth::trusts_cookie_from`); `AJAR_TRUSTED_ORIGINS`,
 comma-separated, adds others if the pad is ever served from a second address.
-`AJAR_TARGET` and `AJAR_WISP_VERSION` pick the relay's build target and the
-egress endpoint's version, and rarely need changing.
+`AJAR_TARGET` picks the relay's build target, and rarely needs changing. The
+egress endpoint's packages are whatever `deploy/wisp/package-lock.json`
+names ([dependencies.md](dependencies.md#the-egress-servers-packages)).
 
 ## Signing in
 
@@ -831,6 +832,11 @@ pull` will try to merge the two histories together.
 proxies `wss://code.rishwanth.dev/wisp` to it and `/dns-query` to Cloudflare so
 the sandbox's DoH lookups are same-origin. Node exists on the box only for
 this — the relay is a static binary — and `deploy.sh` installs it on demand.
+What the server runs on is `deploy/wisp/package-lock.json`, installed with
+`npm ci` whenever the box's copy of that file differs, and the deploy asks
+`/healthz` after the restart
+([dependencies.md](dependencies.md#the-egress-servers-packages) — which also
+says why the box's Node wants looking at).
 
 ```sh
 systemctl status ajar-wisp
@@ -1015,8 +1021,7 @@ as separate steps.
 
 `npm install` on a mac **prunes every platform binary but this one** out of the
 lockfile. Measured: 34 `lightningcss` entries across 11 platforms before, 12
-entries and no platform packages after — and the same for `@rolldown/binding-*`
-and the TypeScript natives. `--package-lock-only` does it too.
+entries and no platform packages after. `--package-lock-only` does it too.
 
 The next `npm ci` then installs a tree with no native CSS minifier and the web
 build dies on `Cannot find module '../lightningcss.darwin-arm64.node'`, which
@@ -1027,14 +1032,16 @@ This has cost two sessions. It arrived in PR #2 as a lockfile generated on
 Windows that carried win32 binaries only, and again when a dependency was moved
 between workspaces and the lock was regenerated to match.
 
-**So: change dependencies rarely, and when you do, check the lockfile
-afterwards.**
+**So: change it through `scripts/relock.mjs`**, which is npm's command run
+where it cannot prune and with what it left out put back, and let
+`scripts/check-deps.mjs` — in the gate since 28 November — say whether every
+platform's packages are still there:
 
 ```sh
-grep -c 'lightningcss-' package-lock.json                     # expect 34
-grep -o '"node_modules/lightningcss-[a-z0-9-]*"' package-lock.json | sort -u | wc -l   # expect 11
+node scripts/relock.mjs update --before=2026-11-21 vite    # any npm arguments
+npm ci && npm run build && node scripts/check-deps.mjs
 ```
 
-If those numbers fall, `git checkout -- package-lock.json` and find another way
-— a dependency that is merely declared in the wrong workspace is not worth a
-lockfile that only builds on one machine.
+What an update should and should not take, how a version in use is asked
+about, and where everything else that runs gets its version, are in
+[dependencies.md](dependencies.md).
