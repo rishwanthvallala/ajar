@@ -260,5 +260,18 @@ percentile at 222 against 275 ms; over 48 saves each, interleaved, it was
 battery, and nothing was changed for speed.
 
 Not measured: the pad's own scorecard and the relay's requests a second,
-which want mains power and the podman lab. Production's numbers are read
-once after the deploy.
+which want mains power and the podman lab, and production's numbers.
+
+**After the deploy** (CI's, of b338bca, the same evening): `healthz?deep=1`
+says `ready`; both live pages name the files this tree builds, and the
+pad's entry script is the same bytes. The egress endpoint answers a
+WebSocket handshake from outside, and `wisp-check.mjs` through it passes
+all seven — so the box installed from the lockfile and started on it. The
+one live `app-check.mjs` opened the pad in a fresh browser under the real
+Content-Security-Policy, ran a program and saved it, and passed 30 lines;
+its last 3 failed with the page saying it could not reach the server,
+while the laptop running it went to sleep with its lid shut (`pmset`'s log
+has it asleep from 21:41, mid-run). The same check against this tree's
+build, awake, passes all 62. It was not run at production a second time:
+that is the maintainer's
+(`PAD_ORIGIN=https://code.rishwanth.dev node pad/scripts/app-check.mjs`).
