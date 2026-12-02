@@ -29,8 +29,10 @@ import type { TerminalSession } from "./terminals";
 import { loadEditor } from "./editor-load";
 import { ICONS } from "@ajar/workspace-ui/icons";
 import { openOpenShare, openShare } from "./share";
-import { button, clearBusy, confirmDialog, el, modal, nameDialog, toast, toastRegions } from "./ui";
-import { leftOut, makeZip, pickZip, type Prepared, prepareImport, readZip, save, ZipError, type ZipEntry } from "./zip";
+import { button, chooseDialog, clearBusy, confirmDialog, el, modal, nameDialog, toast, toastRegions } from "./ui";
+import { carriesFiles, droppedFiles, pickFiles } from "@ajar/workspace-ui/uploads";
+import { bytesOfBase64, foldersOf, leftOutOf, sortUpload } from "./upload";
+import { leftOut, litter, makeZip, type Prepared, prepareImport, readZip, save, ZipError, type ZipEntry } from "./zip";
 import { loadLimits } from "./limits";
 import { type Change, type LastRun, mintName, Store, StoreError, storedHash, type Pad, type Version } from "./store";
 import { type Place, problemsIn } from "@ajar/workspace-ui/problems";
@@ -218,6 +220,11 @@ function windowsSafe(name: string): string {
 
 /** The largest file kept in this browser while it cannot be saved (`App.journal`). */
 const JOURNAL_MAX = 512 * 1024;
+
+/** How many files of a dropped folder are looked at before it is given up on: more than any pad holds. */
+const UPLOAD_WALK = 6000;
+/** A file uploaded on its own is opened, if it is text of no more than this many characters. */
+const UPLOAD_SHOWN = 1024 * 1024;
 
 /** Where this browser remembers the terminal's Screen reader button. */
 const SCREEN_READER_KEY = "pad.screenReader";
@@ -2048,7 +2055,7 @@ export class App {
       onDownload: (path, folder) => void this.download(path, folder),
       onDownloadAll: () => void this.downloadAll(),
       onHistory: () => void this.openHistory(),
-      onImport: (zip) => void this.importZip(zip),
+      onUpload: (folder, dropped) => void this.upload(folder, dropped),
       importable: () => !this.viewer,
       onMove: (from, folder, to) => void this.move(from, folder, to),
       movable: () => !this.viewer,
@@ -4574,14 +4581,11 @@ export class App {
 
   /**
    * A zip's files into this pad, for everyone on it. Read and checked here —
-   * its text files only, the pad's limits held to before anything is sent —
-   * and asked about first if it would replace files that are already here.
+   * the pad's limits held to before anything is sent — and asked about first
+   * if it would replace files that are already here.
    */
-  private async importZip(given?: File): Promise<void> {
-    if (this.replacing) return;
-    if (this.viewer || this.importing) return;
-    const zip = given ?? (await pickZip());
-    if (!zip || this.replacing) return;
+  private async importZip(zip: File): Promise<void> {
+    if (this.viewer || this.importing || this.replacing) return;
     if (this.busy || this.anyBusy) return this.say("error", "wait for what is running to finish, then import");
     this.importing = true;
     try {
@@ -4596,100 +4600,261 @@ export class App {
       const { files } = prepared;
       const skipped = leftOut(prepared);
       if (!files.length) return this.say("error", `nothing in ${zip.name} a pad can hold${skipped ? ` — ${skipped}` : ""}`);
-      // The starter makes way only for text: a zip of images alone would
-      // leave the editor nothing to show.
-      const starter = this.untouchedStarter() && files.some((f) => f.encoding === "utf8" && !isMarker(f.path, f.content));
-      const after = new Set([...this.texts.keys(), ...this.binaries.keys(), ...files.map((f) => f.path)]);
-      if (starter && !files.some((f) => f.path === "main.py")) after.delete("main.py");
-      if (after.size > limits.maxFiles) return this.say("error", `that would make ${after.size} files here; a pad holds at most ${limits.maxFiles}`);
-
-      const replacing = files.filter((f) =>
-        f.encoding === "base64"
-          ? (this.binaries.has(f.path) && this.binaries.get(f.path) !== f.content) || this.texts.has(f.path)
-          : (this.texts.has(f.path) && !(f.path === "main.py" && starter) && this.current(f.path) !== f.content) || this.binaries.has(f.path),
-      );
-      if (replacing.length) {
-        const yes = await confirmDialog({
-          title: replacing.length === 1 ? `Replace ${replacing[0]!.path}?` : `Replace ${replacing.length} files?`,
-          body: `${zip.name} has ${replacing.length === 1 ? "a file" : `${replacing.length} files`} with the same ${replacing.length === 1 ? "name as one" : "names as ones"} here. Its ${replacing.length === 1 ? "version replaces" : "versions replace"} what is here, for everyone on this pad.`,
-          confirm: "Replace",
-        });
-        if (!yes) return this.say("", "");
-      }
-
-      this.say("saving", `adding ${files.length} ${files.length === 1 ? "file" : "files"}…`);
-      // A file this replaces that somebody else has open: its document is the
-      // room's, and their next keystroke saved it back over the import — the
-      // import gone, quietly (audit DC-01). Joined first, so the import goes
-      // into the room's document, as a command's change does in publish().
-      const elsewhere =
-        this.peers && !this.peers.alone
-          ? files.filter((f) => f.encoding === "utf8" && !isMarker(f.path, f.content) && this.known.has(f.path) && !this.docs.has(f.path)).map((f) => f.path)
-          : [];
-      await Promise.all(elsewhere.map((path) => this.readyDoc(path).catch(() => null)));
-      await this.queueWrite(async () => {
-        const seq = await this.store.write(this.name, files.map((f) => ({ path: f.path, content: f.content, encoding: f.encoding })));
-        this.storeSeq = Math.max(this.storeSeq, seq);
-        const rt = this.runtimeReady ? await this.runtime : null;
-        this.applyingRemote = true;
-        try {
-          for (const f of files) {
-            if (f.encoding === "base64") {
-              // Not the editor's: into the tree and the sandbox as it is.
-              if (this.texts.has(f.path)) {
-                if (this.active === f.path) this.active = "";
-                this.closeDoc(f.path);
-                this.texts.delete(f.path);
-                this.known.delete(f.path);
-              }
-              this.binaries.set(f.path, f.content);
-              await rt?.writeBytes(f.path, fromBase64(f.content));
-              if (!this.el.markdownPane.hidden) this.renderMarkdownSoon();
-              continue;
-            }
-            this.binaries.delete(f.path);
-            this.known.set(f.path, f.content);
-            this.dirty.delete(f.path);
-            if (isMarker(f.path, f.content)) {
-              await rt?.write(f.path, "");
-              continue;
-            }
-            // A file someone has open changes as their typing would, so the
-            // room's documents take it rather than undoing it on the next save.
-            const doc = this.docs.get(f.path);
-            if (doc?.bound) this.texts.existing(f.path)?.setValue(f.content);
-            else if (doc) {
-              doc.replace(f.content);
-              this.setFile(f.path, f.content);
-            } else this.setFile(f.path, f.content);
-            await rt?.write(f.path, f.content);
-          }
-          // Joined only to put the import in; nothing here shows them.
-          for (const path of elsewhere) if (this.active !== path) this.closeDoc(path);
-          // The starter makes way for what was brought in.
-          if (starter && !files.some((f) => f.path === "main.py")) {
-            if (this.active === "main.py") this.active = "";
-            this.closeDoc("main.py");
-            this.texts.delete("main.py");
-            await rt?.remove("main.py").catch(() => {});
-          }
-        } finally {
-          this.applyingRemote = false;
-        }
-        this.starter = false;
-        this.peers?.moved(seq);
+      await this.addFiles(files, limits, {
+        project: true,
+        replace: (n) => `${zip.name} has ${n === 1 ? "a file" : `${n} files`} with the same ${n === 1 ? "name as one" : "names as ones"} here. Its ${n === 1 ? "version replaces" : "versions replace"} what is here, for everyone on this pad.`,
+        done: (n) => `added ${n} ${n === 1 ? "file" : "files"} from ${zip.name}${skipped ? ` — ${skipped}` : ""}`,
       });
-      if (!this.texts.has(this.active) && (!this.ui || this.ui.groups.current.active !== null)) {
-        const first = files.filter((f) => f.encoding === "utf8" && !isMarker(f.path, f.content)).map((f) => f.path).sort()[0] ?? [...this.texts.keys()].sort()[0];
-        if (first) this.show(first);
-      }
-      this.renderFiles();
-      this.say("", `added ${files.length} ${files.length === 1 ? "file" : "files"} from ${zip.name}${skipped ? ` — ${skipped}` : ""}`);
     } catch (e) {
       this.say("error", (e as Error).message);
     } finally {
       this.importing = false;
     }
+  }
+
+  /**
+   * Files from this computer into the pad, for everyone on it: picked with
+   * Upload files, or dropped — on a folder to go in it, on a file to go
+   * beside it, anywhere else on the page to go where New file would put one.
+   *
+   * Of any kind. Text opens in the editor; anything else is kept as its
+   * bytes — in the tree, in the sandbox for a program to read, seen if it is
+   * a picture, downloaded again as it came. A folder dropped comes in whole,
+   * under its own name. What does not come in is decided by where it would
+   * have to go, never by what it is, and is said (upload.ts).
+   *
+   * Until 3 December a pad took a zip and nothing else: the dialog greyed out
+   * every other file in Downloads, and a file dropped on the list was
+   * answered "drop a .zip here". A zip on its own still unpacks, once asked —
+   * it may be the project or it may be the data.
+   */
+  private async upload(folder: string, dropped: DataTransfer | null): Promise<void> {
+    // Taken hold of first, before anything else is looked at: the browser
+    // empties what was dropped as soon as the drop's handler returns.
+    const into = (path: string) => (folder ? `${folder}/${path}` : path);
+    const reading = dropped ? droppedFiles(dropped, { max: UPLOAD_WALK, skip: (dir) => litter(dir) || ignored(`${into(dir)}/`) }) : null;
+    if (this.viewer || this.replacing) return;
+    // Said, not swallowed: a second lot dropped while the first is still
+    // going in vanished without a word. In a toast, so that what the first
+    // is doing stays where it is being said.
+    if (this.importing) return toast("One lot at a time: wait for what is being added to finish.", "error");
+    const brought = reading
+      ? await reading
+      : { files: (await pickFiles()).map((file) => ({ path: file.name, file })), empty: [], unreadable: [], skipped: [], more: false };
+    if (this.viewer || this.importing || this.replacing) return;
+    if (!brought.files.length && !brought.empty.length) {
+      if (brought.unreadable.length) this.say("error", `${brought.unreadable[0]} could not be read from this computer`);
+      return;
+    }
+    if (this.busy || this.anyBusy) return this.say("error", "wait for what is running to finish, then add them");
+    const where = folder ? `${folder}/` : "the top of the pad";
+    const only = brought.files.length === 1 && !brought.empty.length ? brought.files[0]! : null;
+    if (only && !only.path.includes("/") && /\.zip$/i.test(only.path)) {
+      const choice = await chooseDialog({
+        title: `Unpack ${only.file.name}?`,
+        body: `Unpacked, the files in it go into this pad, in the folders the zip has them in. Or keep it as it is: one file, ${only.file.name}, in ${where}.`,
+        choices: [
+          { label: "Unpack", value: "unpack" },
+          { label: "Keep the zip", value: "keep" },
+        ],
+      });
+      if (!choice) return;
+      if (choice === "unpack") return this.importZip(only.file);
+      if (this.viewer || this.importing || this.replacing) return;
+    }
+    this.importing = true;
+    try {
+      const limits = await loadLimits(this.name);
+      const files = new Set([...this.texts.keys(), ...this.binaries.keys()]);
+      const sorted = sortUpload(brought.files, brought.empty, folder, { files, folders: new Set([...foldersOf(files), ...this.keptFolders()]) });
+      const left = [
+        ...sorted.left,
+        ...brought.skipped.map((dir) => ({ path: `${into(dir)}/`, why: "not kept in a pad" })),
+        ...brought.unreadable.map((path) => ({ path: into(path), why: "not readable from this computer" })),
+      ];
+      const cut = brought.more ? ` — and it stopped looking after ${UPLOAD_WALK} files` : "";
+      if (!sorted.taking.length && !sorted.markers.length) return this.say("error", `nothing was added — ${leftOutOf(left) || "there was nothing in it"}${cut}`);
+
+      // Before a byte is read: what they would make of the pad.
+      const after = new Set([...files, ...sorted.taking.map((f) => f.path), ...sorted.markers]);
+      if (after.size > limits.maxFiles) return this.say("error", `that would make ${after.size} files here; a pad holds at most ${limits.maxFiles}`);
+      const bringing = sorted.taking.reduce((n, f) => n + f.file.size, 0);
+      const making = this.bytesHeld(new Set(sorted.taking.map((f) => f.path))) + bringing;
+      if (making > limits.maxBytes) {
+        const what = sorted.taking.length === 1 ? `${sorted.taking[0]!.path} is ${size(bringing)}` : `those ${sorted.taking.length} files are ${size(bringing)}`;
+        return this.say("error", `${what}, which would make this pad ${size(making)}; it holds at most ${size(limits.maxBytes)}`);
+      }
+
+      this.say("loading", sorted.taking.length === 1 ? `reading ${sorted.taking[0]!.path}…` : `reading ${sorted.taking.length} files…`);
+      const prepared: Prepared["files"] = [];
+      for (const { path, file } of sorted.taking) {
+        let data: Uint8Array;
+        try {
+          data = new Uint8Array(await file.arrayBuffer());
+        } catch {
+          left.push({ path, why: "not readable from this computer" });
+          continue;
+        }
+        const content = textOf(data);
+        prepared.push(content !== null ? { path, content, encoding: "utf8" } : { path, content: toBase64(data), encoding: "base64" });
+      }
+      for (const marker of sorted.markers) prepared.push({ path: marker, content: "", encoding: "utf8" });
+      const skipped = `${leftOutOf(left)}${cut}`;
+      if (!prepared.length) return this.say("error", `nothing was added — ${skipped}`);
+
+      const real = prepared.filter((f) => !isMarker(f.path, f.content));
+      const one = real.length === 1 ? real[0]! : null;
+      const added = await this.addFiles(prepared, limits, {
+        project: false,
+        replace: (n, first) => `${n === 1 ? `${first} is` : `${n} of these are`} already here. ${n === 1 ? "Yours replaces it" : "Yours replace them"}, for everyone on this pad.`,
+        done: () =>
+          `${one ? `added ${one.path} (${size(one.encoding === "utf8" ? new Blob([one.content]).size : bytesOfBase64(one.content))})` : `added ${real.length || prepared.length} ${(real.length || prepared.length) === 1 ? (real.length ? "file" : "folder") : real.length ? "files" : "folders"} to ${where}`}${skipped ? ` — ${skipped}` : ""}`,
+      });
+      if (!added) return;
+      // Where it went is opened, so it can be seen there; and the one file
+      // somebody brought is shown, when it is text of a size worth opening.
+      for (const f of prepared) this.tree?.reveal(f.path);
+      this.renderFiles();
+      if (one?.encoding === "utf8" && one.content.length <= UPLOAD_SHOWN) this.show(one.path);
+      else if (one && imageType(one.path)) void this.showImage(one.path);
+    } catch (e) {
+      this.say("error", (e as Error).message);
+    } finally {
+      this.importing = false;
+    }
+  }
+
+  /** What the pad holds, in bytes as stored, leaving out `but` — files about to be replaced. */
+  private bytesHeld(but: ReadonlySet<string>): number {
+    let bytes = 0;
+    for (const [path, base64] of this.binaries) if (!but.has(path) && !this.texts.has(path)) bytes += bytesOfBase64(base64);
+    for (const path of this.texts.keys()) {
+      if (but.has(path)) continue;
+      const model = this.texts.existing(path);
+      bytes += model ? utf8Of(model) : new Blob([this.texts.get(path)?.getValue() ?? ""]).size;
+    }
+    return bytes;
+  }
+
+  /**
+   * Files into this pad, for everyone on it — a zip's, or ones uploaded as
+   * they are: asked about first if they would replace what is here, then one
+   * write to the store, and this page's editor, tree and sandbox after it.
+   * Whether they went in.
+   */
+  private async addFiles(
+    files: Prepared["files"],
+    limits: { maxFiles: number },
+    words: { project: boolean; replace: (count: number, first: string) => string; done: (count: number) => string },
+  ): Promise<boolean> {
+    const untouched = this.untouchedStarter();
+    // The starter makes way for a project, and only for text: a zip of
+    // images alone would leave the editor nothing to show.
+    const starter = words.project && untouched && files.some((f) => f.encoding === "utf8" && !isMarker(f.path, f.content));
+    // Beside a file somebody uploaded it stays — nothing on screen goes
+    // because something was added — and is saved with it: until now it was
+    // only this page's, and a pad with a file in it is given no starter.
+    if (untouched && !starter && !files.some((f) => f.path === "main.py")) files = [...files, { path: "main.py", content: STARTER, encoding: "utf8" }];
+    const after = new Set([...this.texts.keys(), ...this.binaries.keys(), ...files.map((f) => f.path)]);
+    if (starter && !files.some((f) => f.path === "main.py")) after.delete("main.py");
+    if (after.size > limits.maxFiles) {
+      this.say("error", `that would make ${after.size} files here; a pad holds at most ${limits.maxFiles}`);
+      return false;
+    }
+
+    const replacing = files.filter((f) =>
+      f.encoding === "base64"
+        ? (this.binaries.has(f.path) && this.binaries.get(f.path) !== f.content) || this.texts.has(f.path)
+        : (this.texts.has(f.path) && !(f.path === "main.py" && untouched) && this.current(f.path) !== f.content) || this.binaries.has(f.path),
+    );
+    if (replacing.length) {
+      const yes = await confirmDialog({
+        title: replacing.length === 1 ? `Replace ${replacing[0]!.path}?` : `Replace ${replacing.length} files?`,
+        body: words.replace(replacing.length, replacing[0]!.path),
+        confirm: "Replace",
+      });
+      if (!yes) {
+        this.say("", "");
+        return false;
+      }
+    }
+    const adding = `adding ${files.length} ${files.length === 1 ? "file" : "files"}…`;
+    this.say("saving", adding);
+    // A file this replaces that somebody else has open: its document is the
+    // room's, and their next keystroke saved it back over the import — the
+    // import gone, quietly (audit DC-01). Joined first, so the import goes
+    // into the room's document, as a command's change does in publish().
+    const elsewhere =
+      this.peers && !this.peers.alone
+        ? files.filter((f) => f.encoding === "utf8" && !isMarker(f.path, f.content) && this.known.has(f.path) && !this.docs.has(f.path)).map((f) => f.path)
+        : [];
+    await Promise.all(elsewhere.map((path) => this.readyDoc(path).catch(() => null)));
+    await this.queueWrite(async () => {
+      // More than one request's worth is said as it goes: a video on a slow
+      // line is minutes of a status that would otherwise not move.
+      const seq = await this.store.write(
+        this.name,
+        files.map((f) => ({ path: f.path, content: f.content, encoding: f.encoding })),
+        false,
+        (done, of) => this.say("saving", `${adding} part ${done + 1} of ${of}`),
+      );
+      this.storeSeq = Math.max(this.storeSeq, seq);
+      const rt = this.runtimeReady ? await this.runtime : null;
+      this.applyingRemote = true;
+      try {
+        for (const f of files) {
+          if (f.encoding === "base64") {
+            // Not the editor's: into the tree and the sandbox as it is.
+            if (this.texts.has(f.path)) {
+              if (this.active === f.path) this.active = "";
+              this.closeDoc(f.path);
+              this.texts.delete(f.path);
+              this.known.delete(f.path);
+            }
+            this.binaries.set(f.path, f.content);
+            await rt?.writeBytes(f.path, fromBase64(f.content));
+            if (!this.el.markdownPane.hidden) this.renderMarkdownSoon();
+            continue;
+          }
+          this.binaries.delete(f.path);
+          this.known.set(f.path, f.content);
+          this.dirty.delete(f.path);
+          if (isMarker(f.path, f.content)) {
+            await rt?.write(f.path, "");
+            continue;
+          }
+          // A file someone has open changes as their typing would, so the
+          // room's documents take it rather than undoing it on the next save.
+          const doc = this.docs.get(f.path);
+          if (doc?.bound) this.texts.existing(f.path)?.setValue(f.content);
+          else if (doc) {
+            doc.replace(f.content);
+            this.setFile(f.path, f.content);
+          } else this.setFile(f.path, f.content);
+          await rt?.write(f.path, f.content);
+        }
+        // Joined only to put the import in; nothing here shows them.
+        for (const path of elsewhere) if (this.active !== path) this.closeDoc(path);
+        // The starter makes way for what was brought in.
+        if (starter && !files.some((f) => f.path === "main.py")) {
+          if (this.active === "main.py") this.active = "";
+          this.closeDoc("main.py");
+          this.texts.delete("main.py");
+          await rt?.remove("main.py").catch(() => {});
+        }
+      } finally {
+        this.applyingRemote = false;
+      }
+      this.starter = false;
+      this.peers?.moved(seq);
+    });
+    if (!this.texts.has(this.active) && (!this.ui || this.ui.groups.current.active !== null)) {
+      const first = files.filter((f) => f.encoding === "utf8" && !isMarker(f.path, f.content)).map((f) => f.path).sort()[0] ?? [...this.texts.keys()].sort()[0];
+      if (first) this.show(first);
+    }
+    this.renderFiles();
+    this.say("", words.done(files.length));
+    return true;
   }
 
   // ------------------------------------------------------------- moving
@@ -4865,25 +5030,45 @@ export class App {
     return this.move(from, folder, toRaw, true);
   }
 
-  /** A zip dropped on the file list goes in as Upload a zip would take it. */
+  /**
+   * Files dragged onto the page from outside it are an upload wherever they
+   * are let go. On the tree they go to the folder under them (files.ts);
+   * anywhere else — the editor, the terminal, the bar — where New file would
+   * put one. The list is outlined all the while, so it is seen that the page
+   * takes them, and where.
+   *
+   * Nowhere on the page is such a drop left to the browser, which opens the
+   * file in this tab, in place of the pad — nor to the editor, which would
+   * swallow it.
+   */
   private acceptDrops(): void {
     const files = this.el.files;
-    const hasFiles = (e: DragEvent) => !this.viewer && [...(e.dataTransfer?.types ?? [])].includes("Files");
-    files.addEventListener("dragover", (e) => {
-      if (!hasFiles(e)) return;
+    const signal = this.events.signal;
+    const over = (on: boolean) => files.classList.toggle("dropping", on);
+    const onTree = (e: DragEvent) => !this.viewer && e.target instanceof Element && e.target.closest(".tree") !== null;
+    addEventListener("dragover", (e) => {
+      if (!carriesFiles(e)) return;
+      over(!this.viewer);
+      if (onTree(e)) return;
       e.preventDefault();
-      files.classList.add("dropping");
-    }, { signal: this.events.signal });
-    files.addEventListener("dragleave", () => files.classList.remove("dropping"), { signal: this.events.signal });
-    files.addEventListener("drop", (e) => {
-      files.classList.remove("dropping");
-      if (!hasFiles(e)) return;
-      // Taken either way: left alone, the browser opens the file in place of the pad.
+      e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = this.viewer ? "none" : "copy";
+    }, { capture: true, signal });
+    addEventListener("dragleave", (e) => {
+      // Out of the window altogether, or let go of: nothing is over the page.
+      if (e.relatedTarget === null) over(false);
+    }, { capture: true, signal });
+    addEventListener("drop", (e) => {
+      if (!carriesFiles(e)) return;
+      over(false);
+      if (onTree(e)) return;
       e.preventDefault();
-      const zip = [...(e.dataTransfer?.files ?? [])].find((f) => /\.zip$/i.test(f.name));
-      if (zip) void this.importZip(zip);
-      else this.say("error", "drop a .zip here to add the files in it");
-    }, { signal: this.events.signal });
+      e.stopPropagation();
+      if (this.viewer) return this.say("error", "this pad is read-only here: files cannot be added to it");
+      // A question is being asked: what is dropped behind it is not an answer.
+      if (document.querySelector("dialog[open]")) return;
+      void this.upload(this.tree?.target() ?? "", e.dataTransfer);
+    }, { capture: true, signal });
   }
 
   /** A pad that was just made by Save as my copy says so, once. */

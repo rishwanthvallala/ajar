@@ -21,6 +21,7 @@
     "./search-match": "./src/search-match.ts",
     "./search-keys": "./src/search-keys.ts",
     "./suggest": "./src/suggest.ts",
+    "./uploads": "./src/uploads.ts",
     "./theme.css": "./src/theme.css",
     "./workspace.css": "./src/workspace.css",
     "./kit.css": "./src/kit.css",

@@ -659,12 +659,16 @@ with zipfile.ZipFile(sys.argv[1]) as z:
   });
   const paths = () => page.evaluate(() => [...document.querySelectorAll("#files .row.file")].map((b) => b.dataset.path).sort());
   const editorText = (path) => page.evaluate((p) => window.__pad.text(p) ?? null, path);
+  // A zip on its own is asked about since 3 December, when the button came
+  // to take any file: its files, or the zip itself. These are its files.
+  const unpack = (p) => p.locator("dialog.modal-choose[open]").getByRole("button", { name: "Unpack", exact: true }).click();
   const upload = async (file) => {
     const chooser = page.waitForEvent("filechooser");
-    await page.locator('#files button[aria-label="Upload a zip"]').click();
+    await page.locator('#files button[aria-label="Upload files"]').click();
     await (await chooser).setFiles(file);
+    await unpack(page);
   };
-  const confirmShown = () => page.waitForSelector("dialog.modal-confirm[open]", { timeout: 5000 }).then(() => true, () => false);
+  const confirmShown = () => page.waitForSelector("dialog.modal-confirm:not(.modal-choose)[open]", { timeout: 5000 }).then(() => true, () => false);
   await open("main.py");
   const before = await editorText("main.py");
   await upload(proj);
@@ -700,8 +704,12 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     files.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: data }));
     files.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: data }));
   }, bytes);
+  await unpack(page);
   const landed = await page.waitForFunction(() => [...document.querySelectorAll("#files .row.file")].some((b) => b.dataset.path === "docs/readme.md"), null, { timeout: 10_000 }).then(() => true, () => false);
-  expect("a zip dropped on the file list comes in, asking nothing when it replaces nothing", landed && !(await page.$("dialog.modal-confirm[open]")), JSON.stringify(await paths()));
+  expect("a zip dropped on the file list comes in, asked whether to unpack it and nothing more when it replaces nothing", landed && !(await page.$("dialog.modal-confirm[open]")), JSON.stringify(await paths()));
+  // Until 3 December this was refused — "drop a .zip here" — and so was
+  // every file that is not a zip. What a pad does with files of every kind
+  // is upload-check.mjs's; here, that one is taken and the page is still a pad.
   const notZip = await page.evaluate(() => {
     const data = new DataTransfer();
     data.items.add(new File(["hello"], "hello.txt", { type: "text/plain" }));
@@ -709,7 +717,12 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     document.querySelector("#files").dispatchEvent(drop);
     return drop.defaultPrevented;
   });
-  expect("anything else dropped there is refused, not opened in place of the pad", notZip && /drop a \.zip/.test(await status()), `"${await status()}"`);
+  const took = await page.waitForFunction(() => /added hello\.txt/.test(document.querySelector("#status")?.textContent ?? ""), null, { timeout: 10_000 }).then(() => true, () => false);
+  expect("a file that is not a zip, dropped there, comes in as it is, and is not opened in place of the pad", notZip && took && (await paths()).includes("hello.txt") && (await editorText("hello.txt")) === "hello", `"${await status()}" ${JSON.stringify(await paths())}`);
+  // Out again: what follows counts what the zip put here.
+  await typed("rm hello.txt");
+  await page.waitForFunction(() => ![...document.querySelectorAll("#files .row.file")].some((b) => b.dataset.path === "hello.txt"), null, { timeout: 10_000 }).catch(() => {});
+  await open("main.py");
 
   await writeFile(join(zips, "fake.zip"), "not a zip at all");
   await upload(join(zips, "fake.zip"));
@@ -754,8 +767,9 @@ with zipfile.ZipFile(sys.argv[1]) as z:
   await fresh.goto(`${ORIGIN}/`, { waitUntil: "domcontentloaded" });
   await fresh.waitForFunction(() => window.__pad && document.querySelector('#files .row.file[data-path="main.py"]'), null, { timeout: 60_000 });
   const freshChooser = fresh.waitForEvent("filechooser");
-  await fresh.locator('#files button[aria-label="Upload a zip"]').click();
+  await fresh.locator('#files button[aria-label="Upload files"]').click();
   await (await freshChooser).setFiles(dropped);
+  await unpack(fresh);
   const replaced = await fresh.waitForFunction(() => {
     const files = [...document.querySelectorAll("#files .row.file")].map((b) => b.dataset.path);
     return files.sort().join() === "docs/readme.md,todo.txt";
@@ -766,8 +780,9 @@ with zipfile.ZipFile(sys.argv[1]) as z:
   // What Download as zip made goes back in with every file where it was.
   const original = await paths();
   const againChooser = fresh.waitForEvent("filechooser");
-  await fresh.locator('#files button[aria-label="Upload a zip"]').click();
+  await fresh.locator('#files button[aria-label="Upload files"]').click();
   await (await againChooser).setFiles(whole.to);
+  await unpack(fresh);
   const roundTrip = await fresh.waitForFunction((want) => [...document.querySelectorAll("#files .row.file")].map((b) => b.dataset.path).sort().join() === want, original.join(), { timeout: 10_000 }).then(() => true, () => false);
   const freshDirs = await fresh.evaluate(() => [...document.querySelectorAll("#files .row.dir")].map((b) => b.dataset.path));
   expect("a pad's own zip, uploaded into another, puts each file back where it was, empty folders too",

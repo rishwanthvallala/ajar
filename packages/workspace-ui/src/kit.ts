@@ -221,3 +221,39 @@ export function confirmDialog(opts: { title: string | (string | Node)[]; body: s
     first.focus();
   });
 }
+
+/**
+ * A question with two answers that each do something, and Cancel: which was
+ * chosen, or null. For a fork, not a warning — neither answer may destroy
+ * anything, so the first has the focus and Enter takes it; a thing that can
+ * be regretted is `confirmDialog`'s, where Cancel has it.
+ */
+export function chooseDialog<T extends string>(opts: { title: string; body: string; choices: readonly [{ label: string; value: T }, { label: string; value: T }] }): Promise<T | null> {
+  return new Promise((resolve) => {
+    const dialog = el("dialog", { className: "modal modal-confirm modal-choose" });
+    const titleId = uid("choose-title");
+    const bodyId = uid("choose-body");
+    dialog.setAttribute("aria-labelledby", titleId);
+    dialog.setAttribute("aria-describedby", bodyId);
+    let answer: T | null = null;
+    const pick = (value: T) => () => {
+      answer = value;
+      dialog.close();
+    };
+    const [first, second] = opts.choices;
+    const yes = button(first.label, { className: "btn-primary", onClick: pick(first.value) });
+    const other = button(second.label, { onClick: pick(second.value) });
+    const no = button("Cancel", { onClick: () => dialog.close() });
+    dialog.append(
+      el("div", { className: "confirm-body" }, el("h2", { id: titleId }, opts.title), el("p", { id: bodyId }, opts.body)),
+      el("div", { className: "confirm-actions" }, no, other, yes),
+    );
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      resolve(answer);
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+    yes.focus();
+  });
+}

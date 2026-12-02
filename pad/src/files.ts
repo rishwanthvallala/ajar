@@ -20,6 +20,7 @@
 import { imageType } from "@ajar/workspace-ui/images";
 import { canDrop, folderOf, nameProblem, pathFor, type Taken } from "@ajar/workspace-ui/names";
 import { TREE_ICONS as ICONS } from "@ajar/workspace-ui/tree-icons";
+import { carriesFiles } from "@ajar/workspace-ui/uploads";
 
 export { canDrop, nameProblem, pathFor, type Taken } from "@ajar/workspace-ui/names";
 
@@ -41,8 +42,12 @@ export interface TreeEvents {
   onDownloadAll: () => void;
   /** The pad's earlier versions, to look at and go back to. */
   onHistory?: () => void;
-  /** A zip's files into this pad. */
-  onImport?: (zip?: File) => void;
+  /**
+   * Files from this computer into `folder`: what was dropped there, handed
+   * over as the drop gave it — it has to be read before the drop's handler
+   * returns — or null for the button, when they are still to be picked.
+   */
+  onUpload?: (folder: string, dropped: DataTransfer | null) => void;
   /** Whether this page may add files at all — a viewer may not. */
   importable?: () => boolean;
   /**
@@ -168,6 +173,11 @@ export class FileTree {
     for (let at = folderOf(to); at; at = folderOf(at)) this.collapsed.delete(at);
   }
 
+  /** The folders above `path` opened, so that it can be seen where it is. */
+  reveal(path: string): void {
+    for (let at = folderOf(path); at; at = folderOf(at)) this.collapsed.delete(at);
+  }
+
   render(paths: string[], active: string, local: ReadonlySet<string> = this.local, binary: ReadonlySet<string> = this.binary, folders: readonly string[] = this.folders): void {
     this.shown = paths;
     this.active = active;
@@ -184,7 +194,8 @@ export class FileTree {
     const list = document.createElement("div");
     list.className = "tree";
     this.draw(root, list, active, 0);
-    if (this.events.movable?.()) this.acceptMoves(list);
+    const uploads = !!this.events.onUpload && (this.events.importable?.() ?? true);
+    if (this.events.movable?.() || uploads) this.acceptDrags(list, uploads);
     // Below the rows is the top folder, as in an editor's explorer.
     list.addEventListener("click", (e) => {
       if (e.target === list) this.picked = "";
@@ -199,7 +210,7 @@ export class FileTree {
     // Apart from making things: what goes in and out whole.
     const whole = document.createElement("span");
     whole.className = "tree-bar-end";
-    if (this.events.onImport && (this.events.importable?.() ?? true)) whole.append(this.iconButton("upload", "Upload a zip", () => this.events.onImport?.()));
+    if (uploads) whole.append(this.iconButton("upload", "Upload files", () => this.events.onUpload?.(this.target(), null)));
     if (this.events.onHistory) whole.append(this.iconButton("history", "History: earlier versions of this pad", () => this.events.onHistory?.()));
     whole.append(this.iconButton("download", "Download as zip", () => this.events.onDownloadAll()));
     bar.append(whole);
@@ -246,8 +257,8 @@ export class FileTree {
     this.naming?.input.setSelectionRange(0, !folder && dot > 0 ? dot : leaf.length);
   }
 
-  /** Where New file puts it: in the folder clicked last, else beside the open file. */
-  private target(): string {
+  /** Where New file puts it, and an upload: in the folder clicked last, else beside the open file. */
+  target(): string {
     const picked = this.picked;
     if (picked !== null && (picked === "" || this.taken().folders.has(picked))) return picked;
     return folderOf(this.active);
@@ -418,8 +429,14 @@ export class FileTree {
    * space puts it at the top. One set of listeners on the list rather than on
    * every row, and the tree is not redrawn while a drag is under way — the
    * row being dragged has to outlive it.
+   *
+   * And files dragged in from outside the page — a folder, the desktop, the
+   * browser's downloads — are uploaded where they are dropped, the same
+   * three ways (`uploads`). Until 3 December a drop took a zip and nothing
+   * else, and took it to the top wherever it fell.
    */
-  private acceptMoves(list: HTMLElement): void {
+  private acceptDrags(list: HTMLElement, uploads: boolean): void {
+    const outside = (e: DragEvent) => uploads && !this.dragging && carriesFiles(e);
     const targetOf = (e: DragEvent): string => {
       const row = (e.target as Element | null)?.closest<HTMLElement>(".row");
       if (!row) return "";
@@ -446,7 +463,11 @@ export class FileTree {
       for (const el of list.querySelectorAll(".dragging")) el.classList.remove("dragging");
     });
     list.addEventListener("dragover", (e) => {
-      // A file from the desktop is the zip drop's business, not a move.
+      if (outside(e)) {
+        e.preventDefault();
+        e.dataTransfer!.dropEffect = "copy";
+        return mark(targetOf(e));
+      }
       if (!this.dragging || !e.dataTransfer?.types.includes(DRAG)) return;
       const folder = targetOf(e);
       if (!canDrop(this.dragging, folder)) return mark(null);
@@ -458,6 +479,11 @@ export class FileTree {
       if (!(e.relatedTarget instanceof Element && list.contains(e.relatedTarget))) mark(null);
     });
     list.addEventListener("drop", (e) => {
+      if (outside(e)) {
+        e.preventDefault();
+        mark(null);
+        return this.events.onUpload?.(targetOf(e), e.dataTransfer!);
+      }
       const what = this.dragging;
       if (!what || !e.dataTransfer?.types.includes(DRAG)) return;
       e.preventDefault();

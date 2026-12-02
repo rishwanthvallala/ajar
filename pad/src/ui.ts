@@ -12,7 +12,7 @@ import { ICONS } from "@ajar/workspace-ui/icons";
 
 import { PROVIDERS, signInUrl } from "./access";
 
-export { button, clearBusy, confirmDialog, copyText, el, icon, isBusy, modal, setBusy, toast, toastRegions, uid } from "@ajar/workspace-ui/kit";
+export { button, chooseDialog, clearBusy, confirmDialog, copyText, el, icon, isBusy, modal, setBusy, toast, toastRegions, uid } from "@ajar/workspace-ui/kit";
 
 /** pad's mark and name, linking home. */
 export function brand(): HTMLElement {

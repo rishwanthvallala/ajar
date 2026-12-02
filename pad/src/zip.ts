@@ -263,14 +263,15 @@ export interface Prepared {
   root: string | null;
 }
 
+/** What a system leaves in every folder it shows: nobody's file, and nothing anybody meant to bring. */
+export function litter(path: string): boolean {
+  const parts = path.split("/");
+  return parts[0] === "__MACOSX" || parts.some((p) => p === ".DS_Store" || p === "Thumbs.db" || p === "desktop.ini" || p.startsWith("._"));
+}
+
 /** What zips carry that nobody wants in a pad. */
 function junk(path: string): boolean {
-  const parts = path.split("/");
-  return (
-    parts[0] === "__MACOSX" ||
-    parts.some((p) => p === ".DS_Store" || p === "Thumbs.db" || p === "desktop.ini" || p.startsWith("._")) ||
-    ignored(path)
-  );
+  return litter(path) || ignored(path);
 }
 
 /** The store's own rule for a path, so nothing is sent that it would refuse. */

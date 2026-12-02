@@ -23,6 +23,7 @@ import { starterFor } from "@ajar/workspace-ui/starters";
 import { answer, decodeRequest as decodeFetch, encodeAnswer as encodeFetched, headersFor, type LocalFetch, vet } from "./fetch-bridge";
 import { diff, fromBase64, ignored, knownFrom, textOf, toBase64, unstorable } from "./sync";
 import { crc32, makeZip, prepareImport, readZip, ZipError } from "./zip";
+import { bytesOfBase64, foldersOf, leftOutOf, sortUpload } from "./upload";
 import { DEFAULT_LIMITS, limitsFrom, loadLimits, padLimits } from "./limits";
 import { placesIn, problemsIn } from "@ajar/workspace-ui/problems";
 import { pipInstalled, requirementLines, requirementName } from "./requirements";
@@ -723,6 +724,52 @@ async function main() {
     // 200 characters, 600 bytes: the relay counts bytes.
     const long = prepareImport([{ path: `${"字".repeat(200)}.txt`, data: bytes("x") }, { path: "ok.txt", data: bytes("y") }]);
     is(long.unsafe.length === 1 && long.files.map((f) => f.path).join() === "ok.txt", true, "a path over the relay's 512 bytes is refused, however few characters");
+
+    // ---- files uploaded as they are: which a pad takes, and where ----------
+    // By where each would have to go, never by what it is (upload.ts).
+    {
+      const brought = (...paths: string[]) => paths.map((path) => ({ path, file: new File(["x"], path.slice(path.lastIndexOf("/") + 1)) }));
+      const here = { files: new Set(["main.py", "data/a.csv"]), folders: new Set(["data", "kept"]) };
+      const any = sortUpload(brought("report.pdf", "movie.mkv", "a.exe", "noext", ".env", "data.csv"), [], "", here);
+      is(any.taking.map((f) => f.path).join() + any.left.length, "report.pdf,movie.mkv,a.exe,noext,.env,data.csv0", "a pad takes a file of any kind: nothing is left out for what it is");
+      const inFolder = sortUpload(brought("notes.txt", "proj/src/a.py"), [], "data", here);
+      is(inFolder.taking.map((f) => f.path).join(), "data/notes.txt,data/proj/src/a.py", "into the folder it was dropped on, a dragged folder's files under its name");
+      const sorted = sortUpload(
+        brought("ok.txt", "proj/.DS_Store", "__MACOSX/._a", "Thumbs.db", "proj/__pycache__/a.pyc", "node_modules/dep/i.js", "data", "main.py/x.txt", "back\\slash.txt", "tab\tname"),
+        ["proj/empty", "kept", "node_modules/none"],
+        "",
+        here,
+      );
+      is(sorted.taking.map((f) => f.path).join(), "ok.txt", "what cannot be where it would go is not taken");
+      is(
+        sorted.left.map((l) => `${l.path}: ${l.why}`).join(" | "),
+        [
+          "proj/__pycache__/a.pyc: not kept in a pad",
+          "node_modules/dep/i.js: not kept in a pad",
+          "data: a folder's name here",
+          "main.py/x.txt: main.py is a file here, not a folder",
+          "back\\slash.txt: its name has a backslash, which a pad cannot keep — use / between folders",
+          "tab\tname: its name has a tab, a line break or another control character",
+        ].join(" | "),
+        "and each is left out by name, with its reason — a system's litter alone without a word",
+      );
+      is(sorted.markers.join(), "proj/empty/.keep", "an empty folder brought is kept by its marker, unless it is here already or is one a pad keeps out");
+      is(leftOutOf([]), "", "nothing left out is nothing said");
+      is(
+        leftOutOf([
+          { path: "a/node_modules/", why: "not kept in a pad" },
+          { path: "b.pyc", why: "not kept in a pad" },
+          { path: "c.pyc", why: "not kept in a pad" },
+          { path: "d", why: "a folder's name here" },
+          { path: "e", why: "one more reason" },
+          { path: "f", why: "one more reason" },
+        ]),
+        "left out a/node_modules/ and b.pyc and 1 more (not kept in a pad); d (a folder's name here); and 2 more",
+        "what was left out is named, two to a reason and two reasons, and the rest counted",
+      );
+      is([...foldersOf(["a/b/c.txt", "d.txt", "a/e.txt"])].sort().join(), "a,a/b", "the folders a set of paths implies");
+      is([bytesOfBase64(""), bytesOfBase64("QQ=="), bytesOfBase64("QUI="), bytesOfBase64("QUJD")].join(), "0,1,2,3", "the bytes base64 stands for");
+    }
 
     const refuses = async (blob: Blob, lim: typeof limits, m: string) => {
       try {

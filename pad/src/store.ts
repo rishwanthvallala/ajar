@@ -487,12 +487,16 @@ export class Store {
    * Apply changes, and return the sequence the pad reached. A write bigger
    * than one request — an upload, a copy, a large file — goes in several, in
    * order; if one fails, those before it have landed, and a file sent in
-   * parts may hold only the first of them until it is saved again.
+   * parts may hold only the first of them until it is saved again. `sent` is
+   * told as each of several goes — how many have, of how many — so that an
+   * upload on a slow line is seen to be moving.
    */
-  async write(name: string, changes: Change[], leaving = false): Promise<number> {
+  async write(name: string, changes: Change[], leaving = false, sent?: (done: number, of: number) => void): Promise<number> {
     let seq = 0;
     let hashes: Record<string, string> = {};
-    for (const step of plan(changes, this.requestBytes)) {
+    const steps = plan(changes, this.requestBytes);
+    for (const [i, step] of steps.entries()) {
+      if (steps.length > 1) sent?.(i, steps.length);
       let batch = step.changes;
       const next = batch[0];
       if (step.follows && next) {

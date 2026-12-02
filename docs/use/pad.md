@@ -146,13 +146,38 @@ top. A move is for
 everyone on the pad and takes typing you have not saved yet with it. Renamed,
 a file cannot take a name that is taken; dragged onto a file of the same name,
 it asks first whether to replace it. People viewing a pad cannot move
-anything, or import a zip.
+anything, or add files.
+
+**Your own files.** The up arrow above the file list — **Upload files** —
+takes any files from your computer, as many as you pick, of any kind: a CSV, a
+PDF, a picture, a video, an archive, a file with no extension at all. Or drag
+them onto the page — from Downloads, the desktop, the list of downloads at the
+edge of the browser:
+
+- **Where they go.** Dropped on a folder, into it; on a file, beside it; on
+  the empty space below, the top of the pad; anywhere else on the page — the
+  editor, the terminal — where **New file** would put one. The button puts
+  them there too.
+- **A folder** dragged in comes in whole, under its own name. Its
+  `node_modules`, `.git` and `__pycache__` stay behind, as they stay out of
+  every pad, and the status line says so.
+- **Text opens in the editor.** Anything else is kept exactly as it came: it
+  is in the file list in italics, a program can read it — `open("report.pdf",
+  "rb")` — a picture opens to be seen, and the arrow on its row downloads it
+  again.
+- If one would replace a different file of that name, you are asked first.
+- A pad holds only so much (below): what would not fit is refused with its
+  size, before anything is sent. A large file goes in parts, and the status
+  line counts them.
+- **A zip on its own** is asked about: **Unpack** adds the files in it,
+  **Keep the zip** adds the zip itself, as a file.
+
+They are in the pad for everyone on it, and in each person's terminal folder.
 
 **Zips in and out.** Above the file list, the down arrow downloads the whole
 pad as `<pad-name>.zip`, its files in a folder of that name. On a folder's row
-it downloads that folder as a zip; on a file's row, that file as it is. The up
-arrow — or dropping a `.zip` on the file list — adds a zip's files to the pad,
-for everyone on it:
+it downloads that folder as a zip; on a file's row, that file as it is. A zip
+uploaded and unpacked adds its files to the pad, for everyone on it:
 
 - Every file comes in, images and other binary files too; those are listed
   in italics and are not opened in the editor.
