@@ -176,9 +176,11 @@ shown as the pointer comes to it:
   take it back out of: in a git repository the checkpoint `ajar` made when
   the session opened is what puts it back (below) — all of it but what git
   ignores, which no checkpoint has.
-- **Upload** takes files from their computer into the folder the list is
-  on, and so does dropping files on the list — up to 50 MB each, as they
-  are: a zip stays a zip, for `unzip` in the terminal.
+- **Upload** takes files from their computer — any files, of any kind —
+  into the folder the list is on, and so does dragging them onto the list,
+  to the folder they are dropped on: up to 50 MB each, as they are (a zip
+  stays a zip, for `unzip` in the terminal). A folder dragged in goes whole,
+  under its own name, without its `node_modules` or `.git`.
 - **Download**, the down arrow: in the bar, the whole workspace as a zip, or
   the folder the list is on; on a row, that file as it is, or that folder as
   a zip.

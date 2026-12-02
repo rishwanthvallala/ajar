@@ -9,6 +9,7 @@ import "@ajar/workspace-ui/tools.css";
 import "@ajar/workspace-ui/kit.css";
 import "./session.css";
 import { confirmDialog, toast, toastRegions } from "@ajar/workspace-ui/kit";
+import { droppedFiles, pickFiles } from "@ajar/workspace-ui/uploads";
 import type { Place } from "@ajar/workspace-ui/problems";
 import { ProjectSearch } from "@ajar/workspace-ui/search";
 import { matchesIn, type ReplacementPlan } from "@ajar/workspace-ui/search-match";
@@ -494,17 +495,26 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
   /** A file made from the tree, to open once the host's tree has it. */
   let openWhenMade: string | null = null;
 
-  /** One at a time, each sent a window at a time: said as they go, and how it ended. */
-  async function upload(folder: string, picked: File[] | null) {
-    const chosen = picked ?? await pickFiles();
-    if (!chosen.length || !writable()) return;
-    const tooBig = chosen.filter((f) => f.size > UPLOAD_MAX);
-    const taking = chosen.filter((f) => f.size <= UPLOAD_MAX);
+  /**
+   * Files from this computer to the host's folder — picked, or dropped where
+   * they should go; of any kind; a folder dropped going in whole, under its
+   * own name. One at a time, each sent a window at a time: said as they go,
+   * and how it ended.
+   */
+  async function upload(folder: string, dropped: DataTransfer | null) {
+    // What was dropped is taken hold of before anything is awaited: the
+    // browser empties it when the drop's handler returns.
+    const reading = dropped ? droppedFiles(dropped, { max: UPLOAD_FILES, skip: (dir) => /(^|\/)(node_modules|\.git)$/.test(dir) }) : null;
+    const brought = reading ?? pickFiles().then((files) => ({ files: files.map((file) => ({ path: file.name, file })), empty: [], unreadable: [], skipped: [], more: false }));
+    const { files: chosen, empty, unreadable, skipped, more } = await brought;
+    if ((!chosen.length && !empty.length && !unreadable.length && !skipped.length) || !writable()) return;
+    const tooBig = chosen.filter((f) => f.file.size > UPLOAD_MAX);
+    const taking = chosen.filter((f) => f.file.size <= UPLOAD_MAX);
     const where = folder ? `${folder}/` : "the top of the folder";
-    const pathOf = (f: File) => (folder ? `${folder}/${f.name}` : f.name);
-    const taken = taking.filter((f) => tree.has(pathOf(f)));
+    const pathOf = (rel: string) => (folder ? `${folder}/${rel}` : rel);
+    const taken = taking.filter((f) => tree.has(pathOf(f.path)));
     if (taken.length) {
-      const names = taken.length === 1 ? taken[0]!.name : `${taken.length} files`;
+      const names = taken.length === 1 ? taken[0]!.path : `${taken.length} files`;
       const yes = await confirmDialog({
         title: `Replace ${names}?`,
         body: `${taken.length === 1 ? "A file of that name is" : "Files of those names are"} already in ${where}. ${taken.length === 1 ? "Yours replaces it" : "Yours replace them"} on the host's machine, for everyone here.`,
@@ -515,13 +525,25 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
     }
     let done = 0;
     const failed: string[] = [];
-    for (const file of taking) {
-      toast(`Uploading ${file.name}${taking.length > 1 ? ` (${done + 1} of ${taking.length})` : ""}…`, "ok", taking.length > 1 && done > 0);
-      const outcome = await files.put(pathOf(file), new Uint8Array(await file.arrayBuffer()), tree.has(pathOf(file)));
+    for (const { path, file } of taking) {
+      toast(`Uploading ${path}${taking.length > 1 ? ` (${done + 1} of ${taking.length})` : ""}…`, "ok", taking.length > 1 && done > 0);
+      let data: Uint8Array;
+      try {
+        data = new Uint8Array(await file.arrayBuffer());
+      } catch {
+        failed.push(`${path}: it could not be read from this computer`);
+        continue;
+      }
+      const outcome = await files.put(pathOf(path), data, tree.has(pathOf(path)));
       if (outcome.ok) done++;
-      else failed.push(`${file.name}: ${outcome.message}`);
+      else failed.push(`${path}: ${outcome.message}`);
     }
-    for (const file of tooBig) failed.push(`${file.name}: over ${UPLOAD_MAX / 1024 / 1024} MB, more than is taken in one upload`);
+    // A folder that came with nothing in it: nothing made it on the way.
+    for (const dir of empty) if (!tree.has(pathOf(dir))) await files.make(pathOf(dir), true);
+    for (const { path } of tooBig) failed.push(`${path}: over ${UPLOAD_MAX / 1024 / 1024} MB, more than is taken in one upload`);
+    for (const path of unreadable) failed.push(`${path}: it could not be read from this computer`);
+    for (const dir of skipped) failed.push(`${dir}/: not uploaded with the rest — it is not what a folder is shared for`);
+    if (more) failed.push(`and more: it stopped looking after ${UPLOAD_FILES} files`);
     if (done) toast(`Uploaded ${done} ${done === 1 ? "file" : "files"} to ${where}.`);
     if (failed.length) toast(`Not uploaded — ${failed.slice(0, 3).join("; ")}${failed.length > 3 ? `; and ${failed.length - 3} more` : ""}.`, "error");
   }
@@ -570,7 +592,7 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
       if (outcome.ok) toast(`Deleted ${path}.`);
       else toast(`${path} was not deleted: ${outcome.message}.`, "error");
     },
-    onUpload: (folder, picked) => void upload(folder, picked),
+    onUpload: (folder, dropped) => void upload(folder, dropped),
   });
   workspace.editor.onSelect = path => {
     tree.setActive(path);
@@ -1613,17 +1635,8 @@ const STATE_WORDS: Record<ConnState, string> = {
 /** The most the host takes in one upload (`UPLOAD_MAX` in the agent). */
 const UPLOAD_MAX = 50 * 1024 * 1024;
 
-/** Ask for files from this computer. None when the person thinks better of it. */
-function pickFiles(): Promise<File[]> {
-  return new Promise((resolve) => {
-    const input = document.createElement("input");
-    input.type = "file";
-    input.multiple = true;
-    input.addEventListener("change", () => resolve([...(input.files ?? [])]), { once: true });
-    input.addEventListener("cancel", () => resolve([]), { once: true });
-    input.click();
-  });
-}
+/** The most files of a dropped folder that are looked at: each is a round trip to the host. */
+const UPLOAD_FILES = 2000;
 
 /** Bytes as base64, a piece at a time: a whole image spread into one call's arguments overflows the stack. */
 function toBase64(bytes: Uint8Array): string {

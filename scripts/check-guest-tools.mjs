@@ -315,6 +315,32 @@ async function main() {
   await ana.locator("dialog[open]").getByRole("button", { name: "Replace", exact: true }).click();
   check(/Replace words\.txt\?/.test(replaceAsk ?? "") && (await onDisk("src/words.txt", (t) => t === "the newer words\n")) === "the newer words\n", "one of a name that is taken replaces it only once asked", String(replaceAsk));
 
+  // A folder, dragged from this disk onto a folder in the tree. A real drag,
+  // through the browser's own (`Input.dispatchDragEvent` with paths): what a
+  // page is handed for a folder is one unreadable "file", and what is in it
+  // has to be asked for (workspace-ui uploads.ts) — which a DataTransfer made
+  // in the page cannot hold, and until 3 December was not asked at all: a
+  // folder dropped here was "Not uploaded".
+  const brought = await mkdtemp(join(tmpdir(), "ajar-guest-drop-"));
+  await mkdir(join(brought, "bundle/sub"), { recursive: true });
+  await mkdir(join(brought, "bundle/hollow"), { recursive: true });
+  await mkdir(join(brought, "bundle/node_modules/dep"), { recursive: true });
+  await writeFile(join(brought, "bundle/a.txt"), "from a dragged folder\n");
+  await writeFile(join(brought, "bundle/sub/b.bin"), picture);
+  await writeFile(join(brought, "bundle/node_modules/dep/index.js"), "module.exports = 1;\n");
+  await row(ana, "src").scrollIntoViewIfNeeded();
+  const srcBox = await row(ana, "src").boundingBox();
+  const dragging = await ana.context().newCDPSession(ana);
+  const carried = { items: [], files: [join(brought, "bundle")], dragOperationsMask: 1 };
+  for (const type of ["dragEnter", "dragOver", "drop"]) await dragging.send("Input.dispatchDragEvent", { type, x: srcBox.x + srcBox.width / 2, y: srcBox.y + srcBox.height / 2, data: carried });
+  const whole = await until(async () => exists("src/bundle/a.txt") && exists("src/bundle/sub/b.bin") && exists("src/bundle/hollow") && (await stat(join(workdir, "src/bundle/sub/b.bin"))).size === picture.length, 20_000);
+  check(
+    whole && (await disk("src/bundle/a.txt")) === "from a dragged folder\n" && Buffer.compare(await readFile(join(workdir, "src/bundle/sub/b.bin")), picture) === 0 && !exists("src/bundle/node_modules") && !!(await said(ana, /bundle\/node_modules\/: not uploaded with the rest/)),
+    "a folder dragged from this computer onto a folder goes to the host whole — its files in their places, an empty folder too — and its node_modules is left and said",
+    JSON.stringify(await toasts(ana)),
+  );
+  await rm(brought, { recursive: true, force: true });
+
   // ---- search ----------------------------------------------------------------------
   await ana.locator("#sidebar .search-toggle").click();
   const query = ana.getByRole("searchbox", { name: "Search query" });

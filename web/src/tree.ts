@@ -67,8 +67,8 @@ export interface TreeEvents {
   /** To a new path: dropped on a folder, or renamed. `to` is the whole new path. */
   onMove: (from: string, dir: boolean, to: string) => void;
   onDelete: (path: string, dir: boolean) => void;
-  /** Files into `folder`: the ones dropped on it, or with none, ones to be picked. */
-  onUpload: (folder: string, files: File[] | null) => void;
+  /** Files into `folder`: what was dropped on it, as the drop gave it, or null for ones still to be picked. */
+  onUpload: (folder: string, dropped: DataTransfer | null) => void;
 }
 
 interface Node {
@@ -606,8 +606,9 @@ export class FileTree {
       if (files(e)) {
         e.preventDefault();
         mark(null);
-        const dropped = [...(e.dataTransfer?.files ?? [])];
-        if (dropped.length) this.handlers.onUpload(folder, dropped);
+        // As the drop gave it, not its files: a folder among them has to be
+        // gone into, and before this handler returns (workspace-ui uploads.ts).
+        if (e.dataTransfer) this.handlers.onUpload(folder, e.dataTransfer);
         return;
       }
       const what = this.dragging;
