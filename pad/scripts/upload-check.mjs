@@ -182,11 +182,24 @@ const drag = async (selector, files, during) => {
 };
 const row = (path) => `#files .row[data-path="${path.replace(/"/g, '\\"')}"]`;
 const ONLY = process.argv[2] ?? null;
-const part = (which) => !ONLY || ONLY === which;
+/**
+ * One part of the check, or none of it when another was asked for. What goes
+ * wrong inside one is a failure like any other, with every result so far
+ * still printed: a file that did not land where the next step looks for it
+ * otherwise ends the run in a locator's timeout and says nothing else.
+ */
+const run = async (which, body) => {
+  if (ONLY && ONLY !== which) return;
+  try {
+    await body();
+  } catch (e) {
+    expect(`${which}: it got through every step`, false, String(e?.message ?? e).split("\n")[0]);
+  }
+};
 const toasts = () => page.evaluate(() => [...document.querySelectorAll(".toast")].map((t) => t.textContent).join(" | "));
 
 // ---- the button: anything in the folder can be chosen, and more than one
-if (part("picked")) {
+await run("picked", async () => {
   const chooser = page.waitForEvent("filechooser");
   await page.locator('#files button[aria-label="Upload files"]').click();
   const c = await chooser;
@@ -212,10 +225,10 @@ if (part("picked")) {
   await page.locator(row("report.pdf")).click();
   expect("and a file that is neither says what it is, and how to get it back", await said(/report\.pdf is not text \(.* KB\)/, 5000), `"${await status()}"`);
   await page.locator(row("main.py")).click();
-}
+});
 
 // ---- dragged from the folder on disk: onto a folder, onto a file, onto the page
-if (part("dragged")) {
+await run("dragged", async () => {
   await page.locator('#files button[aria-label="New folder"]').click();
   await page.locator("#files .name-input").fill("/inbox");
   await page.keyboard.press("Enter");
@@ -239,10 +252,10 @@ if (part("dragged")) {
   expect("onto the editor — anywhere that is not the list — it is still an upload, to where New file would put one", anywhere && (await rows()).includes("anywhere.md"), `"${await status()}" ${JSON.stringify(await rows())}`);
   expect("and the page is still the pad: not gone to the file, and nothing typed into what was open", !left && page.url() === url && (await page.evaluate(() => window.__pad.text("main.py"))) === editorBefore, `left ${left}, ${page.url()}`);
   expect("one text file brought on its own is opened", (await page.evaluate(() => window.__pad.active())) === "anywhere.md", await page.evaluate(() => window.__pad.active()));
-}
+});
 
 // ---- a folder, whole
-if (part("folder")) {
+await run("folder", async () => {
   // Onto a file at the top is beside it: the top. (The middle of the list is
   // whatever row happens to be there.)
   await drag(row("main.py"), [at("proj")]);
@@ -254,10 +267,10 @@ if (part("folder")) {
   expect("without what a system leaves in every folder, and without the folders a pad keeps out of every pad", !tree.some((p) => /DS_Store|node_modules|__pycache__/.test(p)) && !Object.keys(await stored()).some((p) => /DS_Store|node_modules|__pycache__/.test(p)), JSON.stringify(tree));
   expect("and it names the folders it left where they were, and why", /left out proj\/(node_modules|__pycache__)\/ and proj\/(node_modules|__pycache__)\/ \(not kept in a pad\)$/.test(await status()) && !/DS_Store/.test(await status()), `"${await status()}"`);
   expect("a picture inside it is the same bytes", await same("proj/src/logo.png", PNG), "");
-}
+});
 
 // ---- what is already here is asked about
-if (part("replace")) {
+await run("replace", async () => {
   await writeFile(at("data.csv"), "id,name,city\n1,Asha,Pune\n2,Ravi,Kochi\n3,Meena,Madurai\n");
   await pick([at("data.csv")]);
   const asked = await page.waitForSelector("dialog.modal-confirm:not(.modal-choose)[open]", { timeout: 5000 }).then(() => true, () => false);
@@ -271,10 +284,10 @@ if (part("replace")) {
   await pick([at("data.csv")]);
   const again = await said(/added data\.csv/);
   expect("and the same file again asks nothing", again && !(await page.$("dialog[open]")), `"${await status()}"`);
-}
+});
 
 // ---- a zip on its own: its files, or the zip
-if (part("zip")) {
+await run("zip", async () => {
   await drag(row("main.py"), [at("kit.zip")]);
   const asked = await page.waitForSelector("dialog.modal-choose[open]", { timeout: 5000 }).then(() => true, () => false);
   const title = asked ? await page.locator("dialog.modal-choose[open] h2").textContent() : "";
@@ -288,10 +301,10 @@ if (part("zip")) {
   await page.locator("dialog.modal-choose[open]").getByRole("button", { name: "Unpack" }).click();
   const unpacked = await said(/added 2 files from kit\.zip/);
   expect("Unpack: the files in it, where the zip has them", unpacked && (await rows()).includes("two/2.txt") && (await rows()).includes("one.txt"), `"${await status()}" ${JSON.stringify(await rows())}`);
-}
+});
 
 // ---- the pad's limits, before anything is sent
-if (part("limits")) {
+await run("limits", async () => {
   const sent = puts.length;
   await pick([at("huge.iso")]);
   const tooBig = await said(/huge\.iso is 60 MB, which would make this pad \d+ MB; it holds at most 50 MB/, 10_000);
@@ -299,17 +312,17 @@ if (part("limits")) {
   await drag(row("main.py"), [at("many")]);
   const tooMany = await said(/that would make \d+ files here; a pad holds at most 500/, 20_000);
   expect("and a folder of more files than a pad holds, with the count", tooMany && puts.length === sent && !(await rows()).some((p) => p.startsWith("many/")), `"${await status()}", ${puts.length - sent} sent, toasts: ${await toasts()}`);
-}
+});
 
 // ---- a file bigger than one request to the store
-if (part("large")) {
+await run("large", async () => {
   await pick([at("movie.bin")]);
   const done = await said(/added movie\.bin \(26 MB\)/, 120_000);
   expect("26 MB that is not text goes in — more than one request takes — and is the same bytes", done && (await same("movie.bin", made["movie.bin"])), `"${await status()}"`);
-}
+});
 
 // ---- a second browser on the pad, and the sandbox
-if (part("others")) {
+await run("others", async () => {
   const other = await context.newPage();
   await other.goto(`${ORIGIN}/${name}`, { waitUntil: "domcontentloaded" });
   await other.waitForFunction(() => window.__pad && document.querySelectorAll("#files .row.file").length > 5, null, { timeout: 60_000 });
@@ -338,7 +351,7 @@ if (part("others")) {
   expect("the sandbox has them, each its own size, where a program would look", sizes, await page.evaluate(() => (document.querySelector("#terminal .xterm-rows")?.innerText ?? "").split("\n").filter(Boolean).slice(-6).join(" | ")));
   await typed(`python3 -c "import hashlib;print(hashlib.sha256(open('report.pdf','rb').read()).hexdigest())"`, 240_000);
   expect("and a program reads the PDF's own bytes", await shows(sha(made["report.pdf"]), 10_000), await page.evaluate(() => (document.querySelector("#terminal .xterm-rows")?.innerText ?? "").split("\n").filter(Boolean).slice(-3).join(" | ")));
-}
+});
 
 expect("no error in the page through any of it", pageErrors.length === 0, pageErrors.slice(0, 3).join(" | "));
 
