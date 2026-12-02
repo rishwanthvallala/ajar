@@ -36,7 +36,7 @@ guest of it. So each thing the pad does is one of four:
 | New file, New folder, typed into the tree | **host** |
 | Rename (the pencil, F2), move by dragging | **host** |
 | Delete a file or a folder | **host** |
-| Upload: a zip's files, or files dropped on the list | **host** — files, as they are: a zip stays a zip, for the host's own `unzip` in the terminal |
+| Upload: files of any kind, picked or dragged onto the page, and a folder dragged in whole | **host** — files, as they are: a zip stays a zip, for the host's own `unzip` in the terminal. On 3 December it was the pad that caught up: it took a zip and nothing else until then. What both pages share is the part before either does its own thing with a file — the picker with no filter, and a dropped folder gone into (`workspace-ui/uploads.ts`) — and with it a folder dragged onto a session's tree goes to the host whole, where it had been "Not uploaded" |
 | Format, Shift-Alt-F, Format Document in the menu | **page** |
 | The editor's own: Ctrl-F, its right-click menu, comment toggling, folding | **page** — the session's Monaco did not load them (below) |
 | Spaces: 4 or 2 | **page** |

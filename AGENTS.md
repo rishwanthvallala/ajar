@@ -193,6 +193,7 @@ npm run build:pad && cargo build -p ajar-relay        # before any pad browser s
 node pad/scripts/browser-check.mjs                    # src/check.ts in a real browser
 node pad/scripts/terminal-check.mjs
 node pad/scripts/user-check.mjs
+node pad/scripts/upload-check.mjs                     # files picked and dragged in from disk, of every kind; one part: `… upload-check.mjs limits`
 node pad/scripts/search-check.mjs
 node pad/scripts/accounts-check.mjs
 node pad/scripts/billing-check.mjs                    # /pricing, paying against a stand-in Razorpay
