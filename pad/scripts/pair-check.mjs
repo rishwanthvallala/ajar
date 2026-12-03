@@ -754,9 +754,22 @@ try {
       await page.waitForFunction((p) => window.__pad.active() === p, path, { timeout: 10_000 });
       await wait(page, 500);
     };
+    // Until the store has let go of it, however long that takes. Deleting
+    // waits for the page's runtime (App.deleteFile), and here a three-second
+    // wait stood for "removed": in CI the runtime comes from a CDN, and on 3
+    // December the second place's was still arriving — the file was not
+    // removed yet, the page that was to keep its typing saved it instead
+    // once its saves were let through, and two lines failed for a deletion
+    // that happened after they had looked. The line before them had passed
+    // the same way: nothing kept, of a file nothing had removed.
     const remove = async (page, path) => {
       await page.hover(`#files .file-row:has(.row.file[data-path="${path}"])`);
       await page.locator(`#files button[aria-label="Delete ${path}"]`).click();
+      for (let i = 0; i < 480; i++) {
+        if (!(path in (await (await fetch(`${ORIGIN}/api/pad/${name}`)).json()).files)) return;
+        await wait(page, 250);
+      }
+      fail(`${path} was still in the store two minutes after Delete`);
     };
     const leaving = (page) => page.evaluate(() => { const e = new Event("beforeunload", { cancelable: true }); dispatchEvent(e); return e.defaultPrevented; });
     await openIn(a, "notes.txt");
