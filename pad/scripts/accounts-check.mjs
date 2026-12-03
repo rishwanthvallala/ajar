@@ -517,6 +517,25 @@ try {
   ok("a viewer watches typing live");
   is(await viewer.evaluate(() => [...document.querySelectorAll("#files .row")].every((r) => !r.draggable)), true, "a viewer cannot drag anything in the tree");
   is(await viewer.evaluate(() => document.querySelectorAll("#files .row-actions .rename").length), 0, "nor has a Rename button for anything");
+  // Nor add files (3 December, when a pad came to take any file dropped on
+  // its page): no button for it, and one dropped is refused in words —
+  // neither added, nor left to the browser, which opens it in place of the pad.
+  is(await viewer.locator('#files button[aria-label="Upload files"]').count(), 0, "nor an Upload files button");
+  const viewersDrop = await viewer.evaluate(() => {
+    const data = new DataTransfer();
+    data.items.add(new File(["not theirs to add"], "dropped.txt", { type: "text/plain" }));
+    const over = new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: data });
+    document.querySelector("#files").dispatchEvent(over);
+    const drop = new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: data });
+    document.querySelector("#files").dispatchEvent(drop);
+    return { over: over.defaultPrevented, drop: drop.defaultPrevented };
+  });
+  await sleep(500);
+  is(
+    viewersDrop.over && viewersDrop.drop && /read-only here: files cannot be added/.test(await viewer.locator("#status").textContent()) && (await viewer.locator('#files .row.file[data-path="dropped.txt"]').count()) === 0,
+    true,
+    "and a file a viewer drops on the page is refused in words: not added, and not opened in place of the pad",
+  );
 
   await typeAtEnd(viewer, "main.py", "# the-viewers-own\n");
   await until(viewer, () => window.__pad?.local().includes("main.py"));
