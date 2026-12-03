@@ -168,7 +168,8 @@ edge of the browser:
 - If one would replace a different file of that name, you are asked first.
 - A pad holds only so much (below): what would not fit is refused with its
   size, before anything is sent. A large file goes in parts, and the status
-  line counts them.
+  line counts them; if the connection is lost between them it says so, and
+  adding the file again finishes it.
 - **A zip on its own** is asked about: **Unpack** adds the files in it,
   **Keep the zip** adds the zip itself, as a file.
 

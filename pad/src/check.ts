@@ -1338,6 +1338,21 @@ async function main() {
     is(cut.join(""), text, "pieces put back together are the text");
     is(cut.every((p) => jsonBytes(p) <= 200), true, "and none is over its size");
     is(cut.every((p) => !/^[\udc00-\udfff]/.test(p)), true, "and none starts inside a character");
+    // A file that is not text is base64, and is cut only between whole
+    // groups of four: what has gone in so far is then always a file's first
+    // bytes, which a reader can decode, and never text that `atob` refuses.
+    const bytes = Uint8Array.from({ length: 2999 }, (_, i) => (i * 7 + 3) % 256);
+    const b64 = toBase64(bytes);
+    const quads = pieces(b64, 200, 4);
+    is(quads.join("") === b64 && quads.length > 10 && quads.slice(0, -1).every((p) => p.length % 4 === 0 && jsonBytes(p) <= 200), true, "base64 is cut between whole groups of four");
+    const sofar = quads.slice(0, 5).join("");
+    is(fromBase64(sofar).every((v, i) => v === bytes[i]) && fromBase64(sofar).length === (sofar.length / 4) * 3, true, "so the parts so far decode to the file's first bytes");
+    const binary = plan([{ path: "clip.bin", content: toBase64(Uint8Array.from({ length: 6000 }, (_, i) => i % 251)), encoding: "base64" }], 2048).filter((st) => st.changes[0]?.path === "clip.bin");
+    is(
+      binary.length > 3 && binary.slice(0, -1).every((st) => (st.changes[0]?.content ?? st.changes[0]?.edits?.[0]?.insert ?? "").length % 4 === 0),
+      true,
+      "and a file that is not text goes to the store in such parts",
+    );
 
     const steps = plan(
       [

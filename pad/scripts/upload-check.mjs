@@ -98,8 +98,13 @@ const made = {
   "notes.txt": Buffer.from("dropped on a folder\n"),
   "beside.txt": Buffer.from("dropped on a file\n"),
   "anywhere.md": Buffer.from("# dropped on the editor\n"),
-  // More than one request to the store takes (24 MB as JSON; base64 is a third larger).
-  "movie.bin": randomBytes(26 * 1024 * 1024),
+  // More than one request to the store takes (24 MB as JSON; base64 is a third
+  // larger). Its name is eleven characters on purpose: where a part ends
+  // depends on the room the path leaves in a request, and with a name of
+  // eight or nine it happens to fall on the edge of a base64 group — the
+  // "cut off between its parts" line below then passed with parts cut
+  // anywhere, as they were until 3 December.
+  "footage.bin": randomBytes(26 * 1024 * 1024),
   "proj/README.md": Buffer.from("# proj\n"),
   "proj/.gitignore": Buffer.from("node_modules\n"),
   "proj/src/a.py": Buffer.from("print('a')\n"),
@@ -314,11 +319,29 @@ await run("limits", async () => {
   expect("and a folder of more files than a pad holds, with the count", tooMany && puts.length === sent && !(await rows()).some((p) => p.startsWith("many/")), `"${await status()}", ${puts.length - sent} sent, toasts: ${await toasts()}`);
 });
 
-// ---- a file bigger than one request to the store
+// ---- a file bigger than one request to the store, and one cut off between them
 await run("large", async () => {
-  await pick([at("movie.bin")]);
-  const done = await said(/added movie\.bin \(26 MB\)/, 120_000);
-  expect("26 MB that is not text goes in — more than one request takes — and is the same bytes", done && (await same("movie.bin", made["movie.bin"])), `"${await status()}"`);
+  // The second of its two requests lost, as a connection that drops part way
+  // loses it. Its first part is in the pad by then (Store.write).
+  let sent = 0;
+  const cut = (route) => (route.request().method() === "PUT" && ++sent === 2 ? route.abort() : route.continue());
+  await page.route(`**/api/pad/${name}`, cut);
+  await pick([at("footage.bin")]);
+  // Of 2, or of 3 when this part is run alone and the starter is saved with it.
+  const stopped = await said(/it stopped at part 2 of [23] .*add it again to finish it/, 120_000);
+  await page.unroute(`**/api/pad/${name}`, cut);
+  const left = (await stored())["footage.bin"];
+  const part = bytesOf(left);
+  expect(
+    "an upload cut off between its parts says so, and what it left in the pad is the file's first part: whole groups of base64, the file's own first bytes, and in the tree to be seen",
+    stopped && !!part && left.content.length % 4 === 0 && part.length > 1024 * 1024 && part.length < made["footage.bin"].length && part.equals(made["footage.bin"].subarray(0, part.length)) && (await rows()).includes("footage.bin"),
+    `"${await status()}" stored ${left?.content.length} characters (${left ? left.content.length % 4 : "-"} over a group), ${part?.length} bytes of ${made["footage.bin"].length}`,
+  );
+  await pick([at("footage.bin")]);
+  const asked = await page.waitForSelector("dialog.modal-confirm:not(.modal-choose)[open]", { timeout: 30_000 }).then(() => true, () => false);
+  if (asked) await page.locator("dialog.modal-confirm[open]").getByRole("button", { name: "Replace" }).click();
+  const done = await said(/added footage\.bin \(26 MB\)/, 120_000);
+  expect("added again, it is asked about as a file that is here, and is then all of it: 26 MB that is not text, more than one request takes, the same bytes", asked && done && (await same("footage.bin", made["footage.bin"])), `asked ${asked}, "${await status()}"`);
 });
 
 // ---- a second browser on the pad, and the sandbox
@@ -327,7 +350,7 @@ await run("others", async () => {
   await other.goto(`${ORIGIN}/${name}`, { waitUntil: "domcontentloaded" });
   await other.waitForFunction(() => window.__pad && document.querySelectorAll("#files .row.file").length > 5, null, { timeout: 60_000 });
   const theirs = await rows(other);
-  expect("somebody else opening the pad has all of it", ["report.pdf", "inbox/notes.txt", "proj/src/a.py", "movie.bin", "kit.zip"].every((p) => theirs.includes(p)), JSON.stringify(theirs));
+  expect("somebody else opening the pad has all of it", ["report.pdf", "inbox/notes.txt", "proj/src/a.py", "footage.bin", "kit.zip"].every((p) => theirs.includes(p)), JSON.stringify(theirs));
   await writeFile(at("late.bin"), Buffer.concat([Buffer.from([0, 1, 2, 3]), randomBytes(64)]));
   await pick([at("late.bin")]);
   await said(/added late\.bin/);

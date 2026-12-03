@@ -221,6 +221,13 @@ function windowsSafe(name: string): string {
 /** The largest file kept in this browser while it cannot be saved (`App.journal`). */
 const JOURNAL_MAX = 512 * 1024;
 
+/**
+ * An upload that stopped after some of it had gone in. A file bigger than one
+ * request goes in parts, and the parts before the one that failed are in the
+ * pad: a file of them, as far as it got.
+ */
+class CutShort extends Error {}
+
 /** How many files of a dropped folder are looked at before it is given up on: more than any pad holds. */
 const UPLOAD_WALK = 6000;
 /** A file uploaded on its own is opened, if it is text of no more than this many characters. */
@@ -4606,10 +4613,21 @@ export class App {
         done: (n) => `added ${n} ${n === 1 ? "file" : "files"} from ${zip.name}${skipped ? ` — ${skipped}` : ""}`,
       });
     } catch (e) {
-      this.say("error", (e as Error).message);
+      this.cutShort(e);
     } finally {
       this.importing = false;
     }
+  }
+
+  /**
+   * An upload or an import that failed: said, and — when some of it had gone
+   * in already — the pad read again first, so that this page shows what the
+   * pad now holds rather than what it held before.
+   */
+  private cutShort(e: unknown): void {
+    const said = () => this.say("error", (e as Error).message);
+    if (e instanceof CutShort) void this.refresh(true).then(said, said);
+    else said();
   }
 
   /**
@@ -4718,7 +4736,7 @@ export class App {
       if (one?.encoding === "utf8" && one.content.length <= UPLOAD_SHOWN) this.show(one.path);
       else if (one && imageType(one.path)) void this.showImage(one.path);
     } catch (e) {
-      this.say("error", (e as Error).message);
+      this.cutShort(e);
     } finally {
       this.importing = false;
     }
@@ -4792,12 +4810,27 @@ export class App {
     await this.queueWrite(async () => {
       // More than one request's worth is said as it goes: a video on a slow
       // line is minutes of a status that would otherwise not move.
-      const seq = await this.store.write(
-        this.name,
-        files.map((f) => ({ path: f.path, content: f.content, encoding: f.encoding })),
-        false,
-        (done, of) => this.say("saving", `${adding} part ${done + 1} of ${of}`),
-      );
+      let part = 0;
+      let parts = 1;
+      let seq: number;
+      try {
+        seq = await this.store.write(
+          this.name,
+          files.map((f) => ({ path: f.path, content: f.content, encoding: f.encoding })),
+          false,
+          (done, of) => {
+            part = done;
+            parts = of;
+            this.say("saving", `${adding} part ${done + 1} of ${of}`);
+          },
+        );
+      } catch (e) {
+        // The parts before this one landed (Store.write), and nothing here
+        // has been told: said, so that a file there only in part is not
+        // taken for the file.
+        if (part > 0) throw new CutShort(`it stopped at part ${part + 1} of ${parts} (${(e as Error).message}) — what went before is in the pad, so a file may be there only in part: add it again to finish it`);
+        throw e;
+      }
       this.storeSeq = Math.max(this.storeSeq, seq);
       const rt = this.runtimeReady ? await this.runtime : null;
       this.applyingRemote = true;
@@ -5045,7 +5078,9 @@ export class App {
     const files = this.el.files;
     const signal = this.events.signal;
     const over = (on: boolean) => files.classList.toggle("dropping", on);
-    const onTree = (e: DragEvent) => !this.viewer && e.target instanceof Element && e.target.closest(".tree") !== null;
+    // The pad's own list, not anything of that class: what the tree does not
+    // take has to be taken here, or it is the browser's.
+    const onTree = (e: DragEvent) => !this.viewer && e.target instanceof Element && files.querySelector(".tree")?.contains(e.target) === true;
     addEventListener("dragover", (e) => {
       if (!carriesFiles(e)) return;
       over(!this.viewer);

@@ -118,8 +118,16 @@ const isHigh = (c: number) => c >= 0xd800 && c <= 0xdbff;
  * `s` in pieces of at most `max` bytes as JSON strings, none cut inside a
  * character. Each piece's length is guessed from the bytes the last one took
  * per character, and measured; one over is cut down in proportion.
+ *
+ * With `quantum`, every piece but the last is a whole number of that many
+ * characters: four, for base64, so that the pieces so far are always the
+ * base64 of the bytes so far. A file that is not text goes to the store as
+ * base64, and until 3 December its parts were cut wherever the size fell; an
+ * upload that stopped between two of them left text in the pad that no
+ * reader could decode — `atob` throws on it — where it now leaves the first
+ * part of the file.
  */
-export function pieces(s: string, max: number): string[] {
+export function pieces(s: string, max: number, quantum = 1): string[] {
   // A character is a byte at least, so a string longer than `max` is over it
   // without being measured; a guess does for its first piece.
   let perChar = 1.05;
@@ -136,7 +144,8 @@ export function pieces(s: string, max: number): string[] {
       let end = Math.min(s.length, start + len);
       // Not between the halves of a pair; and never nothing.
       if (end < s.length && isHigh(s.charCodeAt(end - 1))) end--;
-      if (end <= start) end = Math.min(s.length, start + 2);
+      if (quantum > 1 && end < s.length) end = start + Math.floor((end - start) / quantum) * quantum;
+      if (end <= start) end = Math.min(s.length, start + Math.max(2, quantum));
       const piece = s.slice(start, end);
       const bytes = jsonBytes(piece);
       if (bytes <= max || end - start <= 2) {
@@ -215,7 +224,7 @@ export function plan(changes: Change[], max = REQUEST_BYTES): Step[] {
     flush();
     // Each later part is an edit at the end of the parts before it; what one
     // adds to its frame is small, and the margin covers it.
-    const parts = (text: string) => pieces(text, room - frame - 256);
+    const parts = (text: string) => pieces(text, room - frame - 256, c.encoding === "base64" ? 4 : 1);
     const more = (path: string, at: number, insert: string): Step => ({
       changes: [{ path, content: null, encoding: c.encoding, base: "", edits: [{ at, remove: 0, insert }] }],
       follows: true,
