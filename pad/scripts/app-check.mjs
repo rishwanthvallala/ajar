@@ -147,6 +147,25 @@ const results = [];
 const ok = (m) => results.push(`ok   ${m}`);
 const fail = (m) => results.push(`FAIL ${m}`);
 const is = (a, b, m) => (a === b ? ok(m) : fail(`${m} — got ${JSON.stringify(a)}`));
+// The editor's keys for the two ends of a file. Not the same on a Mac: there
+// Monaco binds the top and the bottom to Cmd+Up and Cmd+Down, and Cmd+Home
+// and Cmd+End — which is what "ControlOrMeta+Home" presses — are not the
+// editor's at all. This check pressed those until 4 December, and on a Mac,
+// where it is run against production, the caret stayed where the click had
+// put it.
+const TOP = process.platform === "darwin" ? "Meta+ArrowUp" : "Control+Home";
+const BOTTOM = process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End";
+/** Where the caret is in the editor that has the keyboard: "top", "bottom", or its line and column. */
+const caretOf = (tab) => tab.evaluate(() => {
+  const editors = window.monaco.editor.getEditors();
+  const ed = editors.find((e) => e.hasTextFocus()) ?? editors[0];
+  const at = ed.getPosition();
+  const model = ed.getModel();
+  const last = model.getLineCount();
+  if (at.lineNumber === 1 && at.column === 1) return "top";
+  if (at.lineNumber === last && at.column === model.getLineMaxColumn(last)) return "bottom";
+  return `${at.lineNumber}:${at.column}`;
+});
 
 // Marked as a check's, so that on the live site none of this is counted as
 // use (check-mark.mjs).
@@ -400,7 +419,7 @@ try {
   );
 
   await third.click(".monaco-editor .view-lines");
-  await third.keyboard.press("ControlOrMeta+End");
+  await third.keyboard.press(BOTTOM);
   await third.keyboard.type("SECOND-LINE\n");
   await page.waitForFunction(
     () => (window.__pad?.text(window.__pad.active()) ?? "").includes("SECOND-LINE"),
@@ -470,7 +489,7 @@ try {
   await late.waitForSelector(".monaco-editor", { timeout: 30_000 });
   const EARLY = "typed-before-the-room-answered";
   await late.click(".monaco-editor .view-lines");
-  await late.keyboard.press("ControlOrMeta+End");
+  await late.keyboard.press(BOTTOM);
   await late.keyboard.type(`\n# ${EARLY}\n`);
   // While the document is on its way, the file stays on screen.
   const blank = [];
@@ -509,7 +528,7 @@ try {
   await page.waitForFunction(() => window.__pad?.active() === "notes.txt", null, { timeout: 10_000 });
   await new Promise((r) => setTimeout(r, 1500));
   await page.click(".monaco-editor .view-lines");
-  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.press(BOTTOM);
   await page.keyboard.type("added-by-the-room\n");
   // On the server, not just "saved" on screen — that can be an earlier save,
   // and a stored copy without the added line is the room's own seed, which is
@@ -533,15 +552,25 @@ try {
   // Who is here, then the document, each 1.5 s late — and room to spare.
   await new Promise((r) => setTimeout(r, 7000));
   await slow.click(".monaco-editor .view-lines");
-  await slow.keyboard.press("ControlOrMeta+End");
+  await slow.keyboard.press(BOTTOM);
+  const newcomerAt = await caretOf(slow);
   await slow.keyboard.type("from-the-slow-one\n");
   // At the other end of the file. Typed at the same end, over a real network
   // to the live site, the two lines interleaved — "from-th" "to-the-slow-one"
   // "e-slow-one", the same in both places, which is what typing at one spot at
   // once makes — and this check, looking for each line whole, failed on a
   // document that had converged (11 October).
+  //
+  // And did again on 4 December, against production from a Mac: "from-the-s"
+  // "to-the-slow-one" "low-one", the same in both places. The other end was
+  // never reached there — the key pressed for it is not the editor's on a
+  // Mac (TOP, above) — so the room typed where its click had landed, the end
+  // of what had arrived of the newcomer's line. It passed whenever that line
+  // had arrived whole first. Where each caret is, is now looked at.
   await page.click(".monaco-editor .view-lines");
-  await page.keyboard.press("ControlOrMeta+Home");
+  await page.keyboard.press(TOP);
+  const roomAt = await caretOf(page);
+  is(`${newcomerAt}, ${roomAt}`, "bottom, top", "two people about to type at once are at the two ends of the file: the newcomer at the bottom, the room at the top");
   await page.keyboard.type("to-the-slow-one\n");
   const reaches = (tab, t) => tab
     .waitForFunction((t) => (window.__pad?.text("notes.txt") ?? "").includes(t), t, { timeout: 20_000 })

@@ -321,7 +321,7 @@ Three ways these measured the wrong thing before they were fixed:
 
 ## Checks that passed for the wrong reason
 
-Thirty-six so far, and they are the most transferable lesson in this repository.
+Thirty-seven so far, and they are the most transferable lesson in this repository.
 The pattern is always the same: **the thing under test could produce the
 passing evidence by accident.**
 
@@ -363,6 +363,7 @@ passing evidence by accident.**
 | A terminal a guest still holds is one the host has not closed (`smoke-files`, and `wire.mjs`'s guest, 19 November) | The stand-in guest kept a terminal's bytes under its number and made the entry if there was none — so a shell's last bytes, which on Linux follow the host's `closed` now and then (bash's parting newline and prompt), made a closed terminal one the guest had again. "It closes" then failed, one run in a handful, on CI's Ubuntu and never on a Mac; and "read-only does not close it" could have passed with the terminal closed. Caught in a Linux container on the fourth run, with the host's two `closed` messages and the bytes after them printed side by side. The stand-in drops bytes for a terminal said closed, as the page does, and both checks go by the host's `closed`; with the agent's read-only gate taken out, the second fails |
 | Replace changed what it said it would (`check-guest-tools`, 19 November) | It waited for the dialog to say "replacement", which "Applying replacements…" says while it is still working: the wait was over at once, and the disk was read before anything had been written. It waits for the count |
 | A page keeps no copy of a file somebody else typed in and removed (`pair-check`, 3 December) | The other place pressed Delete and the check waited three seconds for it to have happened. Deleting waits for that page's runtime (`App.deleteFile`), which in CI comes from a CDN: when it was slow, nothing had been removed yet, and "keeps no copy" was true of a file that was still there. Nobody saw until the two lines after it — a page that *does* keep its typing — failed on a slow day, for a deletion that came after they had looked. Reproduced here by holding the second place's runtime back fifteen seconds; the check now waits until the store has let go of the file |
+| Two people typing at once, each at their own end of a file, end with one document and both lines whole (`app-check`, 4 December) | It pressed `ControlOrMeta+Home` and `…+End` for the two ends. On a Mac those are not the editor's keys — Monaco binds the top and the bottom to Cmd+Up and Cmd+Down there — so the caret stayed where the click before it had landed, the end of the text, for both people: they typed at the same spot, which is what the check had been changed on 11 October not to do. It passed whenever the first line had arrived whole before the second was begun, and against production from a Mac that is most days. On the day it was not, the document had converged, to one line inside the other, and the check failed. It presses the platform's own keys and looks at where each caret is before anybody types; with the old key that line reads "bottom, bottom" |
 
 **Wait for what you check; never look once.** Three more on 7 October, all on
 the macOS runner: the pad's Ctrl-R check read the screen between the echo and
