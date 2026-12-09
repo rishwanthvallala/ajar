@@ -261,7 +261,8 @@ has paid — ₹99 for 30 days with UPI through Razorpay since 5 November, at
 `limits.env`, Razorpay's keys and webhook secret in `/etc/ajar/relay.env`) —
 or when `AJAR_PAID_ACCOUNTS` names it, also in `relay.env` (people, so never
 in the repo). In `limits.env`: free 50 MiB / 500
-files a pad, paid 200 MiB / 2,000; free 256 MiB a day an address, paid 1 GiB;
+files a pad — 1,500 files when the pad is an account's, since 9 December
+(`AJAR_FREE_OWNED_PAD_MAX_FILES`, `plan::Tier`) — paid 200 MiB / 2,000; free 256 MiB a day an address, paid 1 GiB;
 an account free 10 pads / 100 MiB / 1 named, paid 50 / 1 GiB / 10; 4 GiB in
 all and a 90-day lease for both. The table is in operations.md, "The storage
 limits".

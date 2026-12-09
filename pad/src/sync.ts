@@ -130,9 +130,6 @@ export function ignored(path: string): boolean {
   return IGNORED.some((re) => re.test(path));
 }
 
-/** The files a pad holds at most: the relay's `pad::MAX_FILES`. */
-export const MAX_FILES = 500;
-
 /**
  * Why the store will not keep a file at `path` — its `check_path`, and the
  * control characters it also refuses — or null when it will. Asked before a

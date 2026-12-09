@@ -220,6 +220,11 @@ struct Args {
     /// Files one free pad may hold, at most `pad::MAX_FILES_LIMIT`.
     #[arg(long = "free-pad-max-files", alias = "pad-max-files", env = "AJAR_FREE_PAD_MAX_FILES", default_value_t = pad::MAX_FILES)]
     free_pad_max_files: usize,
+    /// Files a pad may hold that is an account's on the free plan: more than
+    /// one nobody owns, being a project somebody signed in to keep. The free
+    /// pad's, when not set.
+    #[arg(long, env = "AJAR_FREE_OWNED_PAD_MAX_FILES")]
+    free_owned_pad_max_files: Option<usize>,
     /// Files one paid pad may hold, at most `pad::MAX_FILES_LIMIT`.
     #[arg(long, env = "AJAR_PAID_PAD_MAX_FILES", default_value_t = pad::MAX_FILES)]
     paid_pad_max_files: usize,
@@ -373,7 +378,12 @@ async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let limits = pad_limits(&args);
     // Refused at the start, by name, rather than met as odd refusals later.
-    for (plan, l) in [("free", limits.free), ("paid", limits.paid)] {
+    let owned = owned_pad_limits(&args, &limits);
+    for (plan, l) in [
+        ("free", limits.free),
+        ("free plan's, for an account's pad:", owned),
+        ("paid", limits.paid),
+    ] {
         if let Some(problem) = l.problem() {
             anyhow::bail!("the {plan} plan's pad limits will not do: {problem}");
         }
@@ -419,6 +429,7 @@ async fn main() -> anyhow::Result<()> {
     let pads = Arc::new(
         Store::open(&args.pad_dir, limits.free)
             .map_err(|e| anyhow::anyhow!("cannot open the pad directory {}: {e}", args.pad_dir))?
+            .with_owned(owned)
             .with_paid(limits.paid),
     );
     if let Some(out) = &args.export_pads {
@@ -654,6 +665,15 @@ fn pad_limits(args: &Args) -> plan::Tiered<pad::Limits> {
     }
 }
 
+/// What a pad is held to that is an account's on the free plan: the free
+/// plan's, but for its files.
+fn owned_pad_limits(args: &Args, limits: &plan::Tiered<pad::Limits>) -> pad::Limits {
+    pad::Limits {
+        files: args.free_owned_pad_max_files.unwrap_or(limits.free.files),
+        ..limits.free
+    }
+}
+
 /// Each plan's account limits, from the flags or the environment.
 fn account_limits(args: &Args) -> plan::Tiered<accounts::Limits> {
     plan::Tiered {
@@ -704,8 +724,10 @@ fn size(text: &str) -> Result<u64, String> {
 /// secret; the documentation says them too.
 ///
 /// The caller's own, on their plan (`plan.rs`); with `?pad=<name>`, that
-/// pad's, which are its owner's plan's; and both plans' as `plans`, for saying
-/// what paying would give.
+/// pad's, which are its owner's plan's — and, on the free plan, more files
+/// when it has an owner at all (`plan::Tier`); and both plans' as `plans`,
+/// for saying what paying would give, each with `own_pad`, what a pad of an
+/// account on it holds.
 async fn limits(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
@@ -718,7 +740,11 @@ async fn limits(
     let (mine, pad) = plans(&state, &headers, named).await;
     let of = |plan: plan::Plan| {
         serde_json::json!({
-            "pad": state.pads.limits_of(plan),
+            "pad": state.pads.limits_of(match plan {
+                plan::Plan::Free => plan::Tier::Open,
+                plan::Plan::Paid => plan::Tier::Paid,
+            }),
+            "own_pad": state.pads.limits_of(plan::Tier::of(Some(plan))),
             "account": state.accounts.limits_of(plan),
             "address": { "growth_per_day": state.growth.allowance(plan) },
         })
@@ -726,7 +752,7 @@ async fn limits(
     Json(serde_json::json!({
         "plan": mine,
         "pad": state.pads.limits_of(pad),
-        "pad_plan": pad,
+        "pad_plan": pad.plan(),
         "account": state.accounts.limits_of(mine),
         "address": { "growth_per_day": state.growth.allowance(mine) },
         "plans": { "free": of(plan::Plan::Free), "paid": of(plan::Plan::Paid) },
@@ -757,27 +783,28 @@ async fn owner_plan(state: &AppState, owner: Option<i64>) -> plan::Plan {
     }
 }
 
-/// A pad's plan, looked up by name. Free when its owner cannot be found out,
-/// which is the stricter of the two — and for a caller who may not open the
-/// pad, who is told nothing of whose it is.
-async fn pad_plan(state: &AppState, headers: &axum::http::HeaderMap, name: &str) -> plan::Plan {
+/// A pad's tier, looked up by name. Nobody's when its owner cannot be found
+/// out, which is the strictest — and for a caller who may not open the pad,
+/// who is told nothing of whose it is.
+async fn pad_plan(state: &AppState, headers: &axum::http::HeaderMap, name: &str) -> plan::Tier {
     plans(state, headers, Some(name)).await.1
 }
 
-/// The caller's plan, and a pad's when one is named — the pad's owner's, free
-/// when the caller may not open it — with one session lookup and one trip to
-/// the blocking pool for both.
+/// The caller's plan, and a pad's tier when one is named — its owner's,
+/// nobody's when the caller may not open it; with none named, that of a pad
+/// the caller would make — with one session lookup and one trip to the
+/// blocking pool for both.
 async fn plans(
     state: &AppState,
     headers: &axum::http::HeaderMap,
     pad: Option<&str>,
-) -> (plan::Plan, plan::Plan) {
+) -> (plan::Plan, plan::Tier) {
     let code = headers
         .get("x-pad-code")
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
     if pad.is_none() && http_accounts::session_token(state, headers).is_none() {
-        return (plan::Plan::Free, plan::Plan::Free);
+        return (plan::Plan::Free, plan::Tier::Open);
     }
     let pad = pad.map(str::to_string);
     http_accounts::as_caller(state, headers, move |accounts, user| {
@@ -786,12 +813,12 @@ async fn plans(
             .map_or(plan::Plan::Free, |u| accounts.plan_of(u.id));
         let theirs = match pad {
             Some(pad) => match accounts.access(&pad, user.map(|u| u.id), code.as_deref()) {
-                Ok(access) if access.role > accounts::Role::None => access
-                    .owner
-                    .map_or(plan::Plan::Free, |owner| accounts.plan_of(owner)),
-                _ => plan::Plan::Free,
+                Ok(access) if access.role > accounts::Role::None => {
+                    plan::Tier::of(access.owner.map(|owner| accounts.plan_of(owner)))
+                }
+                _ => plan::Tier::Open,
             },
-            None => mine,
+            None => plan::Tier::of(user.as_ref().map(|_| mine)),
         };
         (mine, theirs)
     })
@@ -1992,6 +2019,7 @@ async fn write_pad(
     // The pad is held to its owner's plan; what may be added today, to the
     // writer's.
     let plan = owner_plan(&state, access.owner).await;
+    let tier = plan::Tier::of(access.owner.map(|_| plan));
     let by_address = state
         .growth
         .remaining(caller, now, caller_plan(&state, &headers).await);
@@ -2026,7 +2054,7 @@ async fn write_pad(
     let pads = state.pads.clone();
     let pad_name = name.clone();
     let written = tokio::task::spawn_blocking(move || {
-        pads.write_shared(&pad_name, body.writes.into(), allowance, plan)
+        pads.write_shared(&pad_name, body.writes.into(), allowance, tier)
     })
     .await
     .map_err(|_| {

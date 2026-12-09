@@ -7,6 +7,12 @@
 //! writing; an account's own room follows its plan. The store's ceiling and
 //! an anonymous pad's lease are the server's, and have one value.
 //!
+//! One limit has a third value since 9 December: the files a pad may hold.
+//! A pad that is an account's holds more than one that is nobody's, on the
+//! free plan too ([`Tier`]) — 1,500 against 500 — because a pad somebody
+//! signed in to make is a project, and a project dragged in whole is past
+//! 500 files long before it is past 50 MB.
+//!
 //! An account is on the paid plan while a payment holds it there (billing.rs:
 //! ₹99 for 30 days, with UPI), or when the relay's configuration names it —
 //! `AJAR_PAID_ACCOUNTS`, comma-separated, each an email or `provider:id`,
@@ -20,6 +26,35 @@ use serde::Serialize;
 pub enum Plan {
     Free,
     Paid,
+}
+
+/// What a pad is held to, by whose it is: nobody's, an account's on the free
+/// plan, or an account's on the paid one. `Open` and `Account` are both the
+/// free plan; they differ in the files a pad may hold and in nothing else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tier {
+    Open,
+    Account,
+    Paid,
+}
+
+impl Tier {
+    /// A pad's tier from its owner's plan, or `None` for a pad nobody owns.
+    pub fn of(owner: Option<Plan>) -> Self {
+        match owner {
+            None => Tier::Open,
+            Some(Plan::Free) => Tier::Account,
+            Some(Plan::Paid) => Tier::Paid,
+        }
+    }
+
+    /// The plan it is on, which is what a person is told.
+    pub fn plan(self) -> Plan {
+        match self {
+            Tier::Open | Tier::Account => Plan::Free,
+            Tier::Paid => Plan::Paid,
+        }
+    }
 }
 
 /// One limit, or a set of them, for each plan.
@@ -84,6 +119,16 @@ mod tests {
         );
         assert!(!paid.includes("github", Some("2"), Some("bo@example.com")));
         assert!(!PaidList::default().includes("github", Some("583231"), Some("ana@example.com")));
+    }
+
+    #[test]
+    fn a_pad_s_tier_is_its_owner_s_and_nobody_s_is_open() {
+        assert_eq!(Tier::of(None), Tier::Open);
+        assert_eq!(Tier::of(Some(Plan::Free)), Tier::Account);
+        assert_eq!(Tier::of(Some(Plan::Paid)), Tier::Paid);
+        assert_eq!(Tier::Open.plan(), Plan::Free);
+        assert_eq!(Tier::Account.plan(), Plan::Free);
+        assert_eq!(Tier::Paid.plan(), Plan::Paid);
     }
 
     #[test]

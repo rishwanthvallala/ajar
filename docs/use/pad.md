@@ -625,10 +625,14 @@ that owns it, and a pad nobody owns is on the free plan:
 
 | | Free | Paid |
 |---|---|---|
-| One pad | 50 MB, 500 files | 200 MB, 2,000 files |
+| One pad | 50 MB, 500 files — 1,500 files in a pad of your account | 200 MB, 2,000 files |
 | Its history | 10 versions, 14 days | 30 versions, 90 days |
 | Added in a day, from one address | 256 MB | 1 GB |
 | An account | 10 pads, 100 MB in all, 1 with a name of your choosing | 50 pads, 1 GB, 10 named |
+
+A pad that is yours — made signed in, or claimed from your dashboard — holds
+three times the files of one nobody owns, on the free plan too: a project is
+many small files long before it is many megabytes.
 
 A change that would take a pad past these is not saved, and the line under the
 editor says so. A pad already past them — made when they were higher — can

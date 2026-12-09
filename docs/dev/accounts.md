@@ -256,8 +256,8 @@ is all in the page — no relay change, and the original is only read.
 ## Limits and lifecycle
 
 - **Per account, by plan** (since 3 November; [operations.md](operations.md#the-storage-limits)):
-  free, 10 pads, 100 MiB in all, 1 named, each pad 50 MiB / 500 files as an
-  anonymous pad is; paid, 50 pads, 1 GiB, 10 named, each pad 200 MiB / 2,000
+  free, 10 pads, 100 MiB in all, 1 named, each pad 50 MiB as an anonymous pad is, and 1,500 files
+  where an anonymous pad holds 500 (since 9 December); paid, 50 pads, 1 GiB, 10 named, each pad 200 MiB / 2,000
   files. A pad went from 25 MB to 60 MB on 7 October, to 100 MB on 11 October,
   with the account total from 100 MB to 250, and to 200 MB on 29 October; on 3
   November the limits split into a free plan, lower, and a paid one, higher.

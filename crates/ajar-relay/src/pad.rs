@@ -23,7 +23,7 @@
 //! ever-growing count nobody could reclaim. The trade was reversed on purpose.
 //! An old link now opens an empty folder, or somebody else's newer one.
 
-use crate::plan::Plan;
+use crate::plan::Tier;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -1039,6 +1039,9 @@ pub struct Store {
     /// What it holds a free pad to — and, for every pad, the store's ceiling
     /// (`ceiling` is its `store_bytes`) and the lease.
     limits: Limits,
+    /// What it holds a pad to that is an account's on the free plan: the
+    /// free limits, but for the files it may hold.
+    owned: Limits,
     /// What it holds a paid pad to: its bytes, files and history. Its
     /// ceiling and lease are the free one's, being the store's.
     paid: Limits,
@@ -1180,6 +1183,7 @@ impl Store {
             blobs,
             ceiling,
             limits,
+            owned: limits,
             paid: limits,
             db: Mutex::new(db),
             used: AtomicU64::new(0),
@@ -1327,11 +1331,19 @@ impl Store {
         self
     }
 
-    /// What a pad on `plan` is held to.
-    pub fn limits_of(&self, plan: Plan) -> &Limits {
-        match plan {
-            Plan::Free => &self.limits,
-            Plan::Paid => &self.paid,
+    /// A free account's pad limits, beside the ones `open` was given for a
+    /// pad nobody owns.
+    pub fn with_owned(mut self, owned: Limits) -> Self {
+        self.owned = owned;
+        self
+    }
+
+    /// What a pad of `tier` is held to.
+    pub fn limits_of(&self, tier: Tier) -> &Limits {
+        match tier {
+            Tier::Open => &self.limits,
+            Tier::Account => &self.owned,
+            Tier::Paid => &self.paid,
         }
     }
 
@@ -1821,7 +1833,7 @@ impl Store {
     /// it: asked for before a restore, so whatever the restore replaces can be
     /// had back. Returns the version that is the pad now, if it has files —
     /// and none for a lapsed pad, which is nobody's to keep.
-    pub fn keep_now(&self, name: &str, plan: Plan) -> Result<Option<u64>, Error> {
+    pub fn keep_now(&self, name: &str, plan: Tier) -> Result<Option<u64>, Error> {
         check_name(name)?;
         let mut db = self.db.lock();
         let Some(head) = Self::head(&db, name)? else {
@@ -2195,7 +2207,7 @@ impl Store {
     /// this exists only for the tests.
     #[cfg(test)]
     pub fn write(&self, name: &str, writes: &[Write]) -> Result<u64, Error> {
-        self.write_within(name, writes, u64::MAX, Plan::Free)
+        self.write_within(name, writes, u64::MAX, Tier::Open)
             .map(|written| written.seq)
     }
 
@@ -2217,7 +2229,7 @@ impl Store {
         name: &str,
         writes: &[Write],
         allowance: u64,
-        plan: Plan,
+        plan: Tier,
     ) -> Result<Written, Error> {
         // Copied, as a test hands a slice: the relay hands its writes over.
         self.write_shared(name, Arc::from(writes), allowance, plan)
@@ -2245,7 +2257,7 @@ impl Store {
         name: &str,
         shared: Arc<[Write]>,
         allowance: u64,
-        plan: Plan,
+        plan: Tier,
     ) -> Result<Written, Error> {
         let writes: &[Write] = &shared;
         check_name(name)?;
@@ -3721,7 +3733,7 @@ mod tests {
         }
         // An edit is held to what it leaves.
         let base = s
-            .write_within("p", &[binary("x.bin", "QUJD")], u64::MAX, Plan::Free)
+            .write_within("p", &[binary("x.bin", "QUJD")], u64::MAX, Tier::Open)
             .unwrap()
             .hashes["x.bin"]
             .clone();
@@ -3846,23 +3858,56 @@ mod tests {
         });
         let big = "x".repeat(1024 * 1024 + 1);
         assert!(matches!(
-            s.write_within("free", &[put("big", &big)], u64::MAX, Plan::Free),
+            s.write_within("free", &[put("big", &big)], u64::MAX, Tier::Open),
             Err(Error::TooBig { limit, .. }) if limit == 1024 * 1024
         ));
-        s.write_within("paid", &[put("big", &big)], u64::MAX, Plan::Paid)
+        s.write_within("paid", &[put("big", &big)], u64::MAX, Tier::Paid)
             .unwrap();
         let five: Vec<Write> = (0..5).map(|i| put(&format!("f{i}"), "x")).collect();
-        s.write_within("paid", &five, u64::MAX, Plan::Paid).unwrap();
+        s.write_within("paid", &five, u64::MAX, Tier::Paid).unwrap();
         assert_eq!(
             s.write_within(
                 "paid",
                 &[put("f5", "x"), put("f6", "x")],
                 u64::MAX,
-                Plan::Paid
+                Tier::Paid
             )
             .err(),
             Some(Error::TooManyFiles(6))
         );
+    }
+
+    #[test]
+    fn an_account_s_pad_holds_more_files_than_nobody_s_and_no_more_bytes() {
+        let (s, _d) = store_with(small());
+        let s = s.with_owned(Limits {
+            files: 5,
+            ..small()
+        });
+        let four: Vec<Write> = (0..4).map(|i| put(&format!("f{i}"), "x")).collect();
+        assert_eq!(
+            s.write_within("open", &four, u64::MAX, Tier::Open).err(),
+            Some(Error::TooManyFiles(3)),
+            "nobody's pad is held to the free plan's three"
+        );
+        s.write_within("mine", &four, u64::MAX, Tier::Account)
+            .unwrap();
+        assert_eq!(
+            s.write_within(
+                "mine",
+                &[put("f4", "x"), put("f5", "x")],
+                u64::MAX,
+                Tier::Account
+            )
+            .err(),
+            Some(Error::TooManyFiles(5))
+        );
+        // Its bytes are the free plan's all the same.
+        let big = "x".repeat(1024 * 1024 + 1);
+        assert!(matches!(
+            s.write_within("mine", &[put("big", &big)], u64::MAX, Tier::Account),
+            Err(Error::TooBig { limit, .. }) if limit == 1024 * 1024
+        ));
     }
 
     #[test]
@@ -3877,20 +3922,20 @@ mod tests {
         });
         let mut five: Vec<Write> = (0..5).map(|i| put(&format!("f{i}"), "x")).collect();
         five.push(put("big", &"x".repeat(2 * 1024 * 1024)));
-        s.write_within("p", &five, u64::MAX, Plan::Paid).unwrap();
+        s.write_within("p", &five, u64::MAX, Tier::Paid).unwrap();
         // Over the free plan's 1 MiB and three files, now held to it:
         let edit_in_place = s.write_within(
             "p",
             &[put("big", &"y".repeat(2 * 1024 * 1024))],
             u64::MAX,
-            Plan::Free,
+            Tier::Open,
         );
         assert!(edit_in_place.is_ok(), "a same-size edit: {edit_in_place:?}");
         s.write_within(
             "p",
             &[put("big", &"z".repeat(1024 * 1024 + 10))],
             u64::MAX,
-            Plan::Free,
+            Tier::Open,
         )
         .expect("smaller, though still over");
         assert!(matches!(
@@ -3898,16 +3943,16 @@ mod tests {
                 "p",
                 &[put("big", &"z".repeat(1024 * 1024 + 20))],
                 u64::MAX,
-                Plan::Free
+                Tier::Open
             ),
             Err(Error::TooBig { .. })
         ));
         assert_eq!(
-            s.write_within("p", &[put("another", "x")], u64::MAX, Plan::Free)
+            s.write_within("p", &[put("another", "x")], u64::MAX, Tier::Open)
                 .err(),
             Some(Error::TooManyFiles(3))
         );
-        s.write_within("p", &[delete("f0")], u64::MAX, Plan::Free)
+        s.write_within("p", &[delete("f0")], u64::MAX, Tier::Open)
             .expect("a file removed");
     }
 
@@ -4081,13 +4126,13 @@ mod tests {
     fn a_write_within_its_allowance_is_charged_what_it_added() {
         let (s, _d) = store();
         let first = s
-            .write_within("p", &[put("a", &"x".repeat(1000))], u64::MAX, Plan::Free)
+            .write_within("p", &[put("a", &"x".repeat(1000))], u64::MAX, Tier::Open)
             .unwrap();
         assert_eq!(first.seq, 1);
         assert!(first.grew > 1000, "the new pad was not charged: {first:?}");
 
         let same = s
-            .write_within("p", &[put("a", &"y".repeat(1000))], 0, Plan::Free)
+            .write_within("p", &[put("a", &"y".repeat(1000))], 0, Tier::Open)
             .unwrap();
         assert_eq!(same.grew, 0, "an edit that added nothing was charged");
     }
@@ -4098,7 +4143,7 @@ mod tests {
         s.write("p", &[put("a", "small")]).unwrap();
         let before = s.used();
         assert_eq!(
-            s.write_within("p", &[put("b", &"z".repeat(4096))], 1024, Plan::Free),
+            s.write_within("p", &[put("b", &"z".repeat(4096))], 1024, Tier::Open),
             Err(Error::OverAllowance)
         );
         assert_eq!(s.used(), before, "a refused write was counted");
@@ -4107,7 +4152,7 @@ mod tests {
             "a refused write was saved"
         );
         // Shrinking always goes through: an address at its limit can make room.
-        assert!(s.write_within("p", &[remove("a")], 0, Plan::Free).is_ok());
+        assert!(s.write_within("p", &[remove("a")], 0, Tier::Open).is_ok());
     }
 
     fn remove(path: &str) -> Write {
@@ -4251,7 +4296,7 @@ mod tests {
             let mut handles = Vec::new();
             for (i, (name, writes)) in saves.into_iter().enumerate() {
                 handles
-                    .push(scope.spawn(move || s.write_within(name, &writes, u64::MAX, Plan::Free)));
+                    .push(scope.spawn(move || s.write_within(name, &writes, u64::MAX, Tier::Open)));
                 // Queued before the next is started, so the order is known.
                 while s.saving.lock().len() < i + 1 {
                     std::thread::sleep(Duration::from_millis(1));
@@ -4748,7 +4793,7 @@ mod tests {
                 "p",
                 &[put("a.txt", &"x".repeat(100_000))],
                 u64::MAX,
-                Plan::Free,
+                Tier::Open,
             )
             .unwrap()
             .hashes["a.txt"]
@@ -4759,7 +4804,7 @@ mod tests {
                     "p",
                     &[edit("a.txt", &base, i, 0, "y")],
                     u64::MAX,
-                    Plan::Free,
+                    Tier::Open,
                 )
                 .unwrap()
                 .hashes["a.txt"]
@@ -4888,9 +4933,9 @@ mod tests {
         let (s, _d) = store();
         s.write("p", &[put("a.py", "x".repeat(1000).as_str())])
             .unwrap();
-        let first = s.keep_now("p", Plan::Free).unwrap().unwrap();
+        let first = s.keep_now("p", Tier::Open).unwrap().unwrap();
         assert_eq!(
-            s.keep_now("p", Plan::Free).unwrap(),
+            s.keep_now("p", Tier::Open).unwrap(),
             Some(first),
             "the same files are the same version"
         );
@@ -4909,7 +4954,7 @@ mod tests {
         s.remove("p").unwrap();
         assert!(s.history("p").unwrap().is_empty());
         assert_eq!(s.used(), 0, "a deleted pad's history is given back too");
-        assert_eq!(s.keep_now("nobody", Plan::Free).unwrap(), None);
+        assert_eq!(s.keep_now("nobody", Tier::Open).unwrap(), None);
     }
 
     #[test]
@@ -4939,7 +4984,7 @@ mod tests {
         assert!(s.version("p", old[0].id).unwrap().is_none());
         assert!(s.open_version("p", old[0].id).unwrap().is_none());
         assert_eq!(
-            s.keep_now("p", Plan::Free).unwrap(),
+            s.keep_now("p", Tier::Open).unwrap(),
             None,
             "kept a version of a lapsed pad"
         );
@@ -4988,7 +5033,7 @@ mod tests {
             put("dir/empty.txt", ""),
         ];
         s.write("p", &files).unwrap();
-        let id = s.keep_now("p", Plan::Free).unwrap().unwrap();
+        let id = s.keep_now("p", Tier::Open).unwrap().unwrap();
         s.write("p", &[put("a.txt", "since")]).unwrap();
 
         use std::io::Read;
@@ -5016,7 +5061,7 @@ mod tests {
         s.write("p", &[put("a.py", "0")]).unwrap();
         for i in 1..=(VERSIONS_KEPT + 5) {
             s.write("p", &[put("a.py", &i.to_string())]).unwrap();
-            s.keep_now("p", Plan::Free).unwrap();
+            s.keep_now("p", Tier::Open).unwrap();
         }
         let history = s.history("p").unwrap();
         assert_eq!(history.len(), VERSIONS_KEPT);
@@ -5204,7 +5249,7 @@ mod tests {
     fn edits_apply_to_the_version_they_name() {
         let (s, _d) = store();
         let written = s
-            .write_within("p", &[put("a.txt", "hello world")], u64::MAX, Plan::Free)
+            .write_within("p", &[put("a.txt", "hello world")], u64::MAX, Tier::Open)
             .unwrap();
         let base = written.hashes["a.txt"].clone();
         let next = s
@@ -5212,7 +5257,7 @@ mod tests {
                 "p",
                 &[edit("a.txt", &base, 6, 5, "there")],
                 u64::MAX,
-                Plan::Free,
+                Tier::Open,
             )
             .unwrap();
         assert_eq!(
@@ -5243,7 +5288,7 @@ mod tests {
         // rather than splitting it.
         let (s, _d) = store();
         let base = s
-            .write_within("p", &[put("a.txt", "a\u{1F600}b")], u64::MAX, Plan::Free)
+            .write_within("p", &[put("a.txt", "a\u{1F600}b")], u64::MAX, Tier::Open)
             .unwrap()
             .hashes["a.txt"]
             .clone();
@@ -5287,7 +5332,7 @@ mod tests {
                     }
                 };
                 base = s
-                    .write_within("p", &[w], u64::MAX, Plan::Free)
+                    .write_within("p", &[w], u64::MAX, Tier::Open)
                     .unwrap()
                     .hashes[path]
                     .clone();
@@ -5312,7 +5357,7 @@ mod tests {
     fn a_file_is_edited_in_a_request_of_its_own() {
         let (s, _d) = store_without_history();
         let base = s
-            .write_within("p", &[put("a.txt", "abc")], u64::MAX, Plan::Free)
+            .write_within("p", &[put("a.txt", "abc")], u64::MAX, Tier::Open)
             .unwrap()
             .hashes["a.txt"]
             .clone();
@@ -5344,7 +5389,7 @@ mod tests {
     fn edits_that_do_not_apply_leave_nothing_behind() {
         let (s, _d) = store();
         let base = s
-            .write_within("p", &[put("a.txt", "abc")], u64::MAX, Plan::Free)
+            .write_within("p", &[put("a.txt", "abc")], u64::MAX, Tier::Open)
             .unwrap()
             .hashes["a.txt"]
             .clone();
@@ -5457,7 +5502,7 @@ mod tests {
     fn a_streamed_pad_says_each_files_hash() {
         let (s, _d) = store();
         let written = s
-            .write_within("p", &[put("a.txt", "one")], u64::MAX, Plan::Free)
+            .write_within("p", &[put("a.txt", "one")], u64::MAX, Tier::Open)
             .unwrap();
         let body = streamed(&s, "p");
         assert_eq!(

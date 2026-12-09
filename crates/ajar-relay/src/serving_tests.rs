@@ -99,10 +99,22 @@ impl Relay {
         limits: crate::plan::Tiered<crate::pad::Limits>,
         paid: &str,
     ) -> Self {
+        Self::with_tiers(origin, limits, limits.free, paid)
+    }
+
+    /// The same, with what a free account's pad is held to apart from what
+    /// a pad nobody owns is.
+    pub fn with_tiers(
+        origin: &str,
+        limits: crate::plan::Tiered<crate::pad::Limits>,
+        owned: crate::pad::Limits,
+        paid: &str,
+    ) -> Self {
         let dir = Dir::new();
         let pads = Arc::new(
             crate::pad::Store::open(dir.0.join("pads"), limits.free)
                 .unwrap()
+                .with_owned(owned)
                 .with_paid(limits.paid),
         );
         let accounts = Arc::new(
@@ -862,7 +874,7 @@ async fn a_version_is_read_within_the_bounds_on_reads() {
     let pads = &relay.state.pads;
     pads.write("p", &[put("a.txt", "first \"one\"\n")]).unwrap();
     let id = pads
-        .keep_now("p", crate::plan::Plan::Free)
+        .keep_now("p", crate::plan::Tier::Open)
         .unwrap()
         .unwrap();
     pads.write("p", &[put("a.txt", "second")]).unwrap();
@@ -941,7 +953,7 @@ async fn a_lapsed_pad_shows_nothing_of_itself() {
     let pads = &relay.state.pads;
     pads.write("p", &[put("a.txt", "the old owner's")]).unwrap();
     let id = pads
-        .keep_now("p", crate::plan::Plan::Free)
+        .keep_now("p", crate::plan::Tier::Open)
         .unwrap()
         .unwrap();
     pads.set_last_run(
@@ -1835,6 +1847,11 @@ fn the_deployed_limits_are_ones_the_relay_takes() {
     let limits = crate::pad_limits(&args);
     assert_eq!(limits.free.problem(), None);
     assert_eq!(limits.paid.problem(), None);
+    // An account's pad holds no fewer files than nobody's, and no more than
+    // a paying account's.
+    let owned = crate::owned_pad_limits(&args, &limits);
+    assert_eq!(owned.problem(), None);
+    assert!(limits.free.files <= owned.files && owned.files <= limits.paid.files);
     // And the paid plan is not the stricter of the two anywhere.
     let accounts = crate::account_limits(&args);
     assert!(limits.paid.bytes >= limits.free.bytes && limits.paid.files >= limits.free.files);
@@ -1863,6 +1880,70 @@ async fn a_read_s_small_pieces_go_out_together_and_a_big_one_as_it_is() {
     assert_eq!(sizes, vec![107, 20, 2]);
     let whole: usize = sizes.iter().sum();
     assert_eq!(whole, 129, "nothing is lost or added");
+}
+
+#[tokio::test]
+async fn a_free_account_s_pad_holds_more_files_than_a_pad_nobody_owns() {
+    let free = crate::pad::Limits {
+        files: 2,
+        ..Default::default()
+    };
+    let relay = Relay::with_tiers(
+        "",
+        crate::plan::Tiered {
+            free,
+            paid: crate::pad::Limits {
+                files: 6,
+                ..Default::default()
+            },
+        },
+        crate::pad::Limits { files: 4, ..free },
+        "",
+    );
+    let (me, cookie) = relay.signed_in("1");
+    let mine = relay.owned_pad(me, View::Link, Edit::Code);
+    let three: Vec<_> = (0..3)
+        .map(|i| serde_json::json!({ "path": format!("f{i}.txt"), "content": "x" }))
+        .collect();
+    let three = serde_json::Value::Array(three);
+    let open = relay.call(write("nobodys", &[], three.clone())).await;
+    assert_eq!(open.status, StatusCode::PAYLOAD_TOO_LARGE, "{}", open.body);
+    assert!(open.body.contains("at most 2 files"), "{}", open.body);
+    let taken = relay
+        .call(write(&mine.name, &[("cookie", &cookie)], three))
+        .await;
+    assert_eq!(taken.status, StatusCode::OK, "{}", taken.body);
+    let more = serde_json::json!([{ "path": "f3.txt", "content": "x" }, { "path": "f4.txt", "content": "x" }]);
+    let refused = relay
+        .call(write(&mine.name, &[("cookie", &cookie)], more))
+        .await;
+    assert!(refused.body.contains("at most 4 files"), "{}", refused.body);
+
+    // And each is told its own: a pad by name, a new one by who asks.
+    let files = |v: serde_json::Value| v["pad"]["files"].clone();
+    let anyone = relay.call(get("/api/limits", &[])).await.json();
+    assert_eq!(files(anyone.clone()), 2);
+    assert_eq!(anyone["plans"]["free"]["pad"]["files"], 2);
+    assert_eq!(anyone["plans"]["free"]["own_pad"]["files"], 4);
+    assert_eq!(anyone["plans"]["paid"]["own_pad"]["files"], 6);
+    let signed_in = relay.call(get("/api/limits", &[("cookie", &cookie)])).await;
+    assert_eq!(
+        files(signed_in.json()),
+        4,
+        "a pad they would make is theirs"
+    );
+    let by_name = relay
+        .call(get(&format!("/api/limits?pad={}", mine.name), &[]))
+        .await
+        .json();
+    assert_eq!(
+        files(by_name.clone()),
+        4,
+        "whoever asks, the pad is an account's"
+    );
+    assert_eq!(by_name["pad_plan"], "free");
+    let nobodys = relay.call(get("/api/limits?pad=nobodys", &[])).await;
+    assert_eq!(files(nobodys.json()), 2);
 }
 
 #[tokio::test]

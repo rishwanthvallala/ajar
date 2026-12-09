@@ -152,6 +152,7 @@ const relay = spawn(
       AJAR_RAZORPAY_API: RAZORPAY,
       // Two plans that differ where the cards can show it.
       AJAR_FREE_PAD_MAX_BYTES: "50MiB",
+      AJAR_FREE_OWNED_PAD_MAX_FILES: "1500",
       AJAR_PAID_PAD_MAX_BYTES: "200MiB",
       AJAR_FREE_ACCOUNT_MAX_PADS: "10",
       AJAR_PAID_ACCOUNT_MAX_PADS: "50",
@@ -225,7 +226,7 @@ try {
   is(await page.title(), "Plans — pad", "/pricing is the plans page");
   const free = await words("#plan-free");
   const paid = await words("#plan-paid");
-  yes(/₹0/.test(free) && /Up to 50 MB and 500 files/.test(free) && /10 pads of your own, 100 MB in all/.test(free), "the free plan's card says what it holds, from the relay's limits");
+  yes(/₹0/.test(free) && /Up to 50 MB and 500 files — 1,500 in a pad of your account/.test(free) && /10 pads of your own, 100 MB in all/.test(free), "the free plan's card says what it holds, from the relay's limits");
   yes(/₹99/.test(paid) && /for 30 days/.test(paid) && /Up to 200 MB/.test(paid) && /50 pads of your own, 1 GB in all/.test(paid), "and the paid plan's, with its price");
   yes(await shown(".test-mode"), "Razorpay's test keys are said to move no money");
   yes(!(await shown("#pay")), "signed out, there is no button to pay");

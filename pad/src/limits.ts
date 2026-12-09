@@ -28,9 +28,10 @@ export function padLimits(): PadLimits {
 
 /**
  * The relay's answer, asked once a page and shared; the defaults if it gives
- * none. A pad is held to its owner's plan, free or paid (the relay's
- * `plan.rs`), so in a pad the question names it; on the dashboard, where a new
- * pad is the person's own, it is asked about them.
+ * none. A pad is held to its owner's plan, free or paid — and, in the files
+ * it may hold, to whether it has an owner at all (the relay's `plan.rs`) — so
+ * in a pad the question names it; on the dashboard, where a new pad is the
+ * person's own, it is asked about them.
  */
 export function loadLimits(pad?: string, base = ""): Promise<PadLimits> {
   const key = pad ?? "";

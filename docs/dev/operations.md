@@ -411,6 +411,7 @@ which, and everything that asks `plan_of` follows it.
 |---|---|---|---|---|
 | `AJAR_FREE_PAD_MAX_BYTES` / `AJAR_PAID_PAD_MAX_BYTES` | `--free-pad-max-bytes` / `--paid-pad-max-bytes` | 50 MiB / 200 MiB | 200 MiB | one pad |
 | `AJAR_FREE_PAD_MAX_FILES` / `AJAR_PAID_…` | `--free-pad-max-files` / `--paid-…` | 500 / 2,000 | 500 | one pad, at most 5,000 |
+| `AJAR_FREE_OWNED_PAD_MAX_FILES` | `--free-owned-pad-max-files` | 1,500 | the free pad's | the files of a pad that is an account's on the free plan, since 9 December (`plan::Tier`): between the free pad's and the paid one's, which the relay's tests hold it to. Its bytes and history are the free pad's |
 | `AJAR_FREE_PAD_VERSIONS` / `AJAR_PAID_…` | `--free-pad-versions` / `--paid-…` | 10 / 30 | 30 | a pad's history |
 | `AJAR_FREE_PAD_HISTORY_BYTES` / `AJAR_PAID_…` | `--free-pad-history-bytes` / `--paid-…` | 50 MiB / 500 MiB | 200 MiB | of files a pad's versions name; the newest is kept whatever its size |
 | `AJAR_FREE_PAD_VERSION_DAYS` / `AJAR_PAID_…` | `--free-pad-version-days` / `--paid-…` | 14 / 90 | 30 | how old a version may be |

@@ -18,6 +18,8 @@ import { button, el, icon, providerButtons, setBusy, toast, toastRegions } from 
 /** One plan's limits, as `/api/limits` gives them under `plans`. */
 interface PlanLimits {
   pad: { bytes: number; files: number; versions: number; history_bytes: number; version_age: number };
+  /** A pad that is an account's on this plan: more files, on the free one, than a pad nobody owns. Absent from an older relay. */
+  own_pad?: { files: number };
   account: { pads: number; bytes: number; named: number };
   address: { growth_per_day: number };
 }
@@ -70,7 +72,7 @@ const plural = (n: number, one: string, many = `${one}s`) => `${count(n)} ${n ==
 /** What a plan gives, as the lines of its card: the same lines, in the same order, on both. */
 function lines(l: PlanLimits): [IconName, string, string][] {
   return [
-    ["file", "Each pad", `Up to ${room(l.pad.bytes)} and ${plural(l.pad.files, "file")}`],
+    ["file", "Each pad", `Up to ${room(l.pad.bytes)} and ${plural(l.pad.files, "file")}${l.own_pad && l.own_pad.files > l.pad.files ? ` — ${count(l.own_pad.files)} in a pad of your account` : ""}`],
     ["pads", "Your pads", `${plural(l.account.pads, "pad")} of your own, ${room(l.account.bytes)} in all`],
     ["pencil", "Your own names", `${count(l.account.named)} ${l.account.named === 1 ? "pad" : "pads"} with a name you choose`],
     ["reset", "History", `${plural(l.pad.versions, "earlier version")}, kept ${plural(Math.round(l.pad.version_age / DAY), "day")}`],

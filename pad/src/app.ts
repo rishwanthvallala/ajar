@@ -33,13 +33,13 @@ import { button, chooseDialog, clearBusy, confirmDialog, el, modal, nameDialog, 
 import { carriesFiles, droppedFiles, pickFiles } from "@ajar/workspace-ui/uploads";
 import { bytesOfBase64, foldersOf, leftOutOf, sortUpload } from "./upload";
 import { leftOut, litter, makeZip, type Prepared, prepareImport, readZip, save, ZipError, type ZipEntry } from "./zip";
-import { loadLimits } from "./limits";
+import { loadLimits, padLimits } from "./limits";
 import { type Change, type LastRun, mintName, Store, StoreError, storedHash, type Pad, type Version } from "./store";
 import { type Place, problemsIn } from "@ajar/workspace-ui/problems";
 import { seedFiles } from "./seed";
 import { Texts } from "./texts";
 import { starterFor } from "@ajar/workspace-ui/starters";
-import { type Binaries, binariesFrom, diff, fromBase64, ignored, isMarker, type Known, knownFrom, MARKER, MAX_FILES, markedFolder, textOf, toBase64, unstorable } from "./sync";
+import { type Binaries, binariesFrom, diff, fromBase64, ignored, isMarker, type Known, knownFrom, MARKER, markedFolder, textOf, toBase64, unstorable } from "./sync";
 import { imageFromOsc, imageType } from "@ajar/workspace-ui/images";
 import { isMarkdown, linkFor, MARKDOWN_MAX, renderMarkdown, slug } from "@ajar/workspace-ui/markdown";
 import { countRun, languageOfFile, languageOfLine } from "./usage";
@@ -4262,12 +4262,16 @@ export class App {
       const why = unstorable(c.path);
       if (why) out.set(c.path, why);
     }
+    // This pad's, as the relay says (asked when the pad opened). It was a
+    // constant, 500, until 9 December: a paid pad's 2,000 had never been
+    // reachable by a command, which left the 501st file out before asking.
+    const max = padLimits().maxFiles;
     const stored = new Set([...this.known.keys(), ...this.binaries.keys()]);
     let count = stored.size;
     for (const c of changes) if (c.content === null && stored.has(c.path)) count--;
     for (const c of changes) {
       if (c.content === null || stored.has(c.path) || out.has(c.path)) continue;
-      if (count >= MAX_FILES) out.set(c.path, `the pad holds at most ${MAX_FILES} files`);
+      if (count >= max) out.set(c.path, `the pad holds at most ${max} files`);
       else count++;
     }
     return out;
