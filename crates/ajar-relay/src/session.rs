@@ -571,6 +571,18 @@ impl Registry {
         }
     }
 
+    /// A frame to everyone in a pad's room, from nobody in it: the relay's
+    /// own word that the pad changed by a write no page made
+    /// (http_files.rs). Only a pad's room — an id that is a hosted session's
+    /// is somebody's machine, and is told nothing.
+    pub fn tell_peers(&self, id: &str, bytes: &Bytes) {
+        if let Some(s) = self.sessions.get(id) {
+            if s.shape == Shape::Peer {
+                s.send_all_guests(bytes);
+            }
+        }
+    }
+
     pub fn with<R>(&self, id: &str, f: impl FnOnce(&Session) -> R) -> Option<R> {
         self.sessions.get(id).map(|s| f(&s))
     }

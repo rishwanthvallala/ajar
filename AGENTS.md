@@ -245,6 +245,28 @@ node scripts/check-guest.mjs                          # the guest's page through
   after a fresh `npx vite build` in `pad/` — the catalogue of checks
   (`pad/src/packages/catalogue.ts`) is read from the built page.
 
+## A pad, for a program
+
+Since 9 December the relay has routes shaped for a script or an agent
+(`crates/ajar-relay/src/http_files.rs`), beside the page's own
+`/api/pad/{name}`: `POST /api/pads` (a free name), `GET
+/api/pad/{name}/files` (a listing, no contents), and `GET`, `PUT`, `DELETE
+/api/pad/{name}/files/{path}` (one file, as its bytes). `GET /api/` serves
+their guide, [docs/use/pad-api.md](docs/use/pad-api.md) — **change a route
+and that file together**; a relay test holds the guide to naming what is
+routed. `pad/public/llms.txt` points at it.
+
+- No new way in: writes go through `store_writes`, the page's own access,
+  limits and allowances. Reads are refused where the page's are.
+- The relay tells the pad's room after such a write (`tell_room`), since a
+  program has no page there to do it; the page's own JSON write does only
+  when asked (`x-pad-notify`), because a page tells its room itself.
+- A file is never served as a page from the pad's origin: `text/plain` or
+  `application/octet-stream`, `nosniff`, a sandboxing CSP.
+- Not there, and each a decision: a token for an account (a program is
+  nobody, so its pads are nobody's: 500 files, open to whoever has the
+  name), running code (a pad runs in a browser), a zip in one request.
+
 ## Limits and settings
 
 The storage limits are settings since 29 October 2026, in

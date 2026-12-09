@@ -522,6 +522,26 @@ minors behind in both pages, with no advisory of its own; and Caddy's
 `go.mod` has not been audited, because Caddy has not served since 14
 November — before going back to it, it should be.
 
+### What a program still cannot do with a pad
+
+A script or an agent can make a pad, fill it, read it and change it since
+9 December ([use/pad-api.md](use/pad-api.md)). Three things it cannot, each
+waiting on the maintainer's word rather than on work:
+
+- **Act as an account.** A program is nobody: the pads it makes are
+  nobody's — 500 files, 50 MB, 90 days, open to whoever has the name —
+  and it reaches a pad somebody owns only with a link's code. A token an
+  account makes on its dashboard and a program sends would give it that
+  account's pads: 1,500 files, private ones, ones that do not lapse. It is
+  a new credential, to be stored hashed, shown once, revoked, and kept out
+  of every log; not built without being asked for.
+- **Run anything.** A pad's programs run in the browser of whoever opens
+  it; the relay has no interpreter and should not grow one. The nearest
+  honest thing is the last run a person made (`GET /api/pad/<name>/run`).
+- **Take or give a whole pad in one request as a zip.** Many files go in
+  as one JSON request and come out as one; a zip either way is the relay
+  learning to read and write zips, which today only the page does.
+
 ### Nothing builds the container image but a person
 
 The Dockerfile had not made a relay that starts since accounts (mid

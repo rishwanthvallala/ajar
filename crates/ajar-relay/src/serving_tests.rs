@@ -60,6 +60,8 @@ pub struct Relay {
 pub struct Answer {
     pub status: StatusCode,
     pub headers: HeaderMap,
+    /// The body as it was sent, for what is not text.
+    pub raw: Vec<u8>,
     pub body: String,
 }
 
@@ -179,6 +181,7 @@ impl Relay {
             status,
             headers,
             body: String::from_utf8_lossy(&bytes).into_owned(),
+            raw: bytes.to_vec(),
         }
     }
 
@@ -827,14 +830,8 @@ async fn a_path_under_api_that_names_nothing_is_not_found() {
     let web = Dir::new();
     std::fs::write(web.0.join("index.html"), "<!doctype html>the page").unwrap();
     let web = web.0.to_str().unwrap().to_string();
-    for path in [
-        "/api",
-        "/api/",
-        "/api/nope",
-        "/api/pad",
-        "/api/pad/a/b/c",
-        "/api/my/nothing",
-    ] {
+    // (`/api` and `/api/` themselves are the API's guide since 9 December.)
+    for path in ["/api/nope", "/api/pad", "/api/pad/a/b/c", "/api/my/nothing"] {
         let answer = relay.call_with(Some(&web), get(path, &[])).await;
         assert_eq!(
             answer.status,
@@ -2470,4 +2467,243 @@ async fn an_account_on_the_paid_plan_by_configuration_has_nothing_to_pay() {
         ))
         .await;
     assert_eq!(hooked.status, StatusCode::NOT_FOUND);
+}
+
+// ------------------------------------------------- a pad, for a program
+
+#[tokio::test]
+async fn a_program_puts_reads_lists_and_removes_files_one_at_a_time() {
+    let relay = Relay::new("");
+    let file = |path: &str| format!("/api/pad/agents-pad/files/{path}");
+    let put = |path: &str, headers: &[(&str, &str)], body: Vec<u8>| {
+        request("PUT", &file(path), headers, Body::from(body))
+    };
+
+    // Nothing yet: a pad is there once it is written to.
+    let empty = relay.call(get("/api/pad/agents-pad/files", &[])).await;
+    assert_eq!(empty.json()["exists"], false);
+
+    // Text as text, and anything else as it is, by the bytes alone.
+    let text = relay
+        .call(put("src/main.py", &[], b"print('hi')\n".to_vec()))
+        .await;
+    assert_eq!(text.status, StatusCode::OK, "{}", text.body);
+    assert_eq!(text.json()["text"], true);
+    assert_eq!(text.json()["bytes"], 12);
+    let png: Vec<u8> = vec![0x89, b'P', b'N', b'G', 0, 1, 2, 0xff, 0xfe, 0];
+    let binary = relay.call(put("img/logo.png", &[], png.clone())).await;
+    assert_eq!(binary.status, StatusCode::OK, "{}", binary.body);
+    assert_eq!(binary.json()["text"], false);
+
+    // Read back as they came — and never as a page.
+    let back = relay.call(get(&file("img/logo.png"), &[])).await;
+    assert_eq!(back.raw, png);
+    assert_eq!(back.headers["content-type"], "application/octet-stream");
+    assert_eq!(back.headers["x-content-type-options"], "nosniff");
+    let html = relay
+        .call(put("page.html", &[], b"<script>alert(1)</script>".to_vec()))
+        .await;
+    assert_eq!(html.status, StatusCode::OK);
+    let served = relay.call(get(&file("page.html"), &[])).await;
+    assert_eq!(served.headers["content-type"], "text/plain; charset=utf-8");
+    assert_eq!(served.headers["x-content-type-options"], "nosniff");
+    assert!(served.headers["content-security-policy"]
+        .to_str()
+        .unwrap()
+        .contains("sandbox"));
+    assert_eq!(served.body, "<script>alert(1)</script>");
+
+    // The listing has every file and no contents; the page's own read has
+    // the same files, the binary one as base64.
+    let listing = relay
+        .call(get("/api/pad/agents-pad/files", &[]))
+        .await
+        .json();
+    let paths: Vec<&str> = listing["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["img/logo.png", "page.html", "src/main.py"]);
+    assert!(listing["files"][0].get("content").is_none());
+    assert_eq!(listing["seq"], 3);
+    let whole = relay.call(get("/api/pad/agents-pad", &[])).await.json();
+    assert_eq!(whole["files"]["img/logo.png"]["encoding"], "base64");
+    assert_eq!(whole["files"]["src/main.py"]["content"], "print('hi')\n");
+
+    // Replacing only what was read: the hash that was, or refused.
+    let hash = text.json()["hash"].as_str().unwrap().to_string();
+    assert_eq!(
+        relay.call(get(&file("src/main.py"), &[])).await.headers["etag"],
+        format!("\"{hash}\"").as_str()
+    );
+    let newer = relay
+        .call(put(
+            "src/main.py",
+            &[("if-match", &hash)],
+            b"print('two')\n".to_vec(),
+        ))
+        .await;
+    assert_eq!(newer.status, StatusCode::OK, "{}", newer.body);
+    let stale = relay
+        .call(put(
+            "src/main.py",
+            &[("if-match", &hash)],
+            b"print('three')\n".to_vec(),
+        ))
+        .await;
+    assert_eq!(stale.status, StatusCode::CONFLICT, "{}", stale.body);
+    assert_eq!(
+        relay.call(get(&file("src/main.py"), &[])).await.body,
+        "print('two')\n"
+    );
+
+    // Removing, and being told when there was nothing to remove.
+    let gone = relay
+        .call(request("DELETE", &file("page.html"), &[], Body::empty()))
+        .await;
+    assert_eq!(gone.status, StatusCode::OK, "{}", gone.body);
+    let again = relay
+        .call(request("DELETE", &file("page.html"), &[], Body::empty()))
+        .await;
+    assert_eq!(again.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        relay.call(get(&file("page.html"), &[])).await.status,
+        StatusCode::NOT_FOUND
+    );
+
+    // A path a pad cannot keep is refused, with why.
+    let bad = relay.call(put("a/../b.txt", &[], b"x".to_vec())).await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST, "{}", bad.body);
+}
+
+#[tokio::test]
+async fn a_program_is_held_to_what_a_page_is_in_somebody_s_pad() {
+    let relay = Relay::new("");
+    let (me, cookie) = relay.signed_in("1");
+    let private = relay.owned_pad(me, View::Owner, Edit::Owner);
+    let files = format!("/api/pad/{}/files", private.name);
+    let one = format!("{files}/secret.txt");
+    let mine = relay
+        .call(request(
+            "PUT",
+            &one,
+            &[("cookie", &cookie)],
+            Body::from("mine"),
+        ))
+        .await;
+    assert_eq!(mine.status, StatusCode::OK, "{}", mine.body);
+    // A stranger: not the listing, not the file, not a write, not a removal.
+    for (method, uri) in [
+        ("GET", &files),
+        ("GET", &one),
+        ("PUT", &one),
+        ("DELETE", &one),
+    ] {
+        let refused = relay
+            .call(request(method, uri, &[], Body::from("theirs")))
+            .await;
+        assert_eq!(
+            refused.status,
+            StatusCode::FORBIDDEN,
+            "{method} {uri}: {}",
+            refused.body
+        );
+    }
+    assert_eq!(
+        relay.call(get(&one, &[("cookie", &cookie)])).await.body,
+        "mine"
+    );
+
+    // And with a view link's code: read, and not changed.
+    let shared = relay.owned_pad(me, View::Code, Edit::Owner);
+    let at = format!("/api/pad/{}/files/notes.txt", shared.name);
+    relay
+        .call(request(
+            "PUT",
+            &at,
+            &[("cookie", &cookie)],
+            Body::from("read me"),
+        ))
+        .await;
+    let code = shared
+        .links
+        .iter()
+        .find(|l| l.role == crate::accounts::Role::Viewer)
+        .expect("a view link")
+        .code
+        .clone();
+    let viewer = [("x-pad-code", code.as_str())];
+    assert_eq!(relay.call(get(&at, &viewer)).await.body, "read me");
+    let written = relay
+        .call(request("PUT", &at, &viewer, Body::from("changed")))
+        .await;
+    assert_eq!(written.status, StatusCode::FORBIDDEN, "{}", written.body);
+}
+
+#[tokio::test]
+async fn a_program_is_given_a_free_name_and_told_how_the_api_works() {
+    let relay = Relay::new("");
+    let named = relay
+        .call(request(
+            "POST",
+            "/api/pads",
+            &[("host", "code.example.dev")],
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(named.status, StatusCode::OK, "{}", named.body);
+    let named = named.json();
+    let name = named["name"].as_str().unwrap();
+    assert!(crate::pad::check_name(name).is_ok(), "{name}");
+    assert_eq!(named["url"], format!("https://code.example.dev/{name}"));
+    assert_eq!(
+        named["files"],
+        format!("https://code.example.dev/api/pad/{name}/files")
+    );
+    let local = relay
+        .call(request(
+            "POST",
+            "/api/pads",
+            &[("host", "127.0.0.1:8787")],
+            Body::empty(),
+        ))
+        .await
+        .json();
+    assert!(local["url"]
+        .as_str()
+        .unwrap()
+        .starts_with("http://127.0.0.1:8787/"));
+
+    for root in ["/api", "/api/"] {
+        let guide = relay.call(get(root, &[])).await;
+        assert_eq!(guide.status, StatusCode::OK);
+        assert!(guide.headers["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("text/markdown"));
+        // What it tells a program to call is what is routed.
+        for route in [
+            "POST /api/pads",
+            "/api/pad/<name>/files/<path>",
+            "x-pad-code",
+            "If-Match",
+            "x-pad-notify",
+        ] {
+            assert!(guide.body.contains(route), "the guide does not say {route}");
+        }
+    }
+    // And what is not a route is still not found, by any method.
+    assert_eq!(
+        relay
+            .call(request("POST", "/api/", &[], Body::empty()))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        relay.call(get("/api/nothing", &[])).await.status,
+        StatusCode::NOT_FOUND
+    );
 }

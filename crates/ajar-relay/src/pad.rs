@@ -280,6 +280,19 @@ pub struct File {
     pub seq: u64,
 }
 
+/// One file of a pad as a listing gives it ([`Store::entries`]).
+#[derive(Debug, Clone, Serialize)]
+pub struct Entry {
+    pub path: String,
+    /// What it takes of the pad's room: its bytes when it is text, and its
+    /// base64's — a third more than the file — when it is not.
+    pub bytes: u64,
+    pub text: bool,
+    pub hash: String,
+    /// The pad's sequence when it last changed.
+    pub seq: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Pad {
     /// Bumped once per accepted write. The server owns this because browsers
@@ -1956,6 +1969,62 @@ impl Store {
             updated_ms: head.updated_ms,
             files,
         }))
+    }
+
+    /// What a pad holds, without any of it: each file's path, how much of
+    /// the pad's room it takes, whether it is text, and the hash a write may
+    /// name to replace exactly that (`Write::base`). `Ok(None)` means the
+    /// name is free. For a program that works on a pad a file at a time
+    /// (http_files.rs): reading the pad whole to learn its names is every
+    /// byte of it.
+    pub fn entries(&self, name: &str) -> Result<Option<(u64, Vec<Entry>)>, Error> {
+        check_name(name)?;
+        let db = self.db.lock();
+        let Some(head) = Self::head(&db, name)? else {
+            return Ok(None);
+        };
+        if self.lapsed(name, head.touched_ms) {
+            return Ok(None);
+        }
+        let entries = Self::rows(&db, name)?
+            .into_iter()
+            .map(|(path, row)| Entry {
+                path,
+                bytes: row.size,
+                text: row.encoding == Encoding::Utf8,
+                hash: row.blob,
+                seq: row.seq,
+            })
+            .collect();
+        Ok(Some((head.seq, entries)))
+    }
+
+    /// One file of a pad: its content as stored — text, or base64 — and its
+    /// hash. `Ok(None)` when the pad or the file is not there.
+    pub fn file(&self, name: &str, path: &str) -> Result<Option<(File, String)>, Error> {
+        check_name(name)?;
+        let (row, _reading) = {
+            let db = self.db.lock();
+            let Some(head) = Self::head(&db, name)? else {
+                return Ok(None);
+            };
+            if self.lapsed(name, head.touched_ms) {
+                return Ok(None);
+            }
+            let Some(row) = Self::rows(&db, name)?.remove(path) else {
+                return Ok(None);
+            };
+            let reading = self.hold(&db, vec![row.blob.clone()]);
+            (row, reading)
+        };
+        Ok(Some((
+            File {
+                content: self.blob_text(&row.blob)?,
+                encoding: row.encoding,
+                seq: row.seq,
+            },
+            row.blob,
+        )))
     }
 
     /// What a link preview shows of a pad: how many files, which, and the first

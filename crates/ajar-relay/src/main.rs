@@ -9,6 +9,7 @@ mod billing;
 mod http_accounts;
 mod http_admin;
 mod http_billing;
+mod http_files;
 mod outbox;
 mod pad;
 mod plan;
@@ -847,13 +848,16 @@ fn router(state: AppState, web: Option<&str>) -> Router {
         .merge(http_accounts::routes())
         .merge(http_admin::routes())
         .merge(http_billing::routes())
+        .merge(http_files::routes())
         .merge(usage::routes())
         // A path under /api/ that names nothing is not found. It fell
         // through to the web client and answered 200 with its index.html,
         // which a script reads as success and a browser shows as a page.
         // The more specific routes above win; this is what is left.
-        .route("/api", any(no_such_route))
-        .route("/api/", any(no_such_route))
+        // The API's own guide, for whoever asks what is here: a program, as
+        // likely as not (http_files.rs).
+        .route("/api", get(http_files::guide).fallback(no_such_route))
+        .route("/api/", get(http_files::guide).fallback(no_such_route))
         .route("/api/{*rest}", any(no_such_route))
         // Every request above, counted for the operator's view as it is
         // answered (traffic.rs). The web client's files below are not.
@@ -1822,14 +1826,27 @@ async fn receive(
     body: axum::body::Body,
     limit: usize,
 ) -> Result<Received, (StatusCode, String)> {
-    use futures_util::StreamExt;
-
     if !json_content_type(headers) {
         return Err((
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "Expected request with `Content-Type: application/json`".to_string(),
         ));
     }
+    receive_bytes(state, headers, body, limit).await
+}
+
+/// The same, of any type: a file's own bytes (http_files.rs). Only for a
+/// `PUT`, which no page of another site can send here without asking first —
+/// and there is no CORS layer to say yes — where a JSON type is what keeps a
+/// cross-site form's `POST` out of the routes above.
+async fn receive_bytes(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+    body: axum::body::Body,
+    limit: usize,
+) -> Result<Received, (StatusCode, String)> {
+    use futures_util::StreamExt;
+
     let too_big = || {
         let most = if limit >= 1024 * 1024 {
             format!("{} MB", limit / (1024 * 1024))
@@ -1981,10 +1998,31 @@ async fn write_pad(
     let received = receive(&state, &headers, body, MAX_PAD_HTTP_BODY).await?;
     let _permit = write_permit(&state, received.len()).await?;
     let body: WriteBody = received.parse()?;
-    let caller = caller_ip(&headers, peer.ip(), state.trust_forwarded);
+    let wrote = store_writes(&state, &headers, peer, &name, body.writes).await?;
+    // A page tells its room itself, with what it knows of the change (a
+    // rename's two names). A program has no room to tell: it asks, and
+    // whoever has the pad open sees what it wrote (http_files.rs).
+    if headers.contains_key("x-pad-notify") {
+        http_files::tell_room(&state, &name, wrote.seq);
+    }
+    Ok(Json(wrote))
+}
+
+/// Writes into a pad, for whoever the request is from: refused unless they
+/// may change it, held to the pad's tier and to what the caller and the
+/// pad's account may still add, and counted against both once in.
+async fn store_writes(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+    peer: SocketAddr,
+    name: &str,
+    writes: Vec<pad::Write>,
+) -> Result<Wrote, (StatusCode, String)> {
+    let name = name.to_string();
+    let caller = caller_ip(headers, peer.ip(), state.trust_forwarded);
     // Writing needs an edit link or the pad itself; viewing is not enough.
     // An anonymous pad lets everyone write, as it always has.
-    let access = http_accounts::access(&state, &headers, &name)
+    let access = http_accounts::access(state, headers, &name)
         .await
         .map_err(|(code, why)| (code, why.to_string()))?;
     if access.deleted {
@@ -2018,11 +2056,11 @@ async fn write_pad(
     let now = std::time::Instant::now();
     // The pad is held to its owner's plan; what may be added today, to the
     // writer's.
-    let plan = owner_plan(&state, access.owner).await;
+    let plan = owner_plan(state, access.owner).await;
     let tier = plan::Tier::of(access.owner.map(|_| plan));
     let by_address = state
         .growth
-        .remaining(caller, now, caller_plan(&state, &headers).await);
+        .remaining(caller, now, caller_plan(state, headers).await);
     // An owned pad also draws on its account's room, whoever is writing —
     // and a room that cannot be counted is none, not all of it.
     let by_account = match access.owner {
@@ -2054,7 +2092,7 @@ async fn write_pad(
     let pads = state.pads.clone();
     let pad_name = name.clone();
     let written = tokio::task::spawn_blocking(move || {
-        pads.write_shared(&pad_name, body.writes.into(), allowance, tier)
+        pads.write_shared(&pad_name, writes.into(), allowance, tier)
     })
     .await
     .map_err(|_| {
@@ -2088,10 +2126,10 @@ async fn write_pad(
             tracing::error!(pad = %name, error = %e.message(), "could not record an owned pad's size");
         }
     }
-    Ok(Json(Wrote {
+    Ok(Wrote {
         seq: written.seq,
         hashes: written.hashes,
-    }))
+    })
 }
 
 /// `curl -sSf https://ajar.rishwanth.dev/run.sh | sh`

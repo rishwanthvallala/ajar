@@ -175,6 +175,12 @@ edge of the browser:
 
 They are in the pad for everyone on it, and in each person's terminal folder.
 
+**From a program.** A script or an agent can do the same without a browser —
+make a pad, put files of any kind in it, read and change them, and hand you
+the link — over plain HTTP: [code.rishwanth.dev/api/](https://code.rishwanth.dev/api/)
+says how, in a page meant to be read by one. What it writes shows up in the
+pad you have open as it arrives.
+
 **Zips in and out.** Above the file list, the down arrow downloads the whole
 pad as `<pad-name>.zip`, its files in a folder of that name. On a folder's row
 it downloads that folder as a zip; on a file's row, that file as it is. A zip

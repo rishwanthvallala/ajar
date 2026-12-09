@@ -19,7 +19,7 @@
 // out of Finder does.
 //
 //   npm run build:pad && cargo build -p ajar-relay && node pad/scripts/upload-check.mjs
-//   node pad/scripts/upload-check.mjs limits     # one part alone: picked, dragged, folder, replace, zip, limits, large, others
+//   node pad/scripts/upload-check.mjs limits     # one part alone: picked, dragged, folder, replace, zip, limits, large, others, agent
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -374,6 +374,48 @@ await run("others", async () => {
   expect("the sandbox has them, each its own size, where a program would look", sizes, await page.evaluate(() => (document.querySelector("#terminal .xterm-rows")?.innerText ?? "").split("\n").filter(Boolean).slice(-6).join(" | ")));
   await typed(`python3 -c "import hashlib;print(hashlib.sha256(open('report.pdf','rb').read()).hexdigest())"`, 240_000);
   expect("and a program reads the PDF's own bytes", await shows(sha(made["report.pdf"]), 10_000), await page.evaluate(() => (document.querySelector("#terminal .xterm-rows")?.innerText ?? "").split("\n").filter(Boolean).slice(-3).join(" | ")));
+});
+
+// ---- a program writes to the pad while somebody has it open
+// The relay's routes for programs (http_files.rs): a file at a time, as its
+// bytes. A program has no page in the pad's room to say the pad changed, so
+// the relay says it — and this page, which did nothing, has to show it.
+await run("agent", async () => {
+  const api = (path = "") => `${ORIGIN}/api/pad/${name}/files${path}`;
+  const has = (path, ms = 15_000) => page.waitForFunction((p) => [...document.querySelectorAll("#files .row.file")].some((b) => b.dataset.path === p), path, { timeout: ms }).then(() => true, () => false);
+  const lacks = (path, ms = 15_000) => page.waitForFunction((p) => ![...document.querySelectorAll("#files .row.file")].some((b) => b.dataset.path === p), path, { timeout: ms }).then(() => true, () => false);
+  const pdf = made["report.pdf"];
+  const put = await fetch(api("/from-agent/brief.pdf"), { method: "PUT", body: pdf });
+  const wrote = put.ok ? await put.json() : {};
+  expect("a program's PUT of a PDF's own bytes is taken, and said not to be text", put.ok && wrote.text === false && wrote.path === "from-agent/brief.pdf", `${put.status} ${JSON.stringify(wrote)}`);
+  expect("and the page that has the pad open shows it, without anybody touching the page", (await has("from-agent/brief.pdf")) && (await isBinary("from-agent/brief.pdf")) === true, JSON.stringify(await rows()));
+  const back = await fetch(api("/from-agent/brief.pdf"));
+  expect("read back over the same route it is the same bytes, and not served as a page", sha(Buffer.from(await back.arrayBuffer())) === sha(pdf) && back.headers.get("content-type") === "application/octet-stream" && back.headers.get("x-content-type-options") === "nosniff", `${back.status} ${back.headers.get("content-type")}`);
+
+  await fetch(api("/from-agent/notes.md"), { method: "PUT", body: "# first\n" });
+  await has("from-agent/notes.md");
+  await page.locator(row("from-agent/notes.md")).click();
+  await page.waitForFunction(() => window.__pad.active() === "from-agent/notes.md", null, { timeout: 10_000 });
+  await fetch(api("/from-agent/notes.md"), { method: "PUT", body: "# first\nsecond, from the program\n" });
+  const live = await page.waitForFunction(() => window.__pad.text("from-agent/notes.md") === "# first\nsecond, from the program\n", null, { timeout: 15_000 }).then(() => true, () => false);
+  expect("a text file somebody has open takes the program's change in their editor", live, JSON.stringify(await page.evaluate(() => window.__pad.text("from-agent/notes.md"))));
+
+  const listing = await (await fetch(api())).json();
+  const listed = listing.files?.map((f) => f.path) ?? [];
+  const shown = await rows();
+  expect("the listing names what the program put there, as the tree shows it, with hashes and no contents", listing.exists === true && shown.filter((p) => p.startsWith("from-agent/")).length === 2 && shown.filter((p) => p.startsWith("from-agent/")).every((p) => listed.includes(p)) && listing.files.every((f) => !("content" in f) && typeof f.hash === "string"), `${listed.length} listed, ${(await rows()).length} shown`);
+
+  const batch = await fetch(`${ORIGIN}/api/pad/${name}`, {
+    method: "PUT",
+    headers: { "content-type": "application/json", "x-pad-notify": "1" },
+    body: JSON.stringify({ writes: [{ path: "from-agent/a.txt", content: "a\n" }, { path: "from-agent/b.bin", content: Buffer.from([0, 1, 2]).toString("base64"), encoding: "base64" }, { path: "from-agent/brief.pdf", content: null }] }),
+  });
+  expect("many changes in one request, asked to be told of, arrive together: two files in and one out", batch.ok && (await has("from-agent/a.txt")) && (await has("from-agent/b.bin")) && (await lacks("from-agent/brief.pdf")), `${batch.status} ${JSON.stringify(await rows())}`);
+
+  const gone = await fetch(api("/from-agent/a.txt"), { method: "DELETE" });
+  expect("and a file the program removes leaves the tree", gone.ok && (await lacks("from-agent/a.txt")), `${gone.status}`);
+  const guide = await fetch(`${ORIGIN}/api/`);
+  expect("the API says how it works to whoever asks at its root", guide.ok && /text\/markdown/.test(guide.headers.get("content-type") ?? "") && /PUT/.test(await guide.text()), `${guide.status}`);
 });
 
 expect("no error in the page through any of it", pageErrors.length === 0, pageErrors.slice(0, 3).join(" | "));
