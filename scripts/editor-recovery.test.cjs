@@ -18,7 +18,8 @@ function load(file) {
   const dependencies = name => {
     if (name === '@ajar/workspace-ui/eol' || name === '@ajar/workspace-ui/images') return load(`packages/workspace-ui/src/${name.split('/').pop()}.ts`);
     if (name === 'yjs' || name === 'y-protocols/awareness') return padRequire(name);
-    if (['./carry', './sync', './texts', './editing'].includes(name)) return load(`pad/src/${name.slice(2)}.ts`);
+    // './limits' as itself: what a command's files are counted against (App.unsavable).
+    if (['./carry', './sync', './texts', './editing', './limits'].includes(name)) return load(`pad/src/${name.slice(2)}.ts`);
     if (name === './editor-layout') return load('packages/workspace-ui/src/editor-layout.ts');
     if (name === './proto') return load('web/src/proto.ts');
     // Other UI/services aren't used by the methods under test.
