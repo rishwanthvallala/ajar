@@ -70,7 +70,7 @@ for f in deploy/nginx/*.conf; do
         -e "s#/var/log/nginx/#$tmp/#g" \
         -e "s#/run/nginx.pid#$tmp/nginx.pid#" \
         -e "s#server 127\.0\.0\.1:(8787|8788);#server 127.0.0.1:9;#" \
-        -e "s#proxy_pass https://cloudflare-dns\.com;#proxy_pass http://127.0.0.1:9;#" \
+        -e "s#proxy_pass https://doh;#proxy_pass http://127.0.0.1:9;#" \
         -e "s#listen 443 ssl http2;#listen $PORT;#" \
         -e "/listen \[::\]:/d" \
         -e "s#listen 80 default_server;#listen $HTTP_PORT default_server;#" \
@@ -120,6 +120,13 @@ headers() {
 
 echo "pad_files: $FILES per file per address"
 r=$(spend "$FILES" 127.0.0.1 /packages/big.webc)
+# Nothing in what ships may need a lookup to load: nginx resolves every name
+# in a `server` or a `proxy_pass` as it starts, and exits if one cannot be —
+# which took all three sites down on 10 December, for a name one route uses.
+named=$(grep -hE '^[[:space:]]*(server|proxy_pass)[[:space:]]' "$HERE"/nginx.conf "$HERE"/sites.conf \
+    | grep -vE 'server[[:space:]]*\{|server[[:space:]]+(127\.0\.0\.1|\[?[0-9a-f:.]+\]?):[0-9]+|proxy_pass https?://(relay|wisp|doh);' || true)
+[ -z "$named" ] && ok "no upstream is a name nginx would have to look up to start" || bad "an upstream needs DNS at start: $named"
+
 [ "$r" = 0 ] && ok "the first $FILES fetches of a file are served" || bad "$r of the first $FILES were refused"
 [ "$(status 127.0.0.1 /packages/big.webc)" = 429 ] && ok "fetch $((FILES + 1)) is refused" || bad "fetch $((FILES + 1)) was served"
 

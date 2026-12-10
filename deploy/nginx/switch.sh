@@ -69,6 +69,19 @@ answers() {
     done
     return 1
 }
+# A start that fails is tried again. The package's unit tries once: on 10
+# December a restart by the nightly package run failed on a lookup, and nginx
+# stayed down until somebody noticed, three hours later.
+mkdir -p /etc/systemd/system/nginx.service.d
+cat > /etc/systemd/system/nginx.service.d/ajar-restart.conf <<'UNIT'
+[Unit]
+StartLimitIntervalSec=0
+
+[Service]
+Restart=on-failure
+RestartSec=5s
+UNIT
+systemctl daemon-reload
 set -- $SITES
 if systemctl is-active --quiet nginx; then
     systemctl reload nginx
