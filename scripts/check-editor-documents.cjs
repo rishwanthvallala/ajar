@@ -146,6 +146,10 @@ async function run() {
     const main = docs.get('main.ts').getText('content'); main.delete(0,main.length); main.insert(0,'one\r\ntwo\r\n');
     await open('main.ts');
     await page.locator('.editor-group.focused .view-lines').click(); await page.keyboard.type('CRLF');
+    // What was typed reaches the document a moment after the last key: it
+    // was looked for at once, and on a slow runner had not arrived (macOS,
+    // 10 December — the fix for an outage waited on it).
+    for (let i=0;i<150 && !main.toString().includes('CRLF');i++) await page.waitForTimeout(20);
     assert(main.toString().includes('CRLF') && main.toString().includes('\r\n'), 'reopening updates the cached model line ending');
     // Historical files must not occupy the host's document slots when a
     // later file is selected during a host outage.
