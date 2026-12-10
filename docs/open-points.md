@@ -522,6 +522,27 @@ minors behind in both pages, with no advisory of its own; and Caddy's
 `go.mod` has not been audited, because Caddy has not served since 14
 November — before going back to it, it should be.
 
+### Being told the sites are down, loudly and at once
+
+Since 10 December a scheduled run on GitHub asks every five minutes and
+opens an issue, which is a mail ([dev/operations.md](dev/operations.md),
+"When the sites are down"). That is what could be built with what the
+project already has. It is not what was asked for in full:
+
+- **It does not phone.** A call or a text at three in the morning is an
+  uptime service's business — Better Stack, UptimeRobot, Pingdom — and
+  each wants an account in the maintainer's name and a number to ring.
+  Pointed at `https://ajar.rishwanth.dev/healthz?deep=1`, expecting
+  `ready`, every minute, any of them does it in five minutes of setting
+  up. Or inside AWS: a Route 53 health check, a CloudWatch alarm and an
+  SNS topic that texts — a few rupees a month, and resources in the
+  account, which are not made without being asked for.
+- **It is late and may miss.** GitHub runs schedules when it has room.
+- **It watches from outside only.** A disk filling, the relay's memory at
+  its limit, a certificate that will not renew for a reason the days do
+  not show: none of these is seen until it is an outage. The box mails
+  nobody.
+
 ### What a program still cannot do with a pad
 
 A script or an agent can make a pad, fill it, read it and change it since

@@ -827,6 +827,59 @@ Two things that were not obvious:
 commit id from the first runtime commit onward is different, so a plain `git
 pull` will try to merge the two histories together.
 
+## When the sites are down
+
+`.github/workflows/monitor.yml` asks from outside every five minutes
+(`scripts/sites-up.sh`: the relay's deep health, both pages, the pad's API,
+the preview's page, and each certificate's days) and opens an issue, "The
+sites are down", when something is wrong three times in a minute — which is
+a mail to the repository's owner. It adds to that issue while it lasts and
+closes it when everything answers. It is late by up to a quarter of an hour,
+and it does not phone ([open-points.md](../open-points.md)).
+
+What to look at, in order:
+
+1. **Is it refused, or silent?** `curl -sv https://code.rishwanth.dev/`. Refused
+   at once is the box answering with nothing on the port: the front. A
+   timeout is the box, or the way to it.
+2. **The box**: `aws --profile personal --region ap-south-1 ec2
+   describe-instance-status --instance-ids i-0ffebdae47c7b633d`.
+3. **The services**, and why one stopped:
+   `ssh ajar-relay 'systemctl is-active nginx ajar-relay ajar-wisp; sudo journalctl -u nginx -u ajar-relay -n 40 --no-pager'`
+4. **nginx**: `sudo nginx -t && sudo systemctl start nginx`. If the test
+   fails, the line it names is the cause; do not force a start.
+5. A 502 with nginx up is the relay: `sudo systemctl restart ajar-relay`,
+   and its journal for why.
+
+### 10 December 2026: three hours down, for a name nginx could not look up
+
+All three sites refused connections from 11:45 to about 14:40 IST. The box
+was up, the relay and the egress server were running, and nothing had been
+deployed for nineteen hours.
+
+At 06:15:16 UTC the nightly package run restarted nginx — as it had on 4
+December, when nobody noticed. This time the box's resolver did not answer
+in the moment nginx started, and nginx will not start with a name in a
+`proxy_pass` it cannot look up: `host not found in upstream
+"cloudflare-dns.com" in /etc/nginx/ajar/sites.conf:153`. That name is the
+resolver one route hands the sandbox's lookups to, needed by nothing but
+`pip install` in a pad. The package's unit tries a start once. It stayed
+down until the maintainer opened a page; step 4 above brought it back, the
+lookup working by then.
+
+Three things were wrong, and each is changed:
+
+- **Nothing in the front's configuration may need the network to load.**
+  The route goes to `upstream doh`, Cloudflare's resolver's four addresses
+  (`nginx.conf`); the name is still what the request and the handshake say.
+  `deploy/nginx/check.sh` refuses an upstream that is a name. In a
+  container with no resolver the configuration as shipped passes `nginx
+  -t`, and with the name put back it fails with the journal's own words.
+- **A start that fails is tried again**, every five seconds
+  (`/etc/systemd/system/nginx.service.d/ajar-restart.conf`, written by
+  `switch.sh`).
+- **Somebody is told** (above).
+
 ## The egress endpoint
 
 `ajar-wisp.service` runs `deploy/wisp-server.mjs` on loopback:8788; Caddy

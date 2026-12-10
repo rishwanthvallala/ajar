@@ -65,7 +65,11 @@ What runs there:
 | `/srv/ajar/deployed` | the commit last shipped, `-dirty` if the tree had changes |
 | `/var/log/nginx/{ajar,code,preview}.log` | access logs, JSON (Caddy's from before, in `/var/log/caddy/`) |
 
-Health, from outside: `https://ajar.rishwanth.dev/healthz?deep=1` says `ready`
+Health, from outside: `scripts/sites-up.sh` asks everything a visitor
+needs, and `.github/workflows/monitor.yml` runs it every five minutes and
+opens an issue — a mail to the maintainer — when it fails (operations.md,
+"When the sites are down", which is also the order to look in).
+`https://ajar.rishwanth.dev/healthz?deep=1` says `ready`
 when the relay can serve pads; `https://code.rishwanth.dev/api/limits` says
 the limits it runs with.
 

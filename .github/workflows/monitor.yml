@@ -1,0 +1,76 @@
+name: monitor
+
+# Whether the sites are up, asked from outside every five minutes, and the
+# maintainer told when they are not.
+#
+# On 10 December 2026 all three were down for three hours and a person found
+# out by opening one (docs/dev/operations.md). Nothing was watching.
+#
+# Telling is an issue, because an issue is mail: GitHub mails a repository's
+# owner when one is opened in it. One issue for one outage — opened when the
+# check first fails, added to while it goes on failing, closed with a word
+# when the sites are back — so a night down is two mails and not a hundred.
+# The run that opens it fails too, which mails whoever last changed this
+# file; a run that finds the issue already open passes, having nothing new
+# to say.
+#
+# What this is not: quick, or certain. GitHub starts scheduled runs when it
+# has room, often ten minutes late and sometimes not at all, and stops
+# scheduling a repository nobody has pushed to for sixty days. It tells by
+# mail and by nothing louder. A service whose business this is, that phones,
+# is the maintainer's to sign up for (docs/open-points.md).
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: monitor
+  cancel-in-progress: false
+
+jobs:
+  sites:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TITLE: "The sites are down"
+      RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ask each site
+        id: ask
+        run: |
+          if REPORT=report.txt scripts/sites-up.sh; then
+            echo "up=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "up=no" >> "$GITHUB_OUTPUT"
+            cat report.txt
+          fi
+      - name: Say so, once
+        run: |
+          open=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')
+          now=$(TZ=Asia/Kolkata date '+%d %b, %H:%M IST')
+          if [ "${{ steps.ask.outputs.up }}" = no ]; then
+            if [ -n "$open" ]; then
+              gh issue comment "$open" --body "Still wrong at $now ($RUN):
+          $(cat report.txt)"
+              exit 0
+            fi
+            gh issue create --title "$TITLE" --body "Asked from outside at $now, three times over a minute ($RUN):
+
+          $(cat report.txt)
+
+          What to look at first is in docs/dev/operations.md, \"When the sites are down\". This closes by itself when they answer again."
+            echo "::error::the sites are down — $(tr '\n' ' ' < report.txt)"
+            exit 1
+          fi
+          if [ -n "$open" ]; then
+            gh issue close "$open" --comment "Answering again at $now ($RUN)."
+          fi
