@@ -1014,6 +1014,22 @@ async function main() {
   bins = binaryGone.nextBinaries;
   const all = Uint8Array.from({ length: 256 * 3 }, (_, i) => i % 256);
   is([...fromBase64(toBase64(all))].join() === [...all].join(), true, "base64 goes there and back, every byte value");
+  // A megabyte or so at a time since 15 December (sync.ts): the same text
+  // as the browser's own for the whole, and the same bytes back, at sizes on
+  // either side of a step and with each kind of ending.
+  {
+    const step = 3 * 256 * 1024;
+    const sizes = [0, 1, 2, 3, step - 1, step, step + 1, step + 2, 2 * step + 1];
+    const wrong = sizes.filter((n) => {
+      const bytes = Uint8Array.from({ length: n }, (_, i) => (i * 31 + (i >> 8)) % 256);
+      let binary = "";
+      for (let i = 0; i < n; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      const text = toBase64(bytes);
+      const back = fromBase64(text);
+      return text !== btoa(binary) || back.length !== n || back.some((v, i) => v !== bytes[i]);
+    });
+    is(wrong.join(), "", "base64 in steps is the browser's own base64, and comes back the same bytes, at every size around a step");
+  }
   is(textOf(new TextEncoder().encode("naïve ✓")), "naïve ✓", "UTF-8 text reads as text");
   is(textOf(Uint8Array.of(0x61, 0x00, 0x62)), null, "a NUL makes it binary");
   is(textOf(Uint8Array.of(0xff, 0xfe)), null, "and so do bytes that are not UTF-8");

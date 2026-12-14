@@ -83,16 +83,45 @@ export function textOf(bytes: Uint8Array): string | null {
   }
 }
 
+/**
+ * A megabyte or so at a time, both ways, and each a whole number of base64's
+ * groups: three bytes, four characters.
+ *
+ * A file that is not text is base64 in the store and bytes in the sandbox,
+ * and until 15 December each way made the whole of it at once, several times
+ * over: `Uint8Array.from(atob(text), …)` walks a string of every byte as an
+ * iterable, a value at a time, and for a 116 MB zip that was the tab — it
+ * went in, the store had it, and the page that put it there crashed. A pad
+ * holds 200 MB; what turns a file over has to cost about the file.
+ */
+const BASE64_STEP = 3 * 256 * 1024;
+
 export function toBase64(bytes: Uint8Array): string {
-  let out = "";
-  // In pieces: one call per byte is slow, and one call for all of them can
-  // pass more arguments than a function may take.
-  for (let i = 0; i < bytes.length; i += 0x8000) out += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(out);
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += BASE64_STEP) {
+    const piece = bytes.subarray(i, i + BASE64_STEP);
+    let binary = "";
+    // In pieces: one call per byte is slow, and one call for all of them can
+    // pass more arguments than a function may take.
+    for (let j = 0; j < piece.length; j += 0x8000) binary += String.fromCharCode(...piece.subarray(j, j + 0x8000));
+    parts.push(btoa(binary));
+  }
+  return parts.join("");
 }
 
 export function fromBase64(text: string): Uint8Array {
-  return Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+  // Not in whole groups: not what this page or the store writes. Decoded as
+  // one, as it always was, and refused by `atob` if it is not base64 at all.
+  if (text.length % 4 !== 0) return Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+  const padding = text.endsWith("==") ? 2 : text.endsWith("=") ? 1 : 0;
+  const out = new Uint8Array((text.length / 4) * 3 - padding);
+  const step = (BASE64_STEP / 3) * 4;
+  let at = 0;
+  for (let i = 0; i < text.length; i += step) {
+    const binary = atob(text.slice(i, i + step));
+    for (let j = 0; j < binary.length; j++) out[at++] = binary.charCodeAt(j);
+  }
+  return out;
 }
 
 /**
