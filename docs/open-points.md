@@ -609,6 +609,14 @@ with `PIP_PROGRESS_BAR=off` `pip install requests` finishes in about 6 s —
 - **S3** needs a CORS rule on each bucket, which most do not have. Only a
   relay, or a helper on the visitor's own machine, would reach the rest.
 - **A streamed reply arrives whole**, as every reply through the page does.
+- **`rm -rf` leaves most of a large folder behind.** On `.deps` with awscli
+  in it (10,000 files) it printed "Directory not empty" thirty times and
+  removed a third; a second pass removed more. Python's `shutil.rmtree`,
+  which lists a folder before deleting from it, removes all of it — so the
+  sandbox's `rm` is losing its place in a listing it is deleting from. Seen
+  on 16 December; `rm` is not yet replaced. pip is told to upgrade
+  (`PIP_UPGRADE=1`, shell.ts) so a half-installed package is replaced by the
+  next install rather than kept.
 - **`pip install … | tail` did not finish** in ten minutes, twice, where the
   same install unpiped took seconds. Seen while building this; cause not
   looked for.

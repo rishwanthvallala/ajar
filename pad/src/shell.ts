@@ -487,7 +487,15 @@ export class Shell {
       //
       // And no cache: with no home directory pip kept it in the folder, as
       // `~/.cache/pip` — see the `~` rule in sync.ts.
-      "export PIP_PROGRESS_BAR=off PIP_ROOT_USER_ACTION=ignore PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1",
+      //
+      // And upgrade, which with PIP_TARGET means only this: a package's
+      // folder that is already in .deps is replaced. Without it pip keeps
+      // the old one ("Target directory … already exists. Specify --upgrade")
+      // and still says it installed — so an install stopped halfway, by
+      // ctrl-c or a closed tab, left half a package that no later install
+      // repaired: `aws`, 8,000 files, then failed with "No module named
+      // 'awscli.utils'" until .deps was deleted by hand (16 December).
+      "export PIP_PROGRESS_BAR=off PIP_ROOT_USER_ACTION=ignore PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1 PIP_UPGRADE=1",
       // numpy, pandas, matplotlib and the rest that are not pure python:
       // Wasmer builds them for this runtime and keeps them in an index of its
       // own, beside PyPI, which pip asks too. The egress endpoint lets it
