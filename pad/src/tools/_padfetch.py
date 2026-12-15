@@ -199,3 +199,62 @@ def requests_response(adapter, request, timeout):
     response._content = answer.body
     response._content_consumed = True
     return response
+
+
+def botocore_response(session, request, package="botocore"):
+    """botocore's AWSResponse to `request`, from the browser: boto3 and `aws`.
+
+    `package`: which botocore — `aws` carries a copy of its own, awscli.botocore.
+
+    The request is signed before it gets here, and every header in the
+    signature is one a page may send; the ones the browser keeps for itself
+    (User-Agent, Expect, Connection) botocore leaves out of it. AWS answers
+    web pages — its own JavaScript SDK runs in them — except S3, bucket by
+    bucket: one answers only once its owner has given it a CORS rule.
+    """
+    import importlib
+    import io
+    import urllib.parse
+
+    exceptions = importlib.import_module(f"{package}.exceptions")
+    AWSResponse = importlib.import_module(f"{package}.awsrequest").AWSResponse
+
+    class Raw(io.BytesIO):
+        def stream(self, amt=65536, decode_content=None):
+            while True:
+                chunk = self.read(amt)
+                if not chunk:
+                    return
+                yield chunk
+
+        def release_conn(self):
+            pass
+
+    try:
+        answer = fetch(
+            request.url,
+            request.method,
+            [(k, v.decode("latin-1") if isinstance(v, bytes) else v) for k, v in request.headers.items()],
+            _bytes(request.body),
+            _seconds(getattr(session, "_timeout", None)),
+        )
+    except Failed as e:
+        if e.code == 28:
+            raise exceptions.ReadTimeoutError(endpoint_url=request.url, error=e) from None
+        host = urllib.parse.urlsplit(request.url).hostname or ""
+        labels = host.split(".")
+        why = str(e)
+        if "s3" in labels or any(label.startswith("s3-") for label in labels):
+            why = (
+                f"the browser could not read {host}. A pad's requests are made by the browser, and an S3 bucket "
+                "answers a web page only if it has a CORS rule that allows it (the bucket's Permissions, "
+                "\"Cross-origin resource sharing\") — or it could not be reached at all."
+            )
+        # Not a ConnectionError, which botocore would try four more times:
+        # what the browser refused once it refuses again.
+        raise exceptions.HTTPClientError(error=why) from None
+    # The browser has undone any compression, so the length and the encoding
+    # the server named are no longer the body's.
+    headers = {k: v for k, v in answer.headers if k.lower() not in ("content-encoding", "content-length")}
+    headers["Content-Length"] = str(len(answer.body))
+    return AWSResponse(request.url, answer.status, headers, Raw(answer.body))

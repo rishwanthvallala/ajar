@@ -376,6 +376,34 @@ Other ways of reaching the network — `git clone`, `ssh`, a database, `httpx`
 or `aiohttp`, node's `fetch` — still use the sandbox's own connection, which
 reaches PyPI alone.
 
+### AWS
+
+`boto3` and the `aws` command work, from your own address, because AWS answers
+web pages — its own JavaScript SDK runs in them — and your browser makes the
+calls:
+
+```
+pip install boto3 awscli        # aws is version 1, the one pip installs
+export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... AWS_DEFAULT_REGION=ap-south-1
+export AWS_SESSION_TOKEN=...    # if the key is a temporary one
+aws sts get-caller-identity
+aws ec2 describe-instances
+python3 -c "import boto3; print(boto3.client('dynamodb').list_tables())"
+```
+
+- **Keep the key in the terminal, with `export`, not in a file.** A pad's
+  files are shared with everyone who has its link; what you export lives in
+  that terminal and is gone when the tab closes. The request is signed in the
+  sandbox and goes from your browser to AWS — this site never sees the key.
+- **S3 only for a bucket with a CORS rule.** S3 answers a web page only when
+  the bucket's owner has allowed it (the bucket's Permissions, "Cross-origin
+  resource sharing"), so `aws s3 ls` and most buckets are refused, with a
+  message saying so.
+- **A reply comes whole**, so a call that streams — Bedrock's, a log tail —
+  shows nothing until it ends.
+- **Not what needs another program**: `aws ssm start-session`, or anything
+  for `docker` or `kubectl` to carry on with.
+
 ### Editing in the terminal
 
 `nano file.txt` opens an editor in the terminal, with nano's keys — `^O` to

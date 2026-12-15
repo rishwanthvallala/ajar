@@ -453,6 +453,9 @@ export class Shell {
       // pip installs a `flask` script under .deps/bin, which the shell does
       // not look in, and a script on PATH hangs this bash anyway (above).
       "alias flask='python -m flask'",
+      // The same for `aws` (pip install awscli), whose requests the browser
+      // makes: tools/sitecustomize.py.
+      "alias aws='python -m awscli'",
       `alias wget='python /workspace/${CURL} --as-wget'`,
       ...["go", "gofmt"].map((name) => `alias ${name}='python /workspace/${GO} ${name}'`),
       ...CLANG_ALIASES.map(([name, to]) => `alias ${name}='${to}'`),

@@ -184,7 +184,7 @@ const REQUIREMENTS = "requirements.txt";
 /** The text of `REQUIREMENTS` that `.deps` was installed for, kept with the pad. */
 const INSTALLED_FOR = ".deps/.installed-requirements.txt";
 /** A line that runs Python, typed or by one of its tools. */
-const RUNS_PYTHON = /(^|[\s;&|(])(python3?|flask|pytest|uvicorn|gunicorn)(\s|$)/;
+const RUNS_PYTHON = /(^|[\s;&|(])(python3?|flask|pytest|uvicorn|gunicorn|aws)(\s|$)/;
 
 /** Where the indent is kept: this browser's, like the theme. */
 const INDENT_KEY = "pad.indent";

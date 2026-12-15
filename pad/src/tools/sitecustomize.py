@@ -27,8 +27,8 @@ never uses them pays nothing for them:
   reaches that one and not the program: Flask kept serving, and its port
   stayed taken, after a ctrl-c that seemed to stop it. What the tracker would
   clean up goes with the sandbox anyway.
-- urllib.request, and `requests` once pip has installed it, make their http
-  and https requests through the browser, with its fetch (_padfetch.py). The
+- urllib.request, and `requests` and botocore (boto3, `aws`) once pip has
+  installed them, make their http and https requests through the browser, with its fetch (_padfetch.py). The
   sandbox's own sockets reach PyPI and nothing else; the browser reaches any
   site that answers web pages. pip keeps its sockets: it has its own copy of
   requests, which is left alone.
@@ -201,3 +201,23 @@ def _requests_through_the_page(adapters):
             return original(self, request, stream=stream, timeout=timeout, verify=verify, cert=cert, proxies=proxies)
 
     adapters.HTTPAdapter.send = send
+
+
+def _aws_through_the_page(httpsession):
+    import _padfetch
+
+    package = httpsession.__name__.rpartition(".")[0]
+    original = httpsession.URLLib3Session.send
+
+    def send(self, request):
+        try:
+            return _padfetch.botocore_response(self, request, package)
+        except _padfetch.Unanswered:
+            return original(self, request)
+
+    httpsession.URLLib3Session.send = send
+
+
+# boto3's botocore, and the copy `aws` carries of its own.
+_when_imported("botocore.httpsession")(_aws_through_the_page)
+_when_imported("awscli.botocore.httpsession")(_aws_through_the_page)

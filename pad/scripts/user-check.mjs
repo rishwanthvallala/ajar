@@ -1146,6 +1146,39 @@ with zipfile.ZipFile(sys.argv[1]) as z:
   await clear();
   await typed(`python -c "import urllib.request, json; print('args', json.load(urllib.request.urlopen('${BIN}/anything?via=urllib'))['args'])"`, 30_000);
   expect("python's urllib goes through the page too", await shows(/args \{'via': 'urllib'\}/), await tail(3));
+
+  // AWS: boto3 and `aws` sign a request and hand it to botocore's one sender,
+  // which the pad points at the page. The real botocore is 17 MB from PyPI
+  // (below, against a deployment); here a package of the same shape, whose
+  // own sender fails, so that an answer can only have come through the page.
+  // What has to arrive is every header a signature covers.
+  await clear();
+  const stubAws = {
+    "__init__.py": "",
+    "exceptions.py": "class HTTPClientError(Exception):\n    def __init__(self, **kw):\n        super().__init__('HTTPClientError: ' + str(kw.get('error')))\nclass ReadTimeoutError(HTTPClientError):\n    pass\n",
+    "awsrequest.py": "class AWSResponse:\n    def __init__(self, url, status_code, headers, raw):\n        self.url, self.status_code, self.headers, self.raw = url, status_code, headers, raw\n    @property\n    def content(self):\n        return b''.join(self.raw.stream())\n",
+    "httpsession.py": "class URLLib3Session:\n    _timeout = 60\n    def send(self, request):\n        raise OSError('the sandbox has no socket for this')\n",
+  };
+  const awsAsk = [
+    "import json, sys, types",
+    "from botocore.httpsession import URLLib3Session",
+    "ask = types.SimpleNamespace(url=sys.argv[1], method='POST', body=b'Action=GetCallerIdentity', headers={'Authorization': 'AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/x', 'X-Amz-Date': '20261215T000000Z', 'X-Amz-Security-Token': b'tok', 'amz-sdk-invocation-id': 'i-1', 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'Boto3/1'})",
+    "try:",
+    "    got = URLLib3Session().send(ask)",
+    "    body = got.content",
+    "    seen = json.loads(body)",
+    "    print('aws', got.status_code, seen['data'], [seen['headers'].get(h) for h in ('authorization', 'x-amz-date', 'x-amz-security-token', 'amz-sdk-invocation-id')], got.headers['Content-Length'] == str(len(body)))",
+    "except Exception as e:",
+    "    print('aws-failed', type(e).__name__, str(e)[:60])",
+  ].join("\n");
+  await typed(`mkdir -p /tmp/stub/botocore; ${Object.entries(stubAws).map(([name, text]) => `echo ${Buffer.from(text || "\n").toString("base64")} | base64 -d > /tmp/stub/botocore/${name}`).join("; ")}; echo ${Buffer.from(awsAsk).toString("base64")} | base64 -d > /tmp/stub/ask.py`, 30_000);
+  await clear();
+  await typed(`PYTHONPATH=/tmp/stub:$PYTHONPATH python /tmp/stub/ask.py ${BIN}/anything`, 30_000);
+  expect("a signed AWS request goes through the page, with every header its signature covers",
+    await shows(/aws 200 Action=GetCallerIdentity \['AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE\/x', '20261215T000000Z', 'tok', 'i-1'\] True/), await tail(4));
+  await clear();
+  await typed(`PYTHONPATH=/tmp/stub:$PYTHONPATH python /tmp/stub/ask.py ${CLOSED}`, 30_000);
+  expect("and one the browser cannot read fails once, in words, as an error botocore does not retry", await shows(/aws-failed HTTPClientError/), await tail(4));
   await clear();
   await typed(`wget -q -O w.json "${BIN}/anything?w=1" && grep -c '"w"' w.json`, 30_000);
   expect("and so does wget", await shows(/(^|\n)1\s*(\n|$)/), await tail(3));
@@ -1562,6 +1595,19 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     await clear();
     await typed(`python -c "import requests; r = requests.get('${BIN}/anything?via=requests'); print('via', r.status_code, r.json()['args'])"`, 60_000);
     expect("and requests goes through the page", await shows(/via 200 \{'via': 'requests'\}/), await tail(3));
+
+    // AWS itself, with a key nobody has: the answer that matters is AWS's own
+    // refusal of the key, which only a request that reached it, was allowed
+    // by its CORS and was read back produces. S3 answers pages bucket by
+    // bucket, so it is the one that says why instead.
+    await clear();
+    const botoIn = await typed("pip install boto3", 200_000);
+    await clear();
+    await typed(`AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE AWS_SECRET_ACCESS_KEY=notakey AWS_DEFAULT_REGION=us-east-1 python -c "import boto3; boto3.client('sts').get_caller_identity()" 2>&1 | grep -o 'InvalidClientTokenId'`, 90_000);
+    expect("pip install boto3, and a signed call reaches AWS through the page", botoIn && (await shows(/(^|\n)InvalidClientTokenId/)), await tail(4));
+    await clear();
+    await typed(`AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE AWS_SECRET_ACCESS_KEY=notakey AWS_DEFAULT_REGION=us-east-1 python -c "import boto3; boto3.client('s3').list_buckets()" 2>&1 | grep -c 'CORS rule'`, 90_000);
+    expect("and S3, which answers pages only bucket by bucket, says so", await shows(/(^|\n)1\s*(\n|$)/), await tail(4));
 
     // Flask, as people write it: debug mode, whose reloader wants a thread,
     // and `flask run`, whose script pip puts where the shell does not look.

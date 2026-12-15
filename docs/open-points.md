@@ -601,6 +601,19 @@ What is still open about it:
 with `PIP_PROGRESS_BAR=off` `pip install requests` finishes in about 6 s —
 `user-check.mjs` installs and imports it against the live site.
 
+**AWS through the page, since 15 December** (`boto3`, `aws`;
+[networking.md](dev/networking.md#http-through-the-page)). Open about it:
+- **Never run with a real key.** The signature is proven against a stand-in
+  and the reach against AWS with a key nobody has; one `aws sts
+  get-caller-identity` with a real one closes it.
+- **S3** needs a CORS rule on each bucket, which most do not have. Only a
+  relay, or a helper on the visitor's own machine, would reach the rest.
+- **A streamed reply arrives whole**, as every reply through the page does.
+- **`pip install … | tail` did not finish** in ten minutes, twice, where the
+  same install unpiped took seconds. Seen while building this; cause not
+  looked for.
+
+
 **Nothing limits the bytes.** Streams, open tunnels and new tunnels are all
 bounded — 32 per tunnel, 8 open per address, 30 opened a minute — but not what
 flows through them. A tunnel carries no pad and no account, so there is

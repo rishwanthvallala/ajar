@@ -521,7 +521,7 @@ The handing over is the fast javac's (`javac/bridge.ts`), over files in
 bytes — and renames it into place; the page, which looks every 40 ms while a
 command runs, writes `<id>.claim`, fetches, and renames `<id>.ans` into place.
 `src/fetch-bridge.ts` is the page's half, `src/tools/_padfetch.py` the
-sandbox's. Three things use it:
+sandbox's. Four things use it:
 
 - **`curl` and `wget`**, `src/tools/curl.py` behind an alias. Most of curl's
   everyday options; anything else is refused by name. Exit codes are curl's
@@ -531,6 +531,24 @@ sandbox's. Three things use it:
 - **`requests`**, once pip has installed it: `HTTPAdapter.send`, the same way.
   pip has its own vendored copy, which keeps the sandbox's sockets, so `pip
   install` still goes through the allowlisted endpoint above.
+
+- **botocore**, since 15 December — `boto3`, and `aws` (awscli 1, which
+  carries a botocore of its own, `awscli.botocore`): `URLLib3Session.send`,
+  the one place both hand a signed request to urllib3. AWS answers web pages,
+  as it has to for its JavaScript SDK, and SigV4 signs no header the browser
+  keeps for itself — `User-Agent`, `Expect` and `Connection` are left out of
+  the signature by botocore — so a request signed in the sandbox still
+  verifies after the browser has sent it. Measured, not assumed: against a
+  stand-in that recomputes the signature from what arrived, `boto3` and `aws`
+  both verified, a session token included, and a wrong secret was caught;
+  against AWS itself with a key nobody has, nineteen services in every
+  protocol and with GET, POST, PUT and DELETE came back with AWS's own
+  refusal of the key. S3 is the exception — it answers a page only for a
+  bucket that has a CORS rule — and fails once, in words: the error raised is
+  one botocore does not retry. The browser undoes any compression, so
+  `Content-Encoding` is dropped and `Content-Length` is the body's own.
+  `aws` is an alias for `python -m awscli`, as `flask` is. Not yet measured:
+  a call with a real key.
 
 Either falls back to the sandbox's sockets when no page picks the request up
 in three seconds — a python started some way other than a command.
