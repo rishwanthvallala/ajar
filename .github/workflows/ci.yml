@@ -119,6 +119,8 @@ jobs:
         if: matrix.os == 'macos-latest'
         run: printf '# seeded by CI\n' > ~/.viminfo
       - run: scripts/ci-annotate.sh "ajar on ${{ matrix.os }}" ./scripts/check.sh web ajar
+        env:
+          CI_LIMIT: 40m
 
       # Landlock is a kernel feature, so this is the one check that genuinely
       # needs a Linux runner rather than a borrowed kernel.
@@ -181,6 +183,8 @@ jobs:
       - run: npx playwright install --with-deps chromium
         working-directory: web
       - run: scripts/ci-annotate.sh "pad" ./scripts/check.sh web pad
+        env:
+          CI_LIMIT: 40m
 
   # The pad's other browser checks — accounts, two places in one pad, the
   # preview — beside the ones above rather than after them: one job had grown
@@ -207,6 +211,8 @@ jobs:
         working-directory: web
       - run: npm run build
       - run: scripts/ci-annotate.sh "pad-more" ./scripts/check.sh pad-more
+        env:
+          CI_LIMIT: 40m
 
   # Someone else's first install. The release's Linux binary once ran on three
   # of fifteen distributions, and the installer's PATH advice worked in no new

@@ -706,6 +706,9 @@ do instead:
   stays in the shell, which says so. (`export -f` works, from the next line on.)
 - **Permissions and times.** `chmod` succeeds and changes nothing — any file can
   be run — and `touch -d` cannot set a time.
+- **A pipe, on a busy computer,** now and then finishes its work and never
+  ends. Ctrl-C brings the prompt back and no file is lost. If it happens again,
+  write to a file and read that: `sort big.txt > /tmp/s`, then `tail /tmp/s`.
 - **`pip install … | tail`** installs, and is not written down. An install goes
   into `requirements.txt` when it is a line of its own; joined with `;` or a
   pipe it does not, because the line's result is then `tail`'s, not pip's.

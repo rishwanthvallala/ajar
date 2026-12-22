@@ -49,6 +49,8 @@ export class TerminalSession {
    * pad's saved last run.
    */
   lastOutput = "";
+  /** How many commands have ended here: what a check waits on, since free is also what the shell is before one begins. */
+  ran = 0;
   private recording: string[] | null = null;
   private recorded = 0;
   shell: Shell | null = null;
@@ -109,6 +111,7 @@ export class TerminalSession {
         } else if (this.recording) {
           this.lastOutput = this.recording.join("").slice(-OUTPUT_KEPT);
           this.recording = null;
+          this.ran++;
         }
         hooks.onBusy(this, busy);
       },

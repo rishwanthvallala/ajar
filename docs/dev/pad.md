@@ -344,7 +344,9 @@ busy goes without, and the module is saved the next time. Measured on 22
 December, three new browsers at a time: the version before ended 13 pipes of 27,
 this one 27 of 27; and `pip install numpy pandas matplotlib 2>&1 | tail -2`
 eight of eight. The check needs the `mkdir` before the pipe: without it the
-timing is another, and the version before passed as well.
+timing is another, and the version before passed as well. That was on a Mac. On
+a loaded Linux machine a pipe still fails to end now and then, one without
+python too: that is the runtime's, and in [open-points.md](../open-points.md).
 
 **Bash functions used to define fine and hang when called** — and that was a
 property of `sharrattj/bash@1.0.18`, not of WASIX, which this document

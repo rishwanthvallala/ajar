@@ -70,6 +70,16 @@ const expect = (name, pass, detail) => {
   if (!pass) failed.push(`  FAIL ${name}`);
 };
 
+// A page that has stopped answers no question, and playwright waits for one
+// without end: on CI the job was cancelled after its hour, and its output with
+// it (22 December). So this ends itself, and says where it was.
+let doing = "opening the pad";
+const DEADLINE = 10 * 60_000;
+setTimeout(() => {
+  console.log(`  FAIL stopped after ${DEADLINE / 60_000} minutes at: ${doing}`);
+  process.exit(1);
+}, DEADLINE).unref();
+
 const settle = (ms = 150) => page.waitForTimeout(ms);
 const idle = (ms) => page.waitForFunction(() => window.__pad?.shellBusy() === false, null, { timeout: ms }).then(() => true, () => false);
 /** What the last command printed, without its colours. */
@@ -86,25 +96,48 @@ async function paste(text) {
 }
 /** Paste a command, of however many lines, press Enter, and give back what it printed. */
 async function run(command, ms = 30_000) {
+  doing = command.slice(0, 200);
+  const before = await page.evaluate(() => window.__pad.ran());
   await paste(command);
   await press("Enter");
-  await settle();
+  // One more has ended than had. That the shell is free would not say so: it
+  // is before the command begins, too, and a slow machine is slow to begin.
+  const ended = await page.waitForFunction((n) => window.__pad.ran() > n, before, { timeout: ms }).then(() => true, () => false);
   // Over, and staying so: a paste of several commands is several of them.
-  const over = (await idle(ms)) && (await settle(80), await idle(ms));
+  const over = ended && (await idle(ms)) && (await settle(80), await idle(ms));
   return over ? await output() : `still running after ${ms} ms: ${await lastLine()}`;
 }
-/** One command and what it has to print: the text, or a pattern. */
+/**
+ * One command and what it has to print: the text, or a pattern. A pipe that
+ * does not end is stopped and asked once more, and that is said: on a busy
+ * machine the runtime loses the end of one now and then, `cat x | grep y` too
+ * (docs/open-points.md), and all after it would fail for that.
+ */
 async function prints(name, command, want, ms) {
-  const got = await run(command, ms);
+  let got = await run(command, ms);
+  if (got.startsWith("still running") && command.includes("|")) {
+    console.log(`  note: a pipe did not end, and is asked again: ${command.slice(0, 80)}`);
+    await press("Control+c");
+    await idle(10_000);
+    got = await run(command, ms);
+  }
   expect(name, want instanceof RegExp ? want.test(got) : got === want, `got ${JSON.stringify(got.slice(-400))}, wanted ${want instanceof RegExp ? want : JSON.stringify(want)}`);
 }
 
 try {
   await page.goto(`${ORIGIN}/`, { waitUntil: "domcontentloaded" });
   await page.waitForFunction(() => window.__pad, null, { timeout: 60_000 });
+  // The editor comes last: before it the terminal shows a prompt and may not
+  // be listening, and a line pasted then is lost.
+  await page.waitForFunction(() => window.monaco, null, { timeout: 60_000 });
+  await idle(60_000);
   await page.click("#terminal");
-  await idle(240_000);
-  await prints("the shell answers", "echo ready", "ready", 240_000);
+  // Not `idle`: the runtime may still be on its way, from Wasmer's CDN where
+  // there is no mirror, and until it is here nothing is busy.
+  await paste("echo ready"); await press("Enter");
+  const answered = await page.waitForFunction(() => /^ready/.test(window.__pad.lastOutput() ?? ""), null, { timeout: 240_000 }).then(() => true, () => false);
+  expect("the shell answers", answered, await lastLine());
+  await idle(30_000);
 
   // ---- the pad's own commands, wherever a command can be ----
   await run("mkdir t; cd t; printf 'b\\na\\nc\\n' > three");
@@ -191,33 +224,45 @@ try {
   // saving the same compiled modules, which the runtime panicked over
   // (commands.ts, FIRST_PY). New browsers, three at a time, and a new folder
   // first: without the folder the timing is another, and what this is for
-  // passed 27 times of 27. With it, the version before lost 3 to 6 of 9.
-  if (!LIVE) {
+  // passed 27 times of 27. With it, the version before lost 3 to 7 of 9.
+  // Only with the mirror: each of the nine fetches the whole runtime, 900 MB
+  // from Wasmer's CDN where there is none.
+  if (!LIVE && LANGUAGES) {
     const ends = async () => {
       const dir = await mkdtemp(join(tmpdir(), "pad-shell-"));
       const other = await chromium.launchPersistentContext(dir, { channel: process.env.PAD_BROWSER_CHANNEL || undefined, headless: true, viewport: { width: 1280, height: 800 } });
       try {
         const at = other.pages()[0] ?? (await other.newPage());
+        at.on("console", (m) => m.type() === "error" && !/WebSocket/.test(m.text()) && said.push(m.text().slice(0, 300)));
         const over = (ms) => at.waitForFunction(() => window.__pad?.shellBusy() === false, null, { timeout: ms }).then(() => true, () => false);
         await at.goto(`${ORIGIN}/`, { waitUntil: "domcontentloaded" });
         await over(60_000);
         await at.waitForFunction(() => window.monaco, null, { timeout: 60_000 });
         await at.click("#terminal");
-        for (const command of ["mkdir t; cd t; printf 'b\\na\\nc\\n' > three", "sort three | tail -1"]) {
-          await at.keyboard.insertText(command);
-          await at.keyboard.press("Enter");
-          await at.waitForTimeout(150);
-          if (!(await over(15_000))) return false;
-        }
-        return (await at.evaluate(() => window.__pad.lastOutput() ?? "")).trim() === "c";
+        await at.keyboard.insertText("echo ready");
+        await at.keyboard.press("Enter");
+        await at.waitForFunction(() => /^ready/.test(window.__pad.lastOutput() ?? ""), null, { timeout: 120_000 });
+        await over(15_000);
+        // Its answer is waited for, not the shell to be free: on a slow machine
+        // it is still free when it is asked, the command not having begun.
+        await at.keyboard.insertText("mkdir t; cd t; printf 'b\\na\\nc\\n' > three");
+        await at.keyboard.press("Enter");
+        await at.waitForTimeout(150);
+        await over(15_000);
+        await at.keyboard.insertText("sort three | tail -1");
+        await at.keyboard.press("Enter");
+        const ended = await at.waitForFunction(() => /^c\s*$/.test(window.__pad.lastOutput() ?? ""), null, { timeout: 20_000 }).then(() => true, () => false);
+        if (!ended) said.push(`the terminal: ${(await at.evaluate(() => document.querySelector("#terminal .xterm-rows")?.innerText ?? "")).trim().slice(-200)}`);
+        return ended;
       } finally {
         await other.close();
         await rm(dir, { recursive: true, force: true });
       }
     };
-    const all = [];
+    const all = [], said = [];
+    doing = "a pipe in new browsers";
     for (let i = 0; i < 3; i++) all.push(...(await Promise.all([ends(), ends(), ends()])));
-    expect("a pipe between two of the pad's commands ends, in a new browser", all.every(Boolean), `${all.filter(Boolean).length} of ${all.length} did`);
+    expect("a pipe between two of the pad's commands ends, in a new browser", all.every(Boolean), `${all.filter(Boolean).length} of ${all.length} did | ${said.join(" | ")}`);
   }
 
   // ---- a language, first named in a script ----

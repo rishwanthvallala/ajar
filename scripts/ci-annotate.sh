@@ -8,10 +8,17 @@
 # between a macOS-only failure being diagnosable from a terminal or not. An
 # annotation keeps about its first 4 KB, so this is the *end* of the output:
 # colour codes and the build's size tables out, the last 3.5 KB of what is left.
+#
+# With CI_LIMIT (`40m`), a command that never ends is stopped then, before the
+# job's own limit: a job that GitHub cancels leaves no annotation, so nobody
+# could say which suite had stopped (22 December). Not for the deploy, which is
+# not to be cut off half way; and macOS has no `timeout`.
 set -o pipefail
 title=$1
 shift
-"$@" 2>&1 | tee ci.log || {
+limit=()
+[ -n "${CI_LIMIT:-}" ] && command -v timeout >/dev/null && limit=(timeout -k 30 "$CI_LIMIT")
+${limit[@]+"${limit[@]}"} "$@" 2>&1 | tee ci.log || {
   status=$?
   sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' ci.log \
     | grep -v -E '^dist/|│ gzip|chunks are larger|dynamic import|manualChunks|chunkSizeWarningLimit|codeSplitting|^\s*$' \

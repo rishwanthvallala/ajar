@@ -190,23 +190,26 @@ From the 22-finding review merged as PR #3 — the findings are in
 [code-review-2026-09-16.md](code-review-2026-09-16.md) and what was done about
 each in [code-review-fixes-2026-09-16.md](code-review-fixes-2026-09-16.md).
 
-**`browser-check.mjs` hung on a pipe three times on CI; two causes of such a
-hang were closed on 22 December, and which it was is not known.** Twice on 16
-October, on `cat poem.txt | grep two`, and on 18 November (run 44415000832, on
-6eaeb94), on `awk '{print $1}' poem.txt | head -1`, the first pipe after
-`sort`; each time a rerun passed. What was found since, both in
-[pad.md](dev/pad.md):
+**On a busy machine a pipe does not always end, in the runtime itself.**
+`browser-check.mjs` hung on one three times on CI: twice on 16 October, on
+`cat poem.txt | grep two`, and on 18 November (run 44415000832), on `awk
+'{print $1}' poem.txt | head -1`. Reproduced on 22 December in Linux
+containers, three with three processors each and three browsers in each: `cat
+three | grep c` did not end in 1 of 4, and `sort three | tail -1` in 2 of 9,
+with nothing in the console, where a python without a pipe ended 8 times of 8.
+It is the same with python saving no modules (4 of 12) and in the version
+before that day's changes (3 of 6), so it is not in the pad's code. On the
+maintainer's Mac, not loaded like that, it was not seen.
 
-- two pythons that start together and save the same compiled module, which the
-  runtime panics over ("Two pythons at once"). This is what `pip install numpy
-  pandas matplotlib 2>&1 | tail -2` did in four of eight tries in the review of
-  17 October (H2): eight of eight ended on 22 December.
-- bash's own stderr, unread until it was full ("And that stderr has to be
-  read"), which a suite of some two hundred commands comes near.
+Two other causes that looked the same are closed, both in
+[pad.md](dev/pad.md): two pythons saving the same module ("Two pythons at
+once"), and bash's stderr, unread until it was full. Next for this one: a
+reproduction outside the pad against the Wasmer SDK, to report upstream.
 
-`cat` and `grep` are the runtime's own programs, so the first does not explain
-16 October by itself. If CI hangs there again it is something else, and the
-next step is the page's console, where the runtime says when it has panicked.
+**CI's `pad` job stopped for its whole hour on 02243d6 (22 December), and where
+is not known**: a job that GitHub cancels leaves no annotation. Since then
+`CI_LIMIT` stops the checks at 40 minutes, with their last lines as the
+annotation, and `shell-check.mjs` ends itself after ten, saying at what.
 
 **The guest-counting limits test lost its shell four times, unexplained.**
 `a_guests_own_processes_do_not_raise_their_ceiling`, on 25 September, in WSL:

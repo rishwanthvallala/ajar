@@ -639,6 +639,7 @@ export class App {
       terminals: () => this.sessions.map((t) => ({ number: t.number, busy: t.busy, front: t === this.session })),
       preview: () => this.preview?.state(),
       lastOutput: () => this.session?.lastOutput ?? "",
+      ran: () => this.session?.ran ?? 0,
       role: () => this.access.role,
       local: () => [...this.local].sort(),
       // For fetch-packages.mjs, which records each by using it once.
