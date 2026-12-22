@@ -28,148 +28,9 @@
  * ended its own command as far as the page could tell — "exit 130", Run back
  * to Run, and the folder saved half written while it went on running.
  */
-// `?raw` so the python stays python — embedded in a template literal the
-// TypeScript lexer objects to its escape sequences, and every `\` has to be
-// doubled by hand forever after.
-import SORT_PY from "./tools/sort.py?raw";
-import TAIL_PY from "./tools/tail.py?raw";
-import BOX_PY from "./tools/box.py?raw";
-import EDIT_PY from "./tools/edit.py?raw";
-import SITE_PY from "./tools/sitecustomize.py?raw";
-import PADFETCH_PY from "./tools/_padfetch.py?raw";
-import CURL_PY from "./tools/curl.py?raw";
-import GO_PY from "./tools/go.py?raw";
-import CXX_PY from "./tools/cxx.py?raw";
-// Built by scripts/build-awk.mjs, and committed: a URL to it in the build, so
-// its bytes are one fetch the browser caches rather than part of the bundle.
-import AWK_WASM from "./tools/awk.wasm?url";
-import { CLANG_ALIASES, CXX_COMMANDS } from "./toolchains";
+import { BIN, DEPS, HOME, installCommands, KEPT, LIB, SITE } from "./commands";
 import type { Runtime } from "./runtime";
 
-/** Where the shims live. Ignored by the sync, so it never joins the folder. */
-/**
- * Commands python stands in for, and why each one is here.
- *
- * `sort` and `tail` are advertised by the shipped coreutils and are not
- * actually compiled into it, so `sort file` answers "file:
- * function/utility not found". Both are things people type constantly, and
- * `ls | sort` failing is not something to leave standing.
- *
- * Each costs a python start, measured at 214ms against 39ms for a native
- * command. That is worth paying for a command that otherwise does not exist,
- * and not worth paying for one that works.
- */
-export const TOOLS = {
-  sort: ".ajar/sort.py",
-  tail: ".ajar/tail.py",
-} as const;
-
-/**
- * awk: The One True Awk — Kernighan's, the awk of the AWK book — built for
- * this runtime by scripts/build-awk.mjs, as no awk is published for it. A
- * WASIX program, so `system()`, `print | "cmd"` and `"cmd" | getline` start
- * their commands as any awk's do. It replaced a translator into python that
- * said of itself "it is not awk", and was right: ranges, `print length`,
- * `2^10` and `print > "file"` were all quietly wrong in it.
- *
- * And it starts as fast as a native command: 2 to 6 ms an invocation in the
- * browser against 85 for a python shim (20 October). Its limit is recursion,
- * about 500 calls deep before the browser's own stack runs out — a trap, exit
- * 11 and no message, and nothing of awk's memory written over (its stack is
- * first in memory, 8 MiB of it). Native, the same awk gets about 6,000 deep
- * on an 8 MiB stack, and mawk refuses 1,000.
- */
-export const AWK = ".ajar/awk.wasm";
-let awkFetched: Promise<Uint8Array> | null = null;
-/** Fetched once a page — asked again only after a failure — and written into every shell's sandbox. */
-function awkWasm(): Promise<Uint8Array> {
-  awkFetched ??= fetch(AWK_WASM).then(async (res) => {
-    if (!res.ok) throw new Error(`awk.wasm: ${res.status}`);
-    return new Uint8Array(await res.arrayBuffer());
-  });
-  awkFetched.catch(() => (awkFetched = null));
-  return awkFetched;
-}
-
-/**
- * The rest, dispatched out of one file on its first argument.
- *
- * Separate files would be twenty-three writes and twenty-three aliases before
- * the first prompt; this is one of each. The shape is the same multi-call trick the
- * shipped coreutils uses — and unlike that one, everything listed here is
- * actually present.
- *
- * `diff`, `zip`, `unzip`, `tree` and `xargs` have no port at all. The rest are
- * advertised by coreutils and not compiled into it.
- */
-export const BOXED = [
-  // Shadows the shipped findutils binary deliberately: that one cannot spawn,
-  // so `-exec` silently produces nothing, and it exits 1 even on success
-  // because it cannot restore its working directory under WASIX.
-  "find",
-  "diff",
-  "patch",
-  "cmp",
-  "tree",
-  "du",
-  "stat",
-  "split",
-  "xargs",
-  "zip",
-  "unzip",
-  "bzip2",
-  "bunzip2",
-  "xz",
-  "unxz",
-  "hexdump",
-  "xxd",
-  "cal",
-  "rev",
-  "which",
-  "sha256sum",
-  "sha1sum",
-  "md5sum",
-] as const;
-
-export const BOX = ".ajar/box.py";
-
-/**
- * What the boxed tools' aliases run: box.py imported rather than run, so
- * Python keeps it compiled in `.ajar/__pycache__` beside it and compiles it
- * again only when it changes. Run as a script, its 290 KB were compiled on
- * every call — 72 ms of the 110 to 120 each took, against 38 imported
- * (review of 28 October). The pad never syncs `.ajar` or `__pycache__`.
- */
-export const BOXRUN = ".ajar/boxrun.py";
-const BOXRUN_PY = "import box\nbox.main()\n";
-
-/**
- * The editor, aliased as `nano` and `edit`.
- *
- * `nano` because that is what people type, and neither nano nor vim can be
- * installed — both exist only inside packages the SDK cannot fetch. It is not
- * nano: no syntax highlighting, no undo, no multiple buffers. The keys match
- * so the muscle memory does.
- */
-export const EDIT = ".ajar/edit.py";
-
-/**
- * What every python imports first, from a directory of its own on PYTHONPATH
- * so none of the tools beside it can be imported by accident.
- */
-export const SITE = ".ajar/site/sitecustomize.py";
-
-/**
- * HTTP through the browser (fetch-bridge.ts): the sandbox's half, beside
- * sitecustomize so that it and the tools can import it, and `curl` — `wget`
- * too — made with it. No curl is published for this runtime, and the
- * sandbox's own sockets reach PyPI alone.
- */
-export const PADFETCH = ".ajar/site/_padfetch.py";
-export const CURL = ".ajar/curl.py";
-
-/** Where pip installs, inside the folder rather than the interpreter. */
-export const DEPS = ".deps";
 /**
  * Wasmer's index of packages built for this runtime — numpy, pandas,
  * matplotlib, pillow — which PyPI has no wheels of. Asked beside PyPI.
@@ -177,19 +38,17 @@ export const DEPS = ".deps";
 export const WHEELS = "https://python-registry.wasmer.app/simple/";
 
 /**
- * go and gofmt, through a shim that hands them absolute paths: the Go the pad
- * fetches on first use cannot open a relative one. See tools/go.py. Aliased
- * whether or not Go has been fetched yet, so the line that names it is what
- * fetches it.
+ * `text` as one shell word, on one line whatever is in it: a line break goes
+ * as `$'\\n'`, so that what the terminal reads is never half a command, and so
+ * does a tab, which bash's own line editor takes for a completion and drops.
  */
-export const GO = ".ajar/go.py";
-/**
- * clang++, g++ and c++: the C++ compiler's steps, run one at a time — a WASI
- * compiler cannot start its own. See tools/cxx.py. Aliased before it is
- * fetched, as Go is.
- */
-export const CXX = ".ajar/cxx.py";
-export const EDITORS = ["nano", "edit"] as const;
+function word(text: string): string {
+  if (!/[\n\r\t]/.test(text)) return `'${text.replaceAll("'", `'\\''`)}'`;
+  return `$'${text.replaceAll("\\", "\\\\").replaceAll("'", "\\'").replaceAll("\r", "\\r").replaceAll("\t", "\\t").replaceAll("\n", "\\n")}'`;
+}
+
+/** Added to a run's number where its status would be: `Shell.interrupt`. */
+const ASKED = 1000;
 
 const MARK = "";
 
@@ -362,15 +221,34 @@ export class Shell {
   /** While a `query` runs, what the shell says is collected here, not shown. */
   private captured: string | null = null;
   private waiting: ((f: Finished) => void) | null = null;
+  /** Whether what runs is the person's command, and not the page's own question. */
+  private typed = false;
   /** Set by `interrupt()` until the command it interrupted is over. */
   private interrupted = false;
   /** Set when an interrupt was not enough and the shell was ended for it. */
   private forced = false;
   /** Set by `close()`; nothing this shell says afterwards is shown. */
   private closed = false;
+  /** Set up, so that what `open` defines is there to use. */
+  private ready = false;
+  /** What the person's last command left in `$?`. */
+  private status = 0;
+  /** How many commands have been run: which one `interrupt` asks about. */
+  private runs = 0;
+  /** Output since `interrupt` asked, shown only if the program ends by itself. */
+  private asked: string | null = null;
+  /** What this shell was after its last command, for bash to read back: `afterEach`. */
+  private state = "";
+  private readonly telling = new RegExp(`${MARK}${this.token}=([^${MARK}]*)${MARK}`);
+  /**
+   * Ended by the page's own doing — a ctrl-c it did not survive, a ctrl-d —
+   * rather than by `exit`: the one that takes its place starts as it was.
+   */
+  lost = false;
   private readonly decoder = new TextDecoder();
 
   private constructor(
+    private readonly rt: Runtime,
     private readonly proc: Awaited<ReturnType<Runtime["spawnShell"]>>,
     private readonly onOutput: (text: string) => void,
   ) {}
@@ -380,89 +258,30 @@ export class Shell {
     size: { columns: number; rows: number },
     onOutput: (text: string) => void,
   ): Promise<Shell> {
-    // Asked for now, while the shell starts. A page that cannot fetch it
-    // still gets a terminal; `awk` then says it is not there.
-    const awk = awkWasm().catch((e: Error) => {
-      console.warn(`awk is missing from this shell: ${e.message}`);
-      return null;
-    });
     const proc = await rt.spawnShell(size.columns, size.rows);
-    const shell = new Shell(proc, onOutput);
+    const shell = new Shell(rt, proc, onOutput);
     void shell.drain();
+    void shell.discard();
     void shell.watchForExit();
-    // Echo off for the shell — and only for the shell.
-    //
-    // This looked unreliable for a long time: some commands came back echoed
-    // and others did not. They were two different things. bash saves and
-    // restores the terminal around a foreground job, so what *the shell*
-    // reads is not echoed, while what a *running program* reads is. Which is
-    // exactly the division wanted: the command this page writes stays off the
-    // screen, and anything typed into `cat` appears because the terminal put
-    // it there.
-    //
-    // Awaited rather than fired off: until it lands the shell still echoes,
-    // and the thing it would echo is the first command somebody runs.
+    // What *the shell* reads is not echoed, while what a *running program*
+    // reads is: bash saves and restores the terminal around a foreground job.
+    // Which is exactly the division wanted: the command this page writes stays
+    // off the screen, and anything typed into `cat` appears because the
+    // terminal put it there.
     shell.silent = true;
-    await shell.run("stty -echo 2>/dev/null");
+    await installCommands(rt, (command) => shell.run(command));
 
-    // The commands the pad provides itself — python shims, and awk, a
-    // program of our own (AWK) — each an alias to its file.
-    //
-    // An alias, and that is the only mechanism that works. Measured:
-    //
-    //   hi() { echo x; }   defines fine
-    //   hi                 prints `x` and never returns
-    //   /workspace/bin/awk prints correctly and never returns
-    //   alias aw=…         works
-    //
-    // Calling a bash function hung in the bash this replaced, sharrattj/bash —
-    // the output arrived and the shell never came back; wasmer/bash 1.0.25
-    // runs one (packages/catalogue.ts) — and so does a script on PATH. An alias is plain
-    // textual substitution with nothing to fork, so it survives. It needs
-    // `expand_aliases` because this shell is not interactive in bash's sense.
-    //
-    // Absolute path: an alias is expanded wherever the user has cd'd to.
-    const sources = { sort: SORT_PY, tail: TAIL_PY };
-    await shell.run("shopt -s expand_aliases");
-    for (const name of Object.keys(TOOLS) as (keyof typeof TOOLS)[]) {
-      await rt.write(TOOLS[name], sources[name]);
-    }
-    const awkBytes = await awk;
-    if (awkBytes) await rt.writeBytes(AWK, awkBytes);
-    await rt.write(BOX, BOX_PY);
-    await rt.write(BOXRUN, BOXRUN_PY);
-    await rt.write(EDIT, EDIT_PY);
-    await rt.write(SITE, SITE_PY);
-    await rt.write(PADFETCH, PADFETCH_PY);
-    await rt.write(CURL, CURL_PY);
-    await rt.write(GO, GO_PY);
-    await rt.write(CXX, CXX_PY);
-
-    // One `run` for every alias rather than one each: each is a round trip
+    // One `run` for all of it rather than one each: each is a round trip
     // through the pty, and fourteen of them is a visible pause before the
     // first prompt.
-    const aliases = [
-      ...Object.keys(TOOLS).map(
-        (name) => `alias ${name}='python /workspace/${TOOLS[name as keyof typeof TOOLS]}'`,
-      ),
-      // A program run by its path, which this bash does without a hang.
-      `alias awk='/workspace/${AWK}'`,
-      ...BOXED.map((name) => `alias ${name}='python /workspace/${BOXRUN} ${name}'`),
-      ...EDITORS.map((name) => `alias ${name}='python /workspace/${EDIT}'`),
-      `alias curl='python /workspace/${CURL}'`,
-      // pip installs a `flask` script under .deps/bin, which the shell does
-      // not look in, and a script on PATH hangs this bash anyway (above).
-      "alias flask='python -m flask'",
-      // The same for `aws` (pip install awscli), whose requests the browser
-      // makes: tools/sitecustomize.py.
-      "alias aws='python -m awscli'",
-      `alias wget='python /workspace/${CURL} --as-wget'`,
-      ...["go", "gofmt"].map((name) => `alias ${name}='python /workspace/${GO} ${name}'`),
-      ...CLANG_ALIASES.map(([name, to]) => `alias ${name}='${to}'`),
-      ...CXX_COMMANDS.map((name) => `alias ${name}='python /workspace/${CXX}'`),
-      // No `clear` ships in any package here, and it is the first thing
-      // people type to tidy a terminal. It only has to say two sequences.
-      `alias clear='printf "\\033[H\\033[2J\\033[3J"'`,
+    const setup = [
+      "shopt -s expand_aliases",
+      // Exported, as it was not: a program looking for another by name —
+      // `which`, Python's shutil.which — found nothing outside /bin. First on
+      // it the pad's own commands (commands.ts), and last those pip installs
+      // with a package: black, pytest, http.
+      `export PATH="${BIN}:$PATH:${DEPS}/bin"`,
+      "export USER=root LOGNAME=root SHELL=/bin/bash TERM=xterm-256color LANG=C.UTF-8 PAGER=cat EDITOR=nano",
       // Where `pip install` puts things, and where python looks for them.
       //
       // Neither is a convenience. python's own site-packages is under a
@@ -473,8 +292,10 @@ export class Shell {
       // 18 October — numpy alone is over a thousand files — so what reaches
       // whoever opens the link is requirements.txt, which a typed install adds
       // to (App.recordInstalled) and Run installs from.
-      `export PIP_TARGET=/workspace/${DEPS}`,
-      `export PYTHONPATH=/workspace/${DEPS}:/workspace/${SITE.slice(0, SITE.lastIndexOf("/"))}`,
+      `export PIP_TARGET=${DEPS}`,
+      `export PYTHONPATH=${DEPS}:${SITE}`,
+      // For sitecustomize.py alone, which takes it back: commands.ts, FIRST_PY.
+      "export PYTHONDONTWRITEBYTECODE=pad",
       // No progress bar, because drawing one starts a thread — see
       // tools/sitecustomize.py. Measured on production on 27 September:
       // `pip install requests` froze the page for good with it, and finished
@@ -510,22 +331,106 @@ export class Shell {
       `export PIP_EXTRA_INDEX_URL=${WHEELS} PIP_PLATFORM=wasix_wasm32 PIP_ONLY_BINARY=:all:`,
       // matplotlib draws without a window, and keeps its font cache beside the
       // packages rather than building it again for every program.
-      `export MPLBACKEND=Agg MPLCONFIGDIR=/workspace/${DEPS}/.matplotlib`,
+      `export MPLBACKEND=Agg MPLCONFIGDIR=${DEPS}/.matplotlib`,
       // A home, which the sandbox has none of: `~` was `/`, and Python's
-      // expanduser('~') gave back '~'. Under /tmp, so what tools keep there
-      // — caches, history — is the sandbox's and never the pad's.
-      "mkdir -p /tmp/home && export HOME=/tmp/home",
+      // expanduser('~') gave back '~'. Where, and why there: commands.ts.
+      `export HOME=${HOME}`,
       // Python 3.13's new prompt needs a terminfo database this runtime does
       // not find, so `python` on its own opened with "warning: can't use
       // pyrepl: setupterm: could not find terminfo database" and then used
       // the basic prompt anyway. Asked for directly, the basic prompt comes
       // without the warning.
       "export PYTHON_BASIC_REPL=1",
+      // The history is the console's (console.ts), and what bash has of it is
+      // what `run` tells it: left on, `history` listed the line this page
+      // wraps each command in, marker and all.
+      "set +o history; history -c",
+      `source ${LIB}/functions.sh; export BASH_ENV=${LIB}/functions.sh`,
+      // Sets `$?` to what the person's last command left there: the marker's
+      // own printf had made it 0 by the next line, always.
+      "__pad_status() { return $1; }",
+      shell.afterEach(),
     ];
-    await shell.run(aliases.join("; "));
+    await shell.run(setup.join("; "));
 
+    shell.ready = true;
     shell.silent = false;
     return shell;
+  }
+
+  /**
+   * What runs after each command typed or Run, before its marker.
+   *
+   * It says what the shell then is — variables, functions, aliases, the
+   * directory — which the page keeps (`state`), so that a ctrl-c the shell
+   * does not survive (`interrupt`), or a ctrl-d, does not cost it all: AWS
+   * keys exported by hand among them. Said rather than written to a file, as
+   * the next shell has a /tmp of its own, and in the folder those keys would
+   * be one `zip -r` from being shared. 2 ms, all of it bash's own builtins.
+   *
+   * And it mends what an `export` can break. The runtime hands a program its
+   * environment as lines, so one value with a line break in it — a key pasted
+   * into a variable, or any `export -f` — stopped every program after it from
+   * starting, `ls` included, with "exit 28" and not a word (22 December). Such
+   * a variable stays in the shell and is no longer exported, and says so; a
+   * function goes to a file each bash started from here reads (BASH_ENV),
+   * which is what exporting it was for.
+   */
+  private afterEach(): string {
+    return `__pad_after() {
+      __pad_s=$1
+      unset __pad_c
+      local __l __n= __v
+      export -p > ${KEPT}/env
+      while IFS= read -r __l; do [[ $__l == 'declare -'* ]] || { __n=1; break; }; done < ${KEPT}/env
+      if [[ $__n ]]; then
+        compgen -e > ${KEPT}/env
+        while IFS= read -r __v; do
+          [[ \${!__v} == *$'\\n'* ]] || continue
+          declare -g +x "$__v"
+          printf '\\e[90m(%s has a line break in it, which programs here cannot be given: it stays in this shell, and is not exported)\\e[0m\\n' "$__v"
+        done < ${KEPT}/env
+      fi
+      declare -Fx > ${KEPT}/env
+      while read -r _ _ __v; do
+        [[ -e ${KEPT}/functions ]] || echo 'source ${LIB}/functions.sh' > ${KEPT}/functions
+        declare -f "$__v" >> ${KEPT}/functions
+        export -nf "$__v"
+        BASH_ENV=${KEPT}/functions
+      done < ${KEPT}/env
+      printf '\\001${this.token}='
+      shopt -p; declare -p; declare -f; alias; printf 'cd %q\\n' "$PWD"
+      printf '\\001'
+    }`.replace(/\n\s*/g, "\n");
+  }
+
+  /** Take up where `from` left off, as it was after its last command. Whether there was anything to take. */
+  async takeOver(from: Shell): Promise<boolean> {
+    if (!from.state) return false;
+    // Its own `__pad_after` comes with the rest, with its marker: this
+    // shell's, again, after.
+    //
+    // Bash's own are left out: setting a read-only one, BASHOPTS or UID, ends
+    // the whole of it there and then.
+    const state = from.state.replace(/^declare -\S+ (BASH\w*|DIRSTACK|EPOCH\w+|EUID|FUNCNAME|GROUPS|HIST\w+|PIPESTATUS|PPID|RANDOM|SECONDS|SHELLOPTS|SRANDOM|UID|__pad_\w+)(=.*)?\n/gm, "");
+    await this.query(`{ ${state}\n} 2>/dev/null; BASH_ENV=${LIB}/functions.sh; ${this.afterEach()}`);
+    this.state = from.state;
+    return true;
+  }
+
+  /**
+   * Bash's own stderr, read and dropped. Its line editor draws there every line
+   * it is sent and a prompt after each, which is nothing to show; a command's
+   * errors come with its output (`run`). Unread until 22 December, it filled
+   * its pipe, and then bash stopped for good, ctrl-c and all: after 43
+   * commands of 300 letters, or a few hundred short ones.
+   */
+  private async discard(): Promise<void> {
+    try {
+      for await (const _ of this.proc.stderr ?? []);
+    } catch {
+      // Gone with the shell.
+    }
   }
 
   /** Everything the shell says, with the sentinel taken out of it. */
@@ -544,27 +449,49 @@ export class Shell {
    * command sent to it hung forever.
    */
   private async watchForExit(): Promise<void> {
+    // `exit 3`, or a program put in its place with `exec`: its own status.
+    let code: number | undefined;
     try {
-      await this.proc.wait({ check: false });
+      code = (await this.proc.wait({ check: false }) as { exitCode?: number } | undefined)?.exitCode;
     } catch {
       // Exiting badly is still exiting.
     }
     this.alive = false;
     const waiting = this.waiting;
     this.waiting = null;
-    waiting?.({ exitCode: 130, interrupted: this.interrupted, forced: this.forced });
+    if (this.interrupted) this.lost = true;
+    waiting?.({ exitCode: this.interrupted ? 130 : (code ?? 130), interrupted: this.interrupted, forced: this.forced });
   }
 
   private absorb(text: string): void {
     this.buffer += text;
     this.dropEcho();
+    const told = this.telling.exec(this.buffer);
+    if (told) {
+      this.state = told[1]!.replace(/\r\n/g, "\n");
+      this.buffer = this.buffer.slice(0, told.index) + this.buffer.slice(told.index + told[0].length);
+    }
     for (;;) {
       const found = this.done.exec(this.buffer);
       if (!found) break;
+      // The answer to `interrupt`'s question, which can come after the command
+      // has ended by itself, and then says nothing — about this one or the next.
+      const asking = Number(found[1]) >= ASKED;
+      if (asking && (!this.interrupted || Number(found[1]) - ASKED !== this.runs)) {
+        this.buffer = this.buffer.slice(found.index + found[0].length);
+        continue;
+      }
+      const exitCode = asking ? 130 : Number(found[1]);
+      const kept = this.asked;
+      this.asked = null;
+      // Without the question, which the terminal echoed if a program was up.
+      if (kept && !asking) this.emit(kept.replace(/(\r?\n)?(__pad_after 130 [^\r\n]*|printf '[^\r\n]*:\d+\\001')\r?\n/, ""));
       // Everything before the marker is real output; the marker itself is
       // bookkeeping and never reaches the terminal.
-      const before = this.buffer.slice(0, found.index);
-      if (before) this.emit(before);
+      // So is what it said of itself, if a control character in a variable
+      // kept that from being read above.
+      const [before = ""] = this.buffer.slice(0, found.index).split(`${MARK}${this.token}=`);
+      if (before && !asking) this.emit(before);
       this.buffer = this.buffer.slice(found.index + found[0].length);
       // The command is over, so anything still expected as an echo is not
       // coming — holding the tail past this point would swallow real output.
@@ -572,6 +499,7 @@ export class Shell {
       const done = this.waiting;
       this.waiting = null;
       const interrupted = this.interrupted;
+      if (this.typed) this.status = exitCode;
       if (interrupted) {
         this.interrupted = false;
         // Before anything else is written: see `interrupt()`.
@@ -583,7 +511,7 @@ export class Shell {
       this.releasing = null;
       this.show(this.notices.flush());
       this.notices.end();
-      done?.({ exitCode: Number(found[1]), interrupted });
+      done?.({ exitCode, interrupted });
     }
     // Only a partial marker is held back, which would otherwise render as a
     // control character for an instant.
@@ -597,7 +525,7 @@ export class Shell {
     // printed is its output, shown now rather than held to the command's end.
     const marker = this.buffer.lastIndexOf(MARK);
     const tail = marker === -1 ? "" : this.buffer.slice(marker);
-    const partial = tail !== "" && (this.opening.startsWith(tail) || new RegExp(`^${this.opening}\\d*$`).test(tail));
+    const partial = tail !== "" && (this.opening.startsWith(tail) || new RegExp(`^${this.opening}\\d*$`).test(tail) || tail.startsWith(`${MARK}${this.token}=`));
     const flushable = partial ? this.buffer.slice(0, marker) : this.buffer;
     if (flushable) {
       this.emit(flushable);
@@ -606,6 +534,10 @@ export class Shell {
   }
 
   private emit(text: string): void {
+    if (this.asked !== null) {
+      this.asked += text;
+      return;
+    }
     this.show(this.notices.push(text));
     if (this.releasing) clearTimeout(this.releasing);
     this.releasing = this.notices.holding
@@ -630,7 +562,7 @@ export class Shell {
     if (!this.alive || this.waiting) return "";
     this.captured = "";
     try {
-      await this.run(command);
+      await this.run(command, false);
       return this.captured ?? "";
     } finally {
       this.captured = null;
@@ -644,19 +576,47 @@ export class Shell {
    * Not `compgen -c`: it answers nothing here. The package commands are
    * files in /usr/bin and /bin like anywhere else, but this filesystem gives
    * them no execute bit, and that is what `-c` looks for. So commands are
-   * the directories' files by name, plus aliases (the shims), builtins and
-   * keywords. Directories come back with a trailing `/`, as bash shows them.
+   * the directories' files by name, plus aliases, builtins and keywords. Directories come back with a trailing `/`, as bash shows them.
    */
   async complete(word: string, asCommand: boolean): Promise<string[]> {
     const w = `'${word.replaceAll("'", `'\\''`)}'`;
     const script = asCommand
-      ? `compgen -abk -- ${w}; compgen -f -- '/usr/bin/'${w}; compgen -f -- '/bin/'${w}`
+      ? `compgen -abk -- ${w}; for d in ${BIN} /usr/bin /bin ${DEPS}/bin; do compgen -f -- "$d/"${w}; done`
       : `compgen -f -- ${w} | while IFS= read -r f; do if [ -d "$f" ]; then printf '%s/\\n' "$f"; else printf '%s\\n' "$f"; fi; done`;
     const found = (await this.query(script))
       .split(/\r?\n/)
-      .map((s) => (asCommand ? s.replace(/^\/(usr\/)?bin\//, "") : s))
+      .map((s) => (asCommand ? s.replace(/^\/(\S+\/)?bin\//, "") : s))
       .filter(Boolean);
     return [...new Set(found)].sort();
+  }
+
+  /**
+   * Whether bash needs more before it can run `text`: a quote or a here-document
+   * still open, a `for` with no `done`, a line ending in `|` or a backslash.
+   * And what would end it, when it is a quote or a here-document, so that a
+   * long one need not be asked about again at every line of it.
+   *
+   * Asked of bash itself (`-n` reads and does not run), as nothing else knows
+   * its grammar — and only when there is something in the text that could be
+   * left open, since asking takes 10 ms.
+   */
+  async unfinished(text: string): Promise<{ until?: string; heredoc?: boolean } | null> {
+    if (/(^|[^\\])(\\\\)*\\$/.test(text)) return {};
+    if (!/['"`{(|&]|<<|\[\[|\b(if|for|while|until|case|select|then|do|else|function)\b/.test(text)) return null;
+    // In a file: an argument with a line break in it arrives as two.
+    const said = await this.query(`printf '%s\\n' ${word(text)} > ${KEPT}/asked; BASH_ENV= /bin/bash -n ${KEPT}/asked`);
+    const heredoc = /here-document .*\(wanted `(.*)'\)/.exec(said);
+    if (heredoc) return { until: heredoc[1]!, heredoc: true };
+    const quote = /unexpected EOF while looking for matching `(.)'/.exec(said);
+    if (quote) return { until: quote[1]! };
+    return /unexpected end of file/.test(said) ? {} : null;
+  }
+
+  /** `line` with its `!!`, `!$` and `!name` filled in from history, as bash would at a prompt; as it is when none is. */
+  async recalled(line: string): Promise<string> {
+    if (!/(^|[^\\])![^\s=(]/.test(line)) return line;
+    const said = (await this.query(`history -p ${word(line)}`)).replace(/\r?\n$/, "").replace(/\r\n/g, "\n");
+    return !said || /history expansion failed|event not found/.test(said) ? line : said;
   }
 
   /**
@@ -696,11 +656,13 @@ export class Shell {
    * Rejects if another is already running: two commands interleaved in one
    * shell would return their sentinels in an order nothing can attribute.
    */
-  run(command: string): Promise<Finished> {
+  run(command: string, typed = this.ready): Promise<Finished> {
     if (!this.alive) return Promise.reject(new Error("the shell has exited"));
     if (this.waiting) return Promise.reject(new Error("a command is already running"));
     return new Promise<Finished>((resolve, reject) => {
       this.waiting = resolve;
+      this.typed = typed;
+      this.runs += 1;
       // One line, joined with `;` rather than a newline.
       //
       // Sent as a second line, the sentinel is sitting in the terminal's input
@@ -728,13 +690,28 @@ export class Shell {
       // stream could not promise that. A redirect typed in the command still
       // wins, as it would in a terminal: `2>/dev/null` silences, `>file`
       // leaves errors on screen.
-      const quoted = `'${command.trimEnd().replaceAll("'", `'\\''`)}'`;
-      const line = `eval ${quoted} 2>&1; printf '\\001${this.token}:%s\\001' "$?"`;
+      //
+      // A person's command (`typed`) goes by way of a variable, so that it is
+      // written once and bash's history has it as well. `||` and `&&` because
+      // `__pad_status 1` on its own would end a shell under `set -e`.
+      const text = command.trimEnd();
+      let set = `__pad_c=${word(text)}`;
+      // A terminal's line is 4,096 bytes and no more: past that it hung. So a
+      // long command — a pasted script — goes by way of a file.
+      let sent: Promise<unknown> = Promise.resolve();
+      if (this.ready && text.length > 1000) {
+        const file = `.ajar/command-${this.token}`;
+        sent = this.rt.write(file, text);
+        set = `IFS= read -rd '' __pad_c < /workspace/${file}; /usr/bin/rm -f /workspace/${file}`;
+      }
+      const line = typed && this.ready
+        ? `${set}; history -s "$__pad_c"; __pad_status ${this.status} ${this.status ? "||" : "&&"} eval "$__pad_c" 2>&1; __pad_after $? 2>/dev/null || :; printf '\\001${this.token}:%s\\001' "$__pad_s"`
+        : `${set}; eval "$__pad_c" 2>&1; printf '\\001${this.token}:%s\\001' "$?"`;
       // Without the newline. The terminal echoes CRLF where this writes LF, so
       // including it meant the two strings never matched and every command
       // after the first foreground job appeared twice.
       this.echoed = line;
-      this.proc.stdin!.write(`${line}\n`).catch((e) => {
+      sent.then(() => this.proc.stdin!.write(`${line}\n`)).catch((e) => {
         this.waiting = null;
         reject(e);
       });
@@ -759,11 +736,16 @@ export class Shell {
    * bash when nothing was reading.
    *
    * When the signal lands on bash itself, in a builtin such as `read` or a
-   * `while` loop, bash abandons the whole line, sentinel included, and nothing
-   * would ever say the command ended. Anything still running after a second
-   * and a half is ended the old way, with the shell. That is clean for bash's
-   * own builtins; a program that took no notice of the signal — `nano`, which
-   * has the terminal raw — outlives it, and `close()` stops listening to it.
+   * `while` loop, or in a function, bash abandons the whole line, sentinel
+   * included, and nothing would ever say the command ended. Until 22 December
+   * that ended the shell, with everything in it; but bash is there, reading
+   * the next line, so after a moment it is asked for the sentinel again. What
+   * answers is the shell as it was. A program still running reads the
+   * question as input, and does not answer it: anything still going after a
+   * second and a half is ended the old way, with the shell, and what it made
+   * of the question is not shown. A program that took no notice of the signal —
+   * `nano`, which has the terminal raw — outlives that, and `close()` stops
+   * listening to it.
    * So does one with a process of its own still running: the signal goes to
    * that one here, not to the program (measured on 16 October, with
    * `subprocess.Popen(["sleep", "100"])`). The program goes on unseen, and a
@@ -774,6 +756,12 @@ export class Shell {
     if (!waiting || !this.alive || this.interrupted) return;
     this.interrupted = true;
     this.proc.stdin!.write("\x03").catch(() => {});
+    setTimeout(() => {
+      if (this.waiting !== waiting || !this.alive) return;
+      const line = `${this.ready ? "__pad_after 130 2>/dev/null || :; " : ""}printf '\\001${this.token}:${ASKED + this.runs}\\001'`;
+      this.asked = "";
+      this.proc.stdin!.write(`\n${line}\n`).catch(() => {});
+    }, 300);
     setTimeout(() => {
       if (this.waiting !== waiting) return;
       this.forced = true;
@@ -793,6 +781,7 @@ export class Shell {
 
   /** Close the guest's stdin, which is EOF to whatever is reading it. */
   closeStdin(): Promise<void> {
+    this.lost = true;
     return this.proc.stdin!.close();
   }
 

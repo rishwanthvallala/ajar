@@ -23,7 +23,7 @@ import { JavacBridge } from "./javac/bridge";
 import { FetchBridge } from "./fetch-bridge";
 import { PreviewBrowser } from "./preview";
 import { at, interpreterFor, prefetch, prefetchBytes, ROOT, Runtime, spareConnection } from "./runtime";
-import { neededBy, quoted, runnerFor, TOOLCHAINS } from "./toolchains";
+import { neededBy, quoted, runnerFor, TOOLCHAINS, scriptsIn, withoutHeredocs } from "./toolchains";
 import { type Finished, type Shell } from "./shell";
 import type { TerminalSession } from "./terminals";
 import { loadEditor } from "./editor-load";
@@ -3607,12 +3607,41 @@ export class App {
     // command quick enough to read it first — javac answered by the page, in
     // milliseconds — compiles the copy from before the edit.
     await this.queueWrite(() => this.flushModels(rt));
-    const fresh = await this.fetchFor(session, command, rt);
+    const runs = await this.withScripts(session, withoutHeredocs(command), rt);
+    const fresh = await this.fetchFor(session, runs, rt);
     if (fresh === false) return null;
-    if (RUNS_PYTHON.test(command) && !/\bpip3?\b/.test(command)) {
+    if (RUNS_PYTHON.test(runs) && !/\bpip3?\b/.test(runs)) {
       await this.installRequirements(rt, session, fresh ?? (await session.ensureShell()));
     }
     return fresh;
+  }
+
+  /**
+   * A line, and under it the scripts it runs and the ones those run: what it
+   * needs is what any of them names. A script that is not one of the pad's
+   * files, or is not there yet, adds nothing.
+   */
+  private async withScripts(session: TerminalSession, command: string, rt: Runtime): Promise<string> {
+    let said = command, look = scriptsIn(command);
+    if (!look.length) return command;
+    const where = session.shell?.alive ? (await session.shell.query("pwd")).trim() || "/workspace" : "/workspace";
+    const seen = new Set<string>();
+    while (look.length && seen.size < 20) {
+      const next: string[] = [];
+      for (const name of look) {
+        const path = new URL(name.split("/").map(encodeURIComponent).join("/"), `file://${where}/`).pathname;
+        if (seen.has(path) || !path.startsWith("/workspace/")) continue;
+        seen.add(path);
+        const text = await rt.read(decodeURIComponent(path.slice("/workspace/".length))).catch(() => null);
+        // Another language's script names nothing a shell would run.
+        if (!text || text.length > 200_000 || /^#!(?!.*sh\b)/.test(text)) continue;
+        const body = withoutHeredocs(text);
+        said += `\n${body}`;
+        next.push(...scriptsIn(body));
+      }
+      look = next;
+    }
+    return said;
   }
 
   /**
@@ -3646,7 +3675,7 @@ export class App {
       this.requirementsInstalled = null;
       return new Error(`stopped while installing ${REQUIREMENTS}, so the line did not run`);
     };
-    const finished = await sh.run(`(cd /workspace && python -m pip install --disable-pip-version-check -q -r ${REQUIREMENTS})`);
+    const finished = await sh.run(`(cd /workspace && python -m pip install --disable-pip-version-check -q -r ${REQUIREMENTS})`, false);
     if (finished.interrupted) throw stopped();
     if (finished.exitCode === 0) {
       await rt.write(INSTALLED_FOR, text);
@@ -3657,7 +3686,7 @@ export class App {
     // `import six` (18 October). Each line on its own, so the rest go in.
     const failed: string[] = [];
     for (const line of requirementLines(text)) {
-      const each = await sh.run(`(cd /workspace && python -m pip install --disable-pip-version-check -q ${quoted(line)})`);
+      const each = await sh.run(`(cd /workspace && python -m pip install --disable-pip-version-check -q ${quoted(line)})`, false);
       if (each.interrupted) throw stopped();
       if (each.exitCode !== 0) failed.push(line);
     }
@@ -3996,8 +4025,8 @@ export class App {
       // Marked again now its files are the page's: a file the same line made
       // — `printf … > s.js; node s.js` — was not yet when the command ended.
       if (session && command && languageOfLine(command)) this.markProblems(session.lastOutput, command);
-      // Ctrl-C on a pipe the runtime did not end (docs/use/pad.md, "A
-      // pipeline can hang") can leave Python in this page answering nothing
+      // Ctrl-C on a pipe the runtime did not end (docs/dev/pad.md, "Two
+      // pythons at once", is one that was) can leave Python in this page answering nothing
       // after: the prompt is back, and the next `python` prints nothing at
       // all. Nothing else would say why (review, 18 October).
       const piped = command && /\|(?!\|)/.test(command.replace(/'[^']*'|"[^"]*"|\|\|/g, ""));

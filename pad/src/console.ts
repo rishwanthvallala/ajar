@@ -16,7 +16,9 @@
 import type { Finished, Shell } from "./shell";
 
 const PROMPT = "\x1b[90m$\x1b[0m ";
-/** Visible width of the prompt, for placing the cursor on a wrapped line. */
+/** While a command goes on over more lines: bash's PS2. */
+const MORE = "\x1b[90m>\x1b[0m ";
+/** Visible width of either prompt, for placing the cursor on a wrapped line. */
 const PROMPT_WIDTH = 2;
 
 export interface Screen {
@@ -84,6 +86,18 @@ export class Console {
   /** Which row of a wrapped line the cursor is on, counted from the prompt. */
   private cursorRow = 0;
 
+  /** The lines typed so far of a command that is not whole yet, and what would end it. */
+  private begun: { text: string; until?: string; heredoc?: boolean } | null = null;
+  /** While bash is asked whether a line is a whole command: keys wait. */
+  private asking = false;
+  /** Whether what is being read was pasted, where a tab is a tab. */
+  private pasting = false;
+  private saidNoStop = false;
+
+  private get prompt(): string {
+    return this.begun ? MORE : PROMPT;
+  }
+
   /** Whether a command is in the foreground. */
   get busy(): boolean {
     return this.running;
@@ -143,6 +157,10 @@ export class Console {
     // are keys to it like any other — ctrl-d deletes a character — and
     // stopping it or closing its input would throw away whatever it had not
     // saved. The Stop button still ends it.
+    if (this.asking) {
+      this.queued = data === "\x03" ? "" : this.queued + data;
+      return;
+    }
     if (this.running) {
       const fullScreen = this.hooks.fullScreen?.() ?? false;
       if (data === "\x03" && !fullScreen) return this.stop();
@@ -150,18 +168,37 @@ export class Console {
         void this.shell?.closeStdin().catch(() => {});
         return;
       }
+      // ctrl-z: this runtime has no stopped programs. Given one it ended the
+      // shell under it, a dozen "Aborted"s down the screen (22 December).
+      if (data === "\x1a" && !fullScreen) {
+        if (!this.saidNoStop) this.screen.write(`${this.freshRow()}\x1b[90m(nothing can be paused here: ctrl-c stops it, + opens another terminal, and \`&\` after a command runs it in the background)\x1b[0m\r\n`);
+        this.saidNoStop = true;
+        return;
+      }
       void this.shell?.type(data.replace(/\r/g, "\n"));
       return;
     }
     this.pendingInput += data;
+    // Keys arrive one at a time; what is longer, and no key's escape
+    // sequence, was pasted.
+    this.pasting = data.length > 1 && data[0] !== "\x1b";
     while (this.pendingInput) {
       // A pasted script is a line per command. Once one of them is running,
       // the rest waits its turn instead of being typed into it — which is
       // what "a command is already running" used to be.
-      if (this.running) {
+      if (this.running || this.asking) {
         this.queued += this.pendingInput;
         this.pendingInput = "";
         return;
+      }
+      // Plain text in one go: drawn again for each of its characters, a line
+      // of 14,000 was more than xterm would take, and never ran.
+      const plain = this.pasting && !this.search ? /^[^\x00-\x1f\x7f]+/.exec(this.pendingInput)?.[0] : "";
+      if (plain) {
+        this.pendingInput = this.pendingInput.slice(plain.length);
+        this.tabbedAt = null;
+        this.insert(plain);
+        continue;
       }
       const taken = takeKey(this.pendingInput);
       if (taken === null) return; // the start of a sequence; wait for the rest
@@ -181,8 +218,9 @@ export class Console {
       case "\b":
         return this.backspace();
       case "\t":
-        return void this.complete();
+        return this.pasting ? this.insert("\t") : void this.complete();
       case "\x03": // ctrl-c: abandon the line, like a real shell
+        this.begun = null;
         this.screen.write("^C\r\n" + PROMPT);
         this.cursorRow = 0;
         this.setLine("", false);
@@ -293,7 +331,10 @@ export class Console {
    * writes a key was enough for a slow machine to fall behind fast typing —
    * the UI suite read `$ pend` for `pending-command` on macOS CI.
    */
-  private redraw(prefix = PROMPT, text = this.line, width = PROMPT_WIDTH): void {
+  private redraw(prefix = this.prompt, line = this.line, width = PROMPT_WIDTH): void {
+    // A recalled command of several lines, and a pasted tab, are edited on one
+    // row, each a character wide.
+    const text = line.replaceAll("\n", "↵").replaceAll("\t", " ");
     const cols = Math.max(1, this.hooks.columns?.() ?? 80);
     let out = `${this.cursorRow > 0 ? `\x1b[${this.cursorRow}A` : ""}\r\x1b[J${prefix}${text}`;
     const end = width + text.length;
@@ -302,7 +343,7 @@ export class Console {
     // below holds, and is erased by the next repaint.
     if (end > 0 && end % cols === 0) out += " \b";
     this.cursorRow = Math.floor(end / cols);
-    if (prefix === PROMPT && this.at !== text.length) out += this.cursorMoves();
+    if (prefix === this.prompt && this.at !== text.length) out += this.cursorMoves();
     this.screen.write(out);
   }
 
@@ -546,11 +587,37 @@ export class Console {
     this.at = 0;
     this.browsing = null;
 
-    if (!command.trim()) {
+    if (!command.trim() && !this.begun) {
       this.screen.write(PROMPT);
       return;
     }
-    this.remember(command);
+    let whole = this.begun ? `${this.begun.text}\n${command}` : command;
+    // Known to go on, without asking: inside a here-document or a quote, and
+    // this line does not end it.
+    const { until, heredoc } = this.begun ?? {};
+    if (until && (heredoc ? command.replace(/^\t+/, "") !== until && command !== until : !command.includes(until))) {
+      return this.goOn({ ...this.begun!, text: whole });
+    }
+    // With a shell to ask, asked before anything is said to be running.
+    if (this.shell?.alive && !this.shell.busy) {
+      this.asking = true;
+      let more: Awaited<ReturnType<Shell["unfinished"]>> = null;
+      const typed = whole;
+      try {
+        more = await this.shell.unfinished(whole);
+        if (!more) whole = await this.shell.recalled(whole);
+      } catch {
+        // The shell went as it was asked; the line is run, and says so.
+      }
+      this.asking = false;
+      if (more) {
+        this.goOn({ text: whole, ...more });
+        return this.drainQueued();
+      }
+      // `!!` and its like: shown as what they came to, as bash shows it.
+      if (whole !== typed) this.screen.write(`${whole.replaceAll("\n", "\r\n")}\r\n`);
+    }
+    this.begun = null;
 
     this.setRunning(true);
     // Said once, the first time something waits: a prompt that has vanished
@@ -560,16 +627,20 @@ export class Console {
       this.screen.write("\x1b[90m(ctrl-c stops a running command · F6 leaves the terminal)\x1b[0m\r\n");
     }
     let finished: Finished | null = null;
+    let goingOn = false;
     try {
       // A shell that has exited is replaced rather than reused — after a
       // ctrl-d, or a ctrl-c that had to end it — and a fresh shell starts in
       // the folder root with none of the previous one's variables, which is
       // worth saying rather than letting somebody discover their `cd` was
       // forgotten.
-      if (this.shell && !this.shell.alive) this.shell = null;
+      const gone = this.shell && !this.shell.alive ? this.shell : null;
+      if (gone) this.shell = null;
       if (!this.shell && this.started) {
         this.screen.write(
-          "\x1b[90m(the shell restarted — you are back in the folder root)\x1b[0m\r\n",
+          gone?.lost
+            ? "\x1b[90m(the shell restarted — your folder and variables are as they were before the last command)\x1b[0m\r\n"
+            : "\x1b[90m(the shell restarted — you are back in the folder root)\x1b[0m\r\n",
         );
       }
       if (!this.shell) {
@@ -578,19 +649,40 @@ export class Console {
           if (!this.hooks.ready?.()) this.screen.write("\x1b[90mstarting the runtime, first command only…\x1b[0m\r\n");
         }
         this.shell = await this.hooks.shellFor();
+        // The first line there is, which there was no shell to ask about.
+        const more = await this.shell.unfinished(whole);
+        if (more) {
+          goingOn = true;
+          this.setRunning(false);
+          this.goOn({ text: whole, ...more });
+          this.drainQueued();
+          return;
+        }
       }
-      const fresh = await this.hooks.prepare?.(command);
+      this.remember(whole);
+      const fresh = await this.hooks.prepare?.(whole);
       if (fresh) this.shell = fresh;
-      finished = await this.shell.run(command);
+      finished = await this.shell.run(whole);
     } catch (e) {
+      // In history even so, to be tried again with ↑.
+      this.remember(whole);
       this.screen.write(`${this.freshRow()}\x1b[31m${(e as Error).message}\x1b[0m\r\n`);
     } finally {
-      this.setRunning(false);
-      this.finish(finished);
+      if (!goingOn) {
+        this.setRunning(false);
+        this.finish(finished);
+      }
     }
     // After the prompt is back, so a slow sync never delays the next command.
     this.hooks.onFinished(finished);
     this.drainQueued();
+  }
+
+  /** The next line of a command that is not whole yet. */
+  private goOn(begun: { text: string; until?: string; heredoc?: boolean }): void {
+    this.begun = begun;
+    this.screen.write(MORE);
+    this.cursorRow = 0;
   }
 
   /** Carry on with the rest of a paste, now that the prompt is back. */
@@ -607,7 +699,7 @@ export class Console {
    * screen is its, and half a typed line would be drawn over. Whether it was.
    */
   printAbove(text: string): boolean {
-    if (this.running || this.line || this.search) return false;
+    if (this.running || this.asking || this.begun || this.line || this.search) return false;
     this.screen.write(`\r\x1b[K${text}${PROMPT}`);
     this.cursorRow = 0;
     return true;
@@ -615,6 +707,7 @@ export class Console {
 
   /** Echo a command the page is running on the user's behalf. */
   announce(command: string): void {
+    this.begun = null;
     this.setRunning(true);
     // In history too: the button is a shortcut for typing it, so ↑ should
     // find it like anything typed.

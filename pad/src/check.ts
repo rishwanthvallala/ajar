@@ -10,7 +10,8 @@ import { DelimitedState, tokenizeLine } from "@ajar/workspace-ui/delimited-token
 import { applied, carryOver, merge, putBack } from "./carry";
 import type * as Monaco from "monaco-editor";
 import { asEditorHolds, cssString, DocSession, eolOf, participantId, seedId, utf8Of } from "./editing";
-import { BOX, RuntimeNotices, Shell } from "./shell";
+import { LIB } from "./commands";
+import { RuntimeNotices, Shell } from "./shell";
 import { jsonBytes, mintName, type Pad, pieces, plan, Store, StoreError, storedHash } from "./store";
 import { DOC_AWARENESS, DOC_NONE, DOC_UPDATE, DOC_WANT, docPayload, MAX_DOC_MESSAGE, Peers, readDoc, streamFor } from "./peers";
 import { commandsIn, neededBy, runnerFor, TOOLCHAINS } from "./toolchains";
@@ -218,7 +219,7 @@ async function main() {
       "ok no no no no no no",
       "a file the store will not keep is known before it is sent: a backslash, a control character, an empty or relative part, a path too long",
     );
-    is(ignored(".deps/numpy/__init__.py") && ignored(".ajar/fetch/x") && !ignored("requirements.txt") && !ignored("deps/x.py"), true, "installed packages and the pad's own shims are not the pad's files");
+    is(ignored(".deps/numpy/__init__.py") && ignored(".ajar/fetch/x") && ignored("copy/.ajar/home/.aws/credentials") && !ignored("requirements.txt") && !ignored("deps/x.py"), true, "installed packages and the pad's own shims are not the pad's files");
     const seeded = seedFiles(new Map([[".deps/sitecustomize.py", "import os"], ["main.py", "print(1)"]]), new Map(), new Map());
     is(Object.keys(seeded).join(), "main.py", "and never reach the sandbox, even where an old pad stored them");
   }
@@ -285,6 +286,13 @@ async function main() {
     printed += t;
   });
 
+  // What it is on, for browser-check.mjs to name when the page never finishes.
+  const run = sh.run.bind(sh);
+  sh.run = (command, ...rest) => {
+    (window as unknown as { __running: unknown }).__running = { command, since: Date.now() };
+    return run(command, ...rest);
+  };
+
   // Recorded rather than asserted: whether bash sees a tty decides whether a
   // prompt or an echo can ever be relied on, and the answer here is no.
   const tty = await sh.run("test -t 0 && echo TTY || echo NOTTY");
@@ -346,7 +354,7 @@ async function main() {
     await sh.run(`echo 'single' "double" it\\'s`);
     is(printed.trim(), "single double it's", "quotes reach bash as they were typed");
     printed = "";
-    await sh.run("cd .ajar");
+    await sh.run("mkdir -p .ajar && cd .ajar");
     await sh.run("pwd");
     is(printed.trim().endsWith("/.ajar"), true, "cd moves the shell itself");
     await sh.run("cd ..");
@@ -870,11 +878,11 @@ async function main() {
   }
   await sh.run("rm -f names.zip enc.zip");
 
-  // The boxed tools run box.py imported, through .ajar/boxrun.py, so that
-  // Python compiles its 300 KB once and keeps it in .ajar/__pycache__: run
+  // The boxed tools run box.py imported, through run.py, so that Python
+  // compiles its 300 KB once and keeps it in __pycache__ beside it: run
   // as a script it was compiled on every command (review of 28 October).
   printed = "";
-  await sh.run("rev < /dev/null; ls .ajar/__pycache__ 2>/dev/null | grep -c '^box\\.'");
+  await sh.run(`rev < /dev/null; ls ${LIB}/__pycache__ 2>/dev/null | grep -c '^box\\.'`);
   is(printed.trim(), "1", "box.py is kept compiled, not compiled for every command");
   const timed = async (cmd: string) => {
     const from = performance.now();
@@ -882,7 +890,7 @@ async function main() {
     return Math.round((performance.now() - from) / 3);
   };
   const imported = await timed("rev < /dev/null");
-  const script = await timed(`python /workspace/${BOX} rev < /dev/null`);
+  const script = await timed(`python ${LIB}/box.py rev < /dev/null`);
   ok(`a boxed tool, warm, costs ${imported}ms; box.py run as a script, ${script}ms`);
 
   // Werkzeug's reloader watches on a thread, which cannot start: Flask's
@@ -895,8 +903,8 @@ async function main() {
   is((printed.match(/RELOADER False True/g) ?? []).length === 1 && /RELOADER False None/.test(printed), true, "Flask's debug mode runs without the reloader, given as a keyword or in its place");
   is(/Reloader: off in the pad/.test(printed), true, "and says why, once a run");
   printed = "";
-  await sh.run("alias flask; echo NOCACHE=$PIP_NO_CACHE_DIR");
-  is(/python -m flask/.test(printed) && /NOCACHE=1/.test(printed), true, "`flask` is python -m flask, which works, and pip keeps no cache");
+  await sh.run("flask; echo NOCACHE=$PIP_NO_CACHE_DIR");
+  is(/flask: not installed in this pad. pip install flask/.test(printed) && /NOCACHE=1/.test(printed), true, "`flask` with no Flask installed says how to get it, and pip keeps no cache");
   await sh.run("rm -rf fake");
 
   // find is ours now. The shipped binary did the work and then exited 1,
@@ -929,8 +937,8 @@ async function main() {
   is(printed.trim(), "AJARCOUNT=0", "find does not list the shims it is one of");
 
   printed = "";
-  await sh.run("find .ajar -name 'box.py' | sed 's/^/NAMED=/'");
-  is(printed.trim(), "NAMED=.ajar/box.py", "but naming the directory still reaches them");
+  await sh.run("mkdir -p .ajar; echo x > .ajar/named.py; find .ajar -name 'named.py' | sed 's/^/NAMED=/'; rm .ajar/named.py");
+  is(printed.trim(), "NAMED=.ajar/named.py", "but naming the directory still reaches them");
 
   // The example in docs/use/pad.md, run verbatim. A user doc that promises a
   // command should be a check, not a hope.

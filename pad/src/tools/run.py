@@ -1,0 +1,61 @@
+"""What the pad's own commands run: `#!/usr/bin/python3 <here>/run.py` (shell.ts, COMMANDS).
+
+Python is given this file, then the command's own path, then its arguments, so
+one file serves every command by the name it was called by. Each tool is
+imported rather than run as a script, so that Python keeps it compiled in
+`__pycache__` beside it: box.py alone is 290 KB, 72 ms to compile.
+"""
+
+import os
+import sys
+
+# A tool that is a program of its own: its module, and what goes before its arguments.
+PROGRAMS = {
+    "sort": ("sort", []),
+    "tail": ("tail", []),
+    "nano": ("edit", []),
+    "edit": ("edit", []),
+    "pico": ("edit", []),
+    "curl": ("curl", []),
+    "wget": ("curl", ["--as-wget"]),
+    "go": ("go", ["go"]),
+    "gofmt": ("go", ["gofmt"]),
+    "clang++": ("cxx", []),
+    "g++": ("cxx", []),
+    "c++": ("cxx", []),
+}
+# A command that is a package's module, for one installed without its script.
+MODULES = {"flask": "flask", "aws": "awscli", "pip3": "pip"}
+
+
+def main():
+    name, rest = os.path.basename(sys.argv[1]), sys.argv[2:]
+    if name in PROGRAMS or name in MODULES:
+        import runpy
+
+        if name in PROGRAMS:
+            module, first = PROGRAMS[name]
+            sys.argv = [name, *first, *rest]
+        else:
+            module = MODULES[name]
+            sys.argv = [name, *rest]
+            import importlib.util
+
+            if importlib.util.find_spec(module) is None:
+                package = {"aws": "awscli"}.get(name, name)
+                sys.exit(f"{name}: not installed in this pad. pip install {package}")
+            # The program's folder first, as `python -m` has it, not this one.
+            sys.path[0] = os.getcwd()
+        runpy.run_module(module, run_name="__main__", alter_sys=True)
+        return
+    import more
+
+    if name in more.COMMANDS:
+        more.main(name, rest)
+    import box
+
+    sys.argv = ["box.py", name, *rest]
+    box.main()
+
+
+main()

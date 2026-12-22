@@ -168,7 +168,8 @@ export class TerminalSession {
     // A shell that has exited cannot be reused. ctrl-d ends it, as does a
     // ctrl-c that a signal could not answer, so this is an ordinary path, not
     // an error case.
-    if (this.shell && !this.shell.alive) this.shell = null;
+    const before = this.shell?.alive ? null : this.shell;
+    if (before) this.shell = null;
     if (this.shell) return Promise.resolve(this.shell);
     // One opening at a time. The first shell is opened at load, so a Run
     // pressed while that is still in flight would otherwise start a second
@@ -179,6 +180,8 @@ export class TerminalSession {
         const installs = this.hooks.installs();
         this.shell = await Shell.open(rt, { columns: this.cols, rows: this.rows }, (t) => this.output(t));
         this.shellInstalls = installs;
+        // One that ctrl-c or ctrl-d ended, rather than `exit`: as it was.
+        if (before?.lost) await this.shell.takeOver(before);
         return this.shell;
       } finally {
         this.opening = null;
@@ -188,26 +191,15 @@ export class TerminalSession {
   }
 
   /**
-   * A fresh shell where the old one was, with what it had exported. Shell
-   * variables that were not exported, functions and aliases of the person's
-   * own go with the old one.
+   * A fresh shell where the old one was, and as it was: its directory,
+   * variables, functions and aliases, as of its last command (`Shell.takeOver`).
    */
   async replaceShell(): Promise<Shell> {
     const old = this.shell?.alive ? this.shell : null;
-    const where = old ? (await old.query("pwd")).trim() : "";
-    const exported = old ? await old.query("export -p") : "";
     this.shell = null;
     await old?.close().catch(() => {});
     const sh = await this.ensureShell();
-    // `export -p` writes `declare -x` lines bash reads back as they are —
-    // only whole ones: a value with a line break in it spans lines, and half
-    // of one would leave the shell waiting for a closing quote.
-    const back = exported
-      .split(/\r?\n/)
-      .filter((l) => /^declare -x [A-Za-z_][A-Za-z0-9_]*(="(?:[^"\\]|\\.)*")?$/.test(l))
-      .filter((l) => !/^declare -x (PWD|OLDPWD|SHLVL|_)[=]?/.test(l));
-    if (back.length) await sh.query(back.join("; "));
-    if (where && where !== "/workspace") await sh.query(`cd '${where.replace(/'/g, "'\\''")}'`);
+    if (old) await sh.takeOver(old);
     return sh;
   }
 

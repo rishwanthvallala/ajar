@@ -57,9 +57,10 @@ limitation and which was only ever that build.
 
 ## Commands that come from python
 
-Twenty-seven aliases, covering twenty-seven names, all of them in
-`shell.ts` — and `awk`, which is no longer python's: since 20 October it is
-The One True Awk, built for the sandbox (see [awk](#awk) below):
+Files in `/ajar/bin`, first on `PATH` (`commands.ts`), each a one-line script
+that runs `tools/run.py` with python — and `awk`, which is no longer python's:
+since 20 October it is The One True Awk, built for the sandbox (see
+[awk](#awk) below). The ones there were first, and why:
 
 | | Why |
 |---|---|
@@ -69,20 +70,62 @@ The One True Awk, built for the sandbox (see [awk](#awk) below):
 | `nano` / `edit` | Neither nano nor vim can be installed, and curses cannot start |
 | `find` | Published and working, but it cannot spawn, so `-exec` produces nothing — and it exits 1 even on success, unable to restore its cwd |
 
-`sort` and `tail` are a file each, being large. The other twenty-three
-live in `src/tools/box.py` and dispatch on their first argument — the same
-multi-call shape as the coreutils binary, and unlike that one everything listed
-is present. One file rather than twenty-three because the shell writes and
-aliases these before the first prompt; all the shell's aliases go out in a
-single `run` for the same reason — these twenty-seven, `awk`, `curl` and `wget` (python
-too, [networking.md](networking.md)), `flask`, and the compilers' `go`, `gofmt`,
-`gcc`, `cc`, `clang++`, `g++` and `c++` — along with `clear` and the shell's
-exports, the two below among them. A warm
-command costs **142 ms**. A boxed one runs `.ajar/boxrun.py`, which imports
-box.py rather than running it, so Python compiles its 290 KB once and keeps
-it in `.ajar/__pycache__` (neither is synced): run as a script it was
-compiled on every command, 158 ms against 103 in headless Chromium on 28
-October.
+`sort` and `tail` are a file each, being large. The rest of these live in
+`src/tools/box.py`, those of 22 December in `more.py`, and `run.py` picks by the
+name it was called by. It imports them rather than running them, so Python
+compiles box.py's 290 KB once a shell. A command costs a python start, about 100
+ms in headless Chromium on the work Mac.
+
+**They were aliases until 22 December**, and an alias is only there on a line
+somebody types: `./commands.sh` said `aws: command not found`, and so did every
+other command here from a script, `xargs`, `find -exec` or `subprocess` — or it
+ran the runtime's own broken `sort`. They were aliases because a script on
+`PATH` hung the bash of the time (`sharrattj/bash` 1.0.18); `wasmer/bash` 1.0.25
+runs one, `#!` line with arguments and all. Two things decide where they are:
+
+- **Only `/workspace` is one filesystem for every shell.** Each bash the page
+  starts has an `/ajar`, a `/tmp` and an `/etc` of its own, empty, so the
+  commands are put there each time (`installCommands`). The page's filesystem
+  calls reach only `/workspace`: it writes them to `.ajar/setup-N`, and the
+  shell copies them out and removes it.
+- **A package can bring a folder that cannot be written to.** They were in
+  `/usr/local` for a day, and the shell opened after Node arrived had none.
+
+A command there can call itself: `go.py` ran `go` and found `go.py`. A wrapper
+names the real one by its path, `/usr/bin/go`.
+
+Found by going through what else a terminal does, the same day, each checked
+by `shell-check.mjs`:
+
+- **`isatty` is always true**, for a pipe and a file as well. So `ls | wc -l`
+  counted columns, `gzip` and `tar` refused a pipe, colour codes went into
+  files, and `python`, `bash` and `node` given a program on stdin greeted a
+  person. What can tell is `fstat`: a terminal is a character device.
+  `commands.ts` carries a 229-byte program that says which of a command's three
+  are (`TERMINALS`), and wrappers for `ls`, `jq`, `node`, `gzip`, `bash` ask it;
+  `sitecustomize.py` puts Python's right. `[ -t 1 ]` in a script is still
+  always true.
+- **The runtime passes arguments and the environment as lines.** An argument
+  with a line break in it arrived as two — any `python -c` or `awk` program laid
+  out over several — and an exported variable with one stopped every later
+  program from starting, with exit 28 and no message. `FUNCTIONS` (commands.ts),
+  read by the shell and by each script through `BASH_ENV`, puts such a program in
+  a file; `__pad_after` (shell.ts) unexports such a variable and says so, and
+  gives an `export -f` to scripts by a file. A program started by something
+  other than bash still gets its arguments split, and `export -f` with the
+  program that needs it on the same line, or in a script, still ends in 28.
+- **The terminal's line is 4,096 bytes**; a longer command hung. It goes by a
+  file now (`Shell.run`).
+- **`cp -r`, `rm -r`, `mv` out of the folder and `tar czf`** failed or did half,
+  so those go to `more.py`; plain `cp` and `rm` stay native.
+- **clang looks for its headers beside where `PATH` finds it**, once `PATH` is
+  exported, which it now is: its wrapper names the folder. `clang -c` had never
+  worked, and does with `-fno-integrated-cc1`.
+
+Not mendable from here: process substitution, `exec 3<`, `mkfifo` (no
+`/dev/fd`); job control; `PIPESTATUS` and `pipefail`, which see only a
+pipeline's last command; an exit status over 78, which becomes 79; times and
+permissions of files; `python -m venv`. The user guide lists them.
 
 Those exports are `PIP_TARGET` and `PYTHONPATH`, both pointing at
 `/workspace/.deps`, and neither is a convenience. python's own site-packages
@@ -100,17 +143,13 @@ earns the exception twice over. `-exec` needs to spawn, which the binary cannot
 do and python can — the same capability that makes `xargs` work here. And the
 shipped one exits 1 after doing its work, having failed to restore its working
 directory under WASIX, so `find … && …` never ran the second half. Both faults
-are silent: a correct search that looks like a failed one. The shim's own
-`-exec` inherits the limit that spawning implies — it reaches real binaries
-only, never the aliases in this file, and says so rather than ending in a
-traceback.
+are silent: a correct search that looks like a failed one.
 
 It also hides `.ajar/` from a walk, which was found by running it against the
-live site: `find . -name '*.py'` listed five files nobody wrote. The shims live
-in the folder so the shell can reach them, `sync.ts` already refuses to publish
-them in those words, the file tree does not draw them and `ls` does not show
-them — a search should not be the one place they surface. Naming the directory
-still reaches them, exactly as a hidden one should.
+live site: `find . -name '*.py'` listed five files nobody wrote. The shims lived
+there until 22 December; what is there now is the page's notes to the sandbox
+and `~`, which `sync.ts` never publishes and the file tree does not draw.
+Naming the directory still reaches it, exactly as a hidden one should.
 
 The shipped coreutils — `wasmer/coreutils`, by way of bash — is uutils 0.0.7 as
 a multi-call binary. `sort file` answers `file: function/utility not found`, and
@@ -288,23 +327,40 @@ bare `exit 1`, `def f(in):` looked like the pad refusing to run code, and `ls`
 of a missing folder printed nothing. `terminal-check.mjs` now checks that errors
 arrive, in order, and that a typed `2>/dev/null` still silences them.
 
+**And that stderr has to be read, though nothing in it is wanted.** Bash's line
+editor draws there every line it is sent, and a prompt after each. Nothing read
+it until 22 December, so it filled its pipe, and bash then stopped for good, no
+ctrl-c reaching it: after 43 commands of 300 letters, or 1,800 of five. Any
+terminal used long enough ended so, on the live site too. `Shell.discard` reads
+it and drops it; `shell-check.mjs` pastes 150 such lines.
+
+**Two pythons at once could stop a pipe for good.** Python saves a compiled
+module by writing a temporary file and renaming it. `sort x | tail -1` in a new
+pad is two pythons doing that for the same modules at the same moment, and the
+runtime panics ("race condition on filesystem detected", its path_rename.rs),
+after which the pipe never ends. So `sitecustomize.py` (`FIRST_PY` in
+`commands.ts`) lets one python save in a folder at a time; another that finds it
+busy goes without, and the module is saved the next time. Measured on 22
+December, three new browsers at a time: the version before ended 13 pipes of 27,
+this one 27 of 27; and `pip install numpy pandas matplotlib 2>&1 | tail -2`
+eight of eight. The check needs the `mkdir` before the pipe: without it the
+timing is another, and the version before passed as well.
+
 **Bash functions used to define fine and hang when called** — and that was a
 property of `sharrattj/bash@1.0.18`, not of WASIX, which this document
 previously got wrong. `wasmer/bash@1.0.25` runs them. The same upgrade fixed
 `$(...)`, which took SIGINT and killed the shell on the old build while
 backticks worked, so it went unnoticed for a long time.
 
-`awk` remains an alias. It was made one to dodge the hang, and an alias is
-still the simpler thing — textual substitution with nothing to fork.
-
-A script on `PATH` still does not work.
+A script on `PATH` hung there too, which is why every command the pad adds was
+an alias until 22 December (above).
 
 **A full-screen program does work, despite what this used to imply.** `curses`
 imports and `initscr()` fails — there is no terminfo database — but everything
 underneath it is present: `os.get_terminal_size()` reports the real size,
 `tty.setraw()` works, `sys.stdin.read(1)` returns one byte unbuffered, and
 cursor escapes reach the terminal. `src/tools/edit.py` is an editor written
-straight against ANSI on that basis, aliased as `nano` and `edit`.
+straight against ANSI on that basis, as `nano`, `pico` and `edit`.
 
 It binds nothing to ctrl-c, which reaches it as a key: while the alternate
 buffer is up, the page passes ctrl-c through instead of stopping the program.
@@ -318,8 +374,11 @@ ctrl-c. Written as `\x03` into the pty, the signal stops python in any state
 within 30 ms, and bash keeps its directory and variables. Two details are in
 `Shell.interrupt`: a program killed mid-read leaves the read pending, and it
 swallows the next line unless a newline is sent first; and a signal that lands
-on bash itself abandons the sentinel, so the shell is ended after 1.5 s if the
-command has not finished.
+on bash itself abandons the sentinel, so after 300 ms bash is asked for it
+again: if it was only the line that was abandoned it answers, and the shell is
+as it was. If nothing has after 1.5 s — a `sleep` in a loop takes the signal in
+bash's place, and the loop goes on — the shell is ended, and the next one takes
+up its state (`Shell.takeOver`).
 
 **No threads.** The first `Thread.start()` traps in the engine ("table index
 is out of bounds") and the program hangs with no output. This is the registry's
@@ -333,7 +392,7 @@ and so does Werkzeug's, under Flask. Flask's debug mode asks for the
 reloader, which watches files on a thread; since 16 October `run_simple` is
 given `use_reloader=False` and says so, where it was this file's traceback.
 sitecustomize changes a module only once it is imported, through a finder
-first on `sys.meta_path`, so the aliased tools that start a python for every
+first on `sys.meta_path`, so the tools that start a python for every
 `sort` pay nothing for it.
 
 **A pad of more than 200 text files was a page error.** Every file had a
@@ -377,8 +436,10 @@ called `~` in the folder. pip's went into every pad that installed anything,
 fifty files for Flask, saved for everyone, until 16 October: the shell sets
 `PIP_NO_CACHE_DIR=1`, and `~/` is ignored by the sync like `__pycache__`, which
 also deletes what a pad had stored there at its next command. Since 18
-October the shell makes `/tmp/home` and exports it as `HOME`, so what a tool
-keeps there is the sandbox's and never the pad's.
+October the shell exports a `HOME`, so what a tool keeps there is the sandbox's
+and never the pad's: `/tmp/home` at first, and `/workspace/.ajar/home` since 22
+December, because each shell has a `/tmp` of its own and what `aws configure`
+wrote in one terminal was not there in the next.
 
 **bash prints no prompt and echoes nothing of its own input**, even with a real
 pty attached — but it *does* restore the terminal around each foreground job,
@@ -493,8 +554,7 @@ entries stay.
 `awk` is **The One True Awk** — Kernighan's, the awk macOS ships
 (github.com/onetrueawk/awk, tag 20260426, its own permissive licence) — built
 for WASIX by `pad/scripts/build-awk.mjs` and committed as
-`pad/src/tools/awk.wasm`, 430 KB. The shell writes it to `.ajar/awk.wasm` with
-the shims and aliases `awk` to it, run by path. Until 20 October it was
+`pad/src/tools/awk.wasm`, 430 KB, put on `PATH` with the shims. Until 20 October it was
 `awk.py`, a translator into Python whose own first line said it was not awk:
 a reviewer's harness found 79 of its 169 cases wrong, 34 of them quietly —
 `/a/,/b/` printed every line, `print length` printed `<built-in function len>`,
@@ -538,8 +598,7 @@ ahead of libc:
 `system()`, `print | "cmd"`, `"cmd" | getline`, `print >` a file and `-f
 prog.awk` all work in the browser. Its limits: a function recursing about 500
 deep in the browser — native BWK reaches some 6,000 — ends awk with status 11
-and no word; a command it starts sees none of the shell's aliases, so `awk`
-inside `system()` is not found; it is UTF-8 by default, as the sandbox sets no
+and no word; it is UTF-8 by default, as the sandbox sets no
 locale (`length("héllo")` is 5, 6 under `LC_ALL=C`); and there are no gawk
 extensions.
 
@@ -577,17 +636,20 @@ and the line then runs.
 **A package installed into a running sandbox is seen only by processes it
 starts afterwards** (`sandbox.installPackage`, measured 12 October): not the
 shell already open, not a `bash -c` from it, and nothing under `/bin`. So after
-fetching, the page opens a fresh shell where the old one was, with what it had
-exported (`TerminalSession.replaceShell`, terminals.ts), and the line runs
-there. Variables that were not exported, and the person's own aliases, stay
-with the old shell.
+fetching, the page opens a fresh shell where the old one was, and as it was
+(`TerminalSession.replaceShell`, `Shell.takeOver`), and the line runs there.
+After each command bash says what it then is — `declare -p`, `declare -f`,
+`alias`, the directory — on its way to the marker, which the page keeps and
+gives the next shell; since 22 December, and for a shell that ctrl-c or ctrl-d
+ended too. The scripts a line runs are read for languages as well
+(`scriptsIn`, toolchains.ts).
 
 **Go cannot open a relative path, or learn its working directory.** `go run
 main.go` answers `stat main.go: Bad file number`; in a module, `getwd: File name
 too long`. With an absolute path a single-file program runs and builds, so `go`
-and `gofmt` are aliases to `tools/go.py`, which makes every `.go` argument and
+and `gofmt` are `tools/go.py`, which makes every `.go` argument and
 the path after `-o` absolute and runs the real command from the folder root,
-where Go can tell where it is — an alias, as every shim here is. Modules, and
+where Go can tell where it is. Modules, and
 so anything with more than one package, do not work. Inside a Go program a relative path fails the same
 way (`open data.txt: Math result not representable`), so a program opens files
 by absolute path. And a binary `go build` makes runs once: the second time,
@@ -795,7 +857,7 @@ less other machines' intrinsics. wasi-sdk 34 is LLVM 23; clang 22 compiles its
 headers. Both downloads are pinned by hash in `pad/scripts/cxx/pins.mjs`.
 
 **The steps.** A WASI module cannot start another, so the compiler cannot run
-the steps it plans. `tools/cxx.py`, which the three names are aliases to (as
+the steps it plans. `tools/cxx.py`, which the three names run (as
 `go` is to `go.py`), asks it for them with `-###` and runs each — `cxx-llvm
 clang++ -cc1 …`, then `cxx-llvm wasm-ld …` — as YoWASP's own `runClang` does.
 Nor can it learn the shell's directory, so it is told (`-working-directory`)

@@ -110,6 +110,7 @@ await page
   .catch(() => { timedOut = true; });
 
 const results = await page.evaluate(() => window.__results ?? []);
+const running = await page.evaluate(() => window.__running && `${Math.round((Date.now() - window.__running.since) / 1000)} s since it began \`${window.__running.command}\``);
 await browser.close();
 server.close();
 relay.kill();
@@ -126,7 +127,7 @@ if (timedOut) {
   // Again, last: the results fill what CI keeps of the log, and the notes —
   // a request that failed, the runtime's own words — are what say why.
   for (const n of noise.slice(-15)) console.log(`  note: ${n.length > 200 ? `${n.slice(0, 200)}…` : n}`);
-  console.log(`\n  the page never finished in ${BUDGET_MS / 1000} s; the last case it finished is the last line above the notes\n`);
+  console.log(`\n  the page never finished in ${BUDGET_MS / 1000} s; the last case it finished is the last line above the notes${running ? `, ${running}` : ""}\n`);
   process.exit(1);
 }
 if (failed.length) {

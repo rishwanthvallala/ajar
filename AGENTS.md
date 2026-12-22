@@ -196,6 +196,7 @@ npm run typecheck && npm run test:editor-layout && npm run test:editor-recovery
 npm run build:pad && cargo build -p ajar-relay        # before any pad browser suite
 node pad/scripts/browser-check.mjs                    # src/check.ts in a real browser
 node pad/scripts/terminal-check.mjs
+node pad/scripts/shell-check.mjs                      # the shell: the pad's commands in scripts, pipes, here-documents
 node pad/scripts/user-check.mjs
 node pad/scripts/upload-check.mjs                     # files picked and dragged in from disk, of every kind; one part: `… upload-check.mjs limits`
 node pad/scripts/search-check.mjs

@@ -523,7 +523,7 @@ command runs, writes `<id>.claim`, fetches, and renames `<id>.ans` into place.
 `src/fetch-bridge.ts` is the page's half, `src/tools/_padfetch.py` the
 sandbox's. Four things use it:
 
-- **`curl` and `wget`**, `src/tools/curl.py` behind an alias. Most of curl's
+- **`curl` and `wget`**, `src/tools/curl.py`. Most of curl's
   everyday options; anything else is refused by name. Exit codes are curl's
   (7 refused, 22 for `-f`, 28 timeout).
 - **`urllib.request`**: its http and https handlers, replaced once it is
@@ -547,8 +547,8 @@ sandbox's. Four things use it:
   bucket that has a CORS rule — and fails once, in words: the error raised is
   one botocore does not retry. The browser undoes any compression, so
   `Content-Encoding` is dropped and `Content-Length` is the body's own.
-  `aws` is an alias for `python -m awscli`, as `flask` is. Not yet measured:
-  a call with a real key.
+  `aws` runs `python -m awscli`, as `flask` does its own, typed or in a script.
+  A person ran it with a real key on 16 December.
 
 Either falls back to the sandbox's sockets when no page picks the request up
 in three seconds — a python started some way other than a command.

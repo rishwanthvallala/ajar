@@ -190,23 +190,23 @@ From the 22-finding review merged as PR #3 — the findings are in
 [code-review-2026-09-16.md](code-review-2026-09-16.md) and what was done about
 each in [code-review-fixes-2026-09-16.md](code-review-fixes-2026-09-16.md).
 
-**`browser-check.mjs` hangs on a pipe now and then, unexplained.** It hung
-on `cat poem.txt | grep two` inside the sandbox, so the page never finished.
-That happened twice on CI on 16 October. The first time, a rerun passed. The
-second was on 52113b2, which changed nothing the check runs. Locally it has
-not happened. A third on 18 November (run 44415000832, on 6eaeb94, which
-changed one of ajar's smoke suites and nothing of the pad's): the page never
-finished, stopped at `awk '{print $1}' poem.txt | head -1`, the first pipe
-after `sort`. It held that run's deploy; the run before and the run after
-passed the same check.
-The review of 17 October caught it on screen in the pad: `pip install numpy
-pandas matplotlib 2>&1 | tail -2` stayed busy for 10 to 30 minutes in four of
-eight tries, where the same install without the pipe takes 10 to 20 seconds
-(H2). `cat` and `grep` are the runtime's own binaries, not the pad's python
-shims, so this is the WASIX runtime's pipe not reaching end-of-file for its
-reader — not in pad's code. The user guide says so, with the workaround
-(write to a file, then read it). Next: a reproduction outside the pad against
-the Wasmer SDK, to report upstream, keeping the stuck processes' state.
+**`browser-check.mjs` hung on a pipe three times on CI; two causes of such a
+hang were closed on 22 December, and which it was is not known.** Twice on 16
+October, on `cat poem.txt | grep two`, and on 18 November (run 44415000832, on
+6eaeb94), on `awk '{print $1}' poem.txt | head -1`, the first pipe after
+`sort`; each time a rerun passed. What was found since, both in
+[pad.md](dev/pad.md):
+
+- two pythons that start together and save the same compiled module, which the
+  runtime panics over ("Two pythons at once"). This is what `pip install numpy
+  pandas matplotlib 2>&1 | tail -2` did in four of eight tries in the review of
+  17 October (H2): eight of eight ended on 22 December.
+- bash's own stderr, unread until it was full ("And that stderr has to be
+  read"), which a suite of some two hundred commands comes near.
+
+`cat` and `grep` are the runtime's own programs, so the first does not explain
+16 October by itself. If CI hangs there again it is something else, and the
+next step is the page's console, where the runtime says when it has panicked.
 
 **The guest-counting limits test lost its shell four times, unexplained.**
 `a_guests_own_processes_do_not_raise_their_ceiling`, on 25 September, in WSL:
@@ -328,14 +328,18 @@ looked like a failed one. It supports `-name`, `-iname`, `-path`, `-type`,
 `-print0`, `-delete`, `-exec` with both `;` and `+`, and `!` / `-o` / `-a` with
 parentheses.
 
-It hides `.ajar/` from a walk, the directory the shims themselves live in —
-found by running it against live, where `find . -name '*.py'` listed five files
-nobody wrote.
+It hides `.ajar/` from a walk — found by running it against live, where `find .
+-name '*.py'` listed five files nobody wrote.
 
-One limit is worth knowing: **`-exec` can only run real binaries.** Every tool
-in `box.py` is a shell alias, and a spawned process does not inherit those, so
-`find . -exec tree {} \;` cannot work however much it looks like it should. It
-says so rather than failing as a traceback.
+**Its `-exec` runs every command since 22 December**, and so do `xargs`, a
+script and a program's `subprocess`: what the pad adds is on `PATH` now rather
+than an alias ([pad.md](dev/pad.md#commands-that-come-from-python), which has
+what else that day's look at the terminal mended). What is left cannot be mended
+from the pad, and would be for the runtime: `isatty` true for everything,
+arguments and environment passed as lines, no process substitution, `mkfifo` or
+job control, `PIPESTATUS` holding only a pipeline's last status, and exit
+statuses over 78 becoming 79. To report upstream, with the pipe that does not
+end.
 
 **`git` works and needs `--no-pager`.** `git log` alone spawns a pager that
 does not exist and exits 79 with no output, which is indistinguishable from a
@@ -343,7 +347,7 @@ commit that never happened and was reported that way here before being
 diagnosed. Shipping git means setting `GIT_PAGER=cat` in `shell.ts`.
 
 **Fetched the first time they are used, since 12 October:** C (`clang`, with
-`gcc` and `cc` as aliases to it), C++ (`clang++`, `g++` and `c++`, a package
+`gcc` and `cc` as names for it), C++ (`clang++`, `g++` and `c++`, a package
 of our own since 18 October), `node`, `npm`
 and `pnpm`, `php`, `go`, Common Lisp as `repl`, and Java — `java` and `javac`,
 a package of our own — none on a visit, each when a line names it or Run is
@@ -603,20 +607,9 @@ with `PIP_PROGRESS_BAR=off` `pip install requests` finishes in about 6 s —
 
 **AWS through the page, since 15 December** (`boto3`, `aws`;
 [networking.md](dev/networking.md#http-through-the-page)). Open about it:
-- **Never run with a real key.** The signature is proven against a stand-in
-  and the reach against AWS with a key nobody has; one `aws sts
-  get-caller-identity` with a real one closes it.
 - **S3** needs a CORS rule on each bucket, which most do not have. Only a
   relay, or a helper on the visitor's own machine, would reach the rest.
 - **A streamed reply arrives whole**, as every reply through the page does.
-- **`rm -rf` leaves most of a large folder behind.** On `.deps` with awscli
-  in it (10,000 files) it printed "Directory not empty" thirty times and
-  removed a third; a second pass removed more. Python's `shutil.rmtree`,
-  which lists a folder before deleting from it, removes all of it — so the
-  sandbox's `rm` is losing its place in a listing it is deleting from. Seen
-  on 16 December; `rm` is not yet replaced. pip is told to upgrade
-  (`PIP_UPGRADE=1`, shell.ts) so a half-installed package is replaced by the
-  next install rather than kept.
 - **`pip install … | tail` did not finish** in ten minutes, twice, where the
   same install unpiped took seconds. Seen while building this; cause not
   looked for.

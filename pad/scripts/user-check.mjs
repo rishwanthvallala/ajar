@@ -872,6 +872,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
   const stored = puts.flat().filter((c) => c.path === "mv/mv/x.txt").map((c) => c.content);
   expect("a folder moved into the folder it is in keeps every file — none deleted after it arrived", mergedKept && !stored.includes(null), `${JSON.stringify(await paths())} | ${JSON.stringify(stored)} | ${await tail(3)}`);
   await typed("rm -r mv");
+  await treeHas(["docs/src/util.py"], ["mv/x.txt", "mv/mv/x.txt"]);
 
   const treeBefore = JSON.stringify(await paths());
   await row("docs", true).dragTo(row("docs/src/util.py"));

@@ -55,7 +55,7 @@ def main():
         return 2
     command, args = sys.argv[1], sys.argv[2:]
     try:
-        return subprocess.run([command, *rewrite(args, os.getcwd())], cwd=ROOT).returncode
+        return subprocess.run(["/usr/bin/" + command, *rewrite(args, os.getcwd())], cwd=ROOT).returncode
     except FileNotFoundError:
         sys.stderr.write(f"{command}: not here yet — type it again once Go has been fetched\n")
         return 127

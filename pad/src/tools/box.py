@@ -1,7 +1,7 @@
 """The small commands the shipped coreutils does not have, in one file.
 
-One file rather than one per command: each is short, and the shell writes and
-aliases these at startup, so nine files would be nine round trips before the
+One file rather than one per command: each is short, and the page writes
+these at startup, so nine files would be nine round trips before the
 first prompt. Dispatch is on argv[1], which is the same multi-call shape the
 coreutils binary uses — and, unlike that one, everything listed here is
 actually present.
@@ -994,7 +994,7 @@ def cmd_diff(argv):
     switch = "".join(" " + _shell_quote(w) for w in words).encode()
     ctime_header = style == "context" and _c_locale("LC_TIME")
     out = sys.stdout.buffer
-    HIDDEN = ".ajar"   # the shims' own folder; find leaves it out the same way
+    HIDDEN = ".ajar"   # the page's and the sandbox's notes; find leaves it out the same way
 
     def message(text):
         out.write(os.fsencode(text))
@@ -3296,7 +3296,10 @@ def cmd_zip(argv):
                 keep(name + "/", path, "dir")
             if recurse:
                 for entry in os.scandir(path):
-                    add(os.path.join(path, entry.name))
+                    # The sandbox's `~` is in there: a key `aws configure`
+                    # was given must not leave in an archive of the folder.
+                    if entry.name != ".ajar":
+                        add(os.path.join(path, entry.name))
             return
         else:
             kind = "file"
@@ -6116,7 +6119,7 @@ def cmd_which(argv):
 
     A name with a slash in it is tested as it stands. An empty PATH entry is
     the current directory, and a match there is written `./name`, as which
-    writes it. Like which, it knows nothing of aliases — the shims are aliases.
+    writes it. Like which, it knows nothing of aliases and functions.
     """
     every, silent, names, i = False, False, [], 0
     while i < len(argv):
@@ -6697,16 +6700,12 @@ def cmd_find(argv):
                 pass
         return line + b"\n"
 
-    # -exec's command: real programs only. Every tool this file provides is a
-    # shell alias, and a spawned process does not inherit those — so
-    # `-exec tree {} \;` cannot work however much it looks like it should.
     def spawn(line, cwd=None):
         out.flush()
         try:
             return subprocess.run(line, cwd=cwd).returncode
         except FileNotFoundError:
-            sys.stderr.write(f"find: '{line[0]}': No such file or directory\n"
-                             "find: -exec runs real programs, and cannot see shell aliases\n")
+            sys.stderr.write(f"find: '{line[0]}': No such file or directory\n")
         except OSError as err:
             sys.stderr.write(f"find: '{line[0]}': {err.strerror}\n")
         return None
@@ -7219,12 +7218,11 @@ def cmd_find(argv):
                     return self.lst
             return self.lst
 
-    # The shims live in the folder so the shell can reach them, and they are
-    # emphatically not part of anybody's folder — sync.ts says the same thing
-    # in the same words and refuses to publish them. The file tree hides them
-    # and `ls` hides them, being a dotfile; a search should not be the one
-    # place five files nobody wrote turn up. `find .ajar` still works if you
-    # name it, exactly as a hidden directory should.
+    # Where the page and the sandbox leave each other notes (fetch-bridge.ts,
+    # javac/bridge.ts): not part of anybody's folder, as sync.ts says too. The
+    # file tree hides it and `ls` hides it, being a dotfile; a search should
+    # not be the one place it turns up. `find .ajar` still works if you name
+    # it, exactly as a hidden directory should.
     HIDDEN = ".ajar"
     maxdepth, mindepth = opts["maxdepth"], opts["mindepth"]
 

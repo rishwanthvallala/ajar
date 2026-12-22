@@ -32,10 +32,44 @@ never uses them pays nothing for them:
   sandbox's own sockets reach PyPI and nothing else; the browser reaches any
   site that answers web pages. pip keeps its sockets: it has its own copy of
   requests, which is left alone.
+
+And three about the terminal (22 December):
+
+- `isatty` is true of everything here, a pipe and a file too, as the runtime
+  answers it for the terminal without looking at which descriptor was asked
+  about. So a traceback piped into a file had its colours in it. What a
+  descriptor is, `fstat` does say.
+- For the same reason `python` given its program on stdin — `python - <<'PY'`,
+  `echo '…' | python` — took itself to be at a terminal and ran it as a
+  session, `>>>` and all. It is read and run here, at the end of this file.
+- pip, installing into a folder (`--target`) with --upgrade, replaces a folder
+  that several packages share with the newest one's: `.deps/bin`, where their
+  commands are, and namespaces like `google/`. They are merged.
+
+And an argument with a line break in it, which the runtime splits in two: the
+shell puts them all in a file, and names it in PAD_ARGS (commands.ts,
+FUNCTIONS). They are put back in sys.argv here, and a `-c` program run.
 """
 
+import os
+import re
+import stat
 import sys
 import threading
+
+
+def _terminal(fd):
+    try:
+        return stat.S_ISCHR(os.fstat(fd).st_mode)
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+os.isatty = _terminal
+for _stream in (sys.stdin, sys.stdout, sys.stderr):
+    # `sys.stdout.isatty()` asks C, not os.isatty; an instance's own attribute comes first.
+    if _stream is not None and not _terminal(_stream.fileno()):
+        _stream.isatty = lambda: False
 
 
 def _refuse(self, *args, **kwargs):
@@ -221,3 +255,93 @@ def _aws_through_the_page(httpsession):
 # boto3's botocore, and the copy `aws` carries of its own.
 _when_imported("botocore.httpsession")(_aws_through_the_page)
 _when_imported("awscli.botocore.httpsession")(_aws_through_the_page)
+
+
+@_when_imported("pip._internal.commands.install")
+def _shared_folders_kept(install):
+    import shutil
+
+    def merge(old, new):
+        """What `old` has and `new` lacks, moved into `new`, which is about to replace it."""
+        for name in os.listdir(old):
+            was, now = os.path.join(old, name), os.path.join(new, name)
+            if not os.path.lexists(now):
+                shutil.move(was, now)
+            elif shared(now) and os.path.isdir(was):
+                merge(was, now)
+
+    def shared(folder):
+        # A namespace: a folder of packages that is no package itself.
+        return os.path.isdir(folder) and not os.path.islink(folder) and not os.path.exists(os.path.join(folder, "__init__.py"))
+
+    original = install.InstallCommand._handle_target_dir
+
+    def handle(self, target_dir, target_temp_dir, upgrade):
+        if upgrade and os.path.isdir(target_dir):
+            scheme = install.get_scheme("", home=target_temp_dir.path)
+            for folder in {scheme.purelib, scheme.platlib, scheme.data}:
+                if not os.path.isdir(folder):
+                    continue
+                for name in os.listdir(folder):
+                    new, old = os.path.join(folder, name), os.path.join(target_dir, name)
+                    if name.endswith(".dist-info"):
+                        # The version before's record, which --target leaves beside the new one's.
+                        package = name.rpartition("-")[0] + "-"
+                        for other in os.listdir(target_dir):
+                            if other != name and other.startswith(package) and other.endswith(".dist-info") and other.count("-") == name.count("-"):
+                                shutil.rmtree(os.path.join(target_dir, other), ignore_errors=True)
+                    elif folder != scheme.data or name in ("bin", "share", "etc"):
+                        if shared(new) and os.path.isdir(old) and not os.path.islink(old):
+                            merge(old, new)
+        return original(self, target_dir, target_temp_dir, upgrade)
+
+    install.InstallCommand._handle_target_dir = handle
+
+
+def _run_and_end(source, name):
+    """Run `source` as the program this python was started for, and end."""
+    import __main__
+
+    code = 0
+    sys.path.insert(0, "")
+    try:
+        exec(compile(source, name, "exec"), __main__.__dict__)
+    except SystemExit as e:
+        if e.code is not None and not isinstance(e.code, int):
+            print(e.code, file=sys.stderr)
+        code = e.code if isinstance(e.code, int) else 0 if e.code is None else 1
+    except BaseException as e:
+        # From the program's own frame on, not this one.
+        e = e.with_traceback(e.__traceback__.tb_next)
+        sys.excepthook(type(e), e, e.__traceback__)
+        code = 1
+    import atexit
+
+    atexit._run_exitfuncs()
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except (OSError, ValueError):
+            pass
+    os._exit(code & 0xFF)
+
+
+_args = os.environ.pop("PAD_ARGS", None)
+if _args:
+    try:
+        with open(_args, encoding="utf-8", errors="surrogateescape", newline="") as _f:
+            _args = _f.read().split("\0")[:-1]
+        os.unlink(_f.name)
+    except OSError:
+        _args = []
+    _n = min(len(_args), len(sys.argv) - 1)
+    if _n:
+        sys.argv[-_n:] = _args[-_n:]
+    if sys.argv[:1] == ["-c"]:
+        # Its program is the argument before the ones it was left.
+        _code = _args[len(_args) - _n - 1]
+        _run_and_end(_code[_code.index("c") + 1:] if re.match(r"-[A-Za-z]*c.", _code) else _code, "<string>")
+
+# `''` is python with no program named, and `-` is one named as stdin.
+if sys.argv[:1] in ([""], ["-"]) and not sys.flags.interactive and not _terminal(0) and not os.environ.get("PYTHONINSPECT"):
+    _run_and_end(sys.stdin.buffer.read(), "<stdin>")

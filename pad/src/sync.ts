@@ -136,11 +136,12 @@ const IGNORED = [
   /\.pyc$/,
   /(^|\/)\.git\//,
   /(^|\/)node_modules\//,
-  // Our own shims. They live in the sandbox so the shell can reach them, and
-  // they are emphatically not part of anybody's folder.
-  /^\.ajar\//,
+  // The page's notes to the sandbox, and the sandbox's `~` — what
+  // `aws configure` was told among it (commands.ts). At any depth, since a
+  // copy of the folder is as private.
+  /(^|\/)\.ajar\//,
   // A home directory, which the sandbox did not have until 18 October (HOME
-  // is /tmp/home since, shell.ts): `~` was not expanded, so what a tool kept
+  // is in .ajar since): `~` was not expanded, so what a tool kept
   // under it landed in the folder as a directory called `~`. pip kept its
   // whole download cache there — fifty files for one `pip install flask` —
   // until 16 October, saved in the pad for everyone. Already stored, it is

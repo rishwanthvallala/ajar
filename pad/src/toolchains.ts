@@ -47,7 +47,7 @@ export const quoted = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
 export const TOOLCHAINS: readonly Toolchain[] = [
   {
-    // C. gcc and cc are aliases to it (shell.ts), as on a Mac — there is no
+    // C. gcc and cc are scripts that run it (commands.ts), as on a Mac — there is no
     // gcc for this sandbox at all. Not C++: linked with wasm-ld's default
     // 64 KiB stack, it ran past it on the C++ standard library's headers.
     name: "C (clang)",
@@ -131,9 +131,8 @@ const PREFIXES = new Set(["time", "exec", "command", "nohup", "env", "sudo", "ni
  * options: `env -i node`). Read as a shell reads it — quotes, backslashes
  * and comments — so `echo 'hello; go run main.go'` runs `echo` and fetches
  * nothing, where splitting at every `;` fetched 273 MB of Go for it; and
- * `"node" app.js` is node (audit R5). Not a whole shell: a command named
- * inside a script it runs is not seen, and says "command not found" as it
- * would anywhere.
+ * `"node" app.js` is node (audit R5). Not a whole shell: what a script it runs
+ * names is found by `scriptsIn`.
  */
 export function commandsIn(line: string): string[] {
   const commands: string[][] = [];
@@ -225,6 +224,36 @@ export function commandsIn(line: string): string[] {
     if (first) out.push(first.replace(/^.*\//, ""));
   }
   return out;
+}
+
+/**
+ * A command without the text of its here-documents, which is what a program
+ * is given and not what runs: `cat > app.sh <<'EOF'` over a line that says
+ * `node app.js` runs `cat`. One given to a shell is kept, since that runs it.
+ */
+export function withoutHeredocs(command: string): string {
+  const lines = command.split("\n");
+  const kept: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    kept.push(line);
+    if (/(^|[\s;|&(])(ba)?sh\s*(-s\s*)?<<(?!<)/.test(line)) continue;
+    for (const [, tab, delimiter] of line.matchAll(/(?<!<)<<(?!<)(-?)\s*\\?['"]?([\w.-]+)['"]?/g)) {
+      while (++i < lines.length && (tab ? lines[i]!.replace(/^\t+/, "") : lines[i]) !== delimiter);
+    }
+  }
+  return kept.join("\n");
+}
+
+/**
+ * The files a line runs as shell scripts: `./build.sh`, `bash build.sh`,
+ * `source env.sh`. What they in turn run is not on the line, and is as much
+ * what it needs — a script that said `node app.js` found no node.
+ */
+export function scriptsIn(line: string): string[] {
+  const found: string[] = [];
+  for (const m of line.matchAll(/(?:^|[\s;|&(])(?:(?:(?:ba)?sh|source|\.)\s+(?:-\w+\s+)*([\w.~/][\w./+-]*)|(\.{0,2}\/[\w./+-]+))/g)) found.push((m[1] ?? m[2])!);
+  return [...new Set(found)];
 }
 
 /** The toolchains a line needs that are not installed yet, in the order it names them. */

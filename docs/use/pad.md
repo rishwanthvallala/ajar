@@ -218,8 +218,10 @@ from commands, and `getline`. `sort`, `tail`, `diff`, `patch`, `find`, `xargs`
 and the rest from `diff` on behave as GNU's do, checked against them; what one
 cannot do here it refuses by name rather than ignoring.
 
-Pipes, globs, redirection, loops and command substitution all work, because it
-is a real bash.
+Pipes, globs, redirection, loops, functions and command substitution all work,
+because it is a real bash — and every command above works in a script as it
+does typed. A command of several lines is typed or pasted as anywhere: until it
+is complete the prompt is `>`, and Ctrl-C gives it up.
 
 ```sh
 python3 transform.py < input.csv > out.csv
@@ -274,6 +276,7 @@ The terminal's keys are bash's:
 | Ctrl-←, Ctrl-→, Alt-B, Alt-F | a word back, a word forward — on a Mac, Option-← and Option-→ |
 | Ctrl-U, Ctrl-K, Ctrl-W, Ctrl-Y | cut to the start, cut to the end, cut a word, paste it back |
 | Ctrl-L, `clear` | clear the screen |
+| `!!`, `!$`, `!grep` | the last command, its last word, the last one that began with `grep` |
 | Ctrl-C | abandon the line, or stop a running command — so does **Stop**, which Run becomes while anything runs |
 | Ctrl-Enter (⌘⏎ on a Mac) | Run, from anywhere on the page — the editor and the terminal too |
 | F6, Shift-F6 | to the next part of the page and back — the header, the files, the editor, the terminal: the way out of the terminal by keyboard, where Tab completes; the terminal says so under the first command you type |
@@ -393,7 +396,9 @@ python3 -c "import boto3; print(boto3.client('dynamodb').list_tables())"
 
 - **Keep the key in the terminal, with `export`, not in a file.** A pad's
   files are shared with everyone who has its link; what you export lives in
-  that terminal and is gone when the tab closes. The request is signed in the
+  that terminal and is gone when the tab closes. `aws configure` is as private:
+  it writes to `~`, which every terminal in the tab shares and the pad never
+  saves. The request is signed in the
   sandbox and goes from your browser to AWS — this site never sees the key.
 - **S3 only for a bucket with a CORS rule.** S3 answers a web page only when
   the bucket's owner has allowed it (the bucket's Permissions, "Cross-origin
@@ -597,9 +602,9 @@ anywhere else.
 `.go`, `.java`, `.js` or `.php` file — and the terminal says it is fetching that
 language, how big it is, and then runs your line: about 106 MB for C, 20 for
 C++, 273 MB for Go, 66 for Java, 75 for Node and 82 for PHP before compression,
-the first time a tab uses it — so nobody who only writes Python pays for them. The terminal
-starts a fresh shell when one arrives; you stay in the same folder, with what
-you exported. Common Lisp is there the same way, as `repl`.
+the first time a tab uses it, in a script too — so nobody who only writes Python pays for them. The terminal
+starts a fresh shell when one arrives, and it is as you left the last one: the
+folder, variables, functions and aliases. Common Lisp is there the same way, as `repl`.
 
 Each has its limits. `gcc` and `cc` are clang under those names, for C.
 **C++ is clang 22 with libc++**, as `g++`, `c++` or `clang++`: the standard
@@ -629,18 +634,15 @@ usual. There is no `jshell`, and nothing that opens a window.
 sandbox at all; C is clang. Ruby and Zig exist but do not work well enough yet.
 A Makefile is kept and indented with tabs, but nothing here runs it.
 
-**`ls` lays out columns even into a pipe** here, so `ls | wc -l` counts rows
-of names, not names; `ls -1` gives one a line.
-
 **What a pad keeps.** As many files and bytes as its plan allows (below). A
 file a command makes that the pad cannot keep — past the count, or with a name it cannot hold, a
 backslash in it (what a script written for Windows makes) or a tab — is named
 in the status line and above the prompt, and left out; everything else the
 command made is saved as usual. Links made with `ln` are not kept, and nor is
 what tools leave behind: `__pycache__` and `.pyc` files, `node_modules`, a
-`.git` folder, and `.deps`, where pip installs. `~` is a
-folder under `/tmp`, `$HOME`, which is the sandbox's and gone after a reload;
-so is `/tmp`.
+`.git` folder, and `.deps`, where pip installs. `~` is `$HOME`, a folder all
+your terminals share, and `/tmp` is each terminal's own; both are the sandbox's
+and gone after a reload.
 
 **No `ssh`, `vim` or `less`.** `nano` is there; the other two are not.
 
@@ -688,29 +690,39 @@ everyone gets the change once it is saved.
 One address can add about 512 MB a day to the server. Editing what is already
 there never counts against that — only growing it does.
 
+### What this shell cannot do
+
+It is bash, on a sandbox that is not quite a computer. Not here, with what to
+do instead:
+
+- **`jobs`, `fg`, `bg` and Ctrl-Z.** `command &` runs in the background,
+  `kill -9 $!` ends it, and **New terminal** is a second shell.
+- **`<( … )`, `>( … )`, `mkfifo`, `exec 3< file`.** Use a file in `/tmp`.
+- **`set -o pipefail`** sees nothing, and `${PIPESTATUS[@]}` holds only the last
+  command's status: a pipeline has failed when its last command has. Write the
+  first one's output to a file when it matters.
+- **An exit status over 78** arrives as 79: 127, 130 and 200 all do.
+- **A variable with a line break in it cannot be exported** to programs. It
+  stays in the shell, which says so. (`export -f` works, from the next line on.)
+- **Permissions and times.** `chmod` succeeds and changes nothing — any file can
+  be run — and `touch -d` cannot set a time.
+- **`pip install … | tail`** installs, and is not written down. An install goes
+  into `requirements.txt` when it is a line of its own; joined with `;` or a
+  pipe it does not, because the line's result is then `tail`'s, not pip's.
+- **`git`, `ssh`, `apt`, `docker`, `make`, `man`** are not here, and say so.
+
 ## If a command hangs
 
 Ctrl-C stops it, or press **Stop**. The shell carries on where it was.
 
-If Ctrl-C was not enough — bash's own `read`, or a program that ignores it —
-the shell restarts after a moment instead, so you are back in the folder root
-and any variables you set are gone. A program that started another program
-that is still running cannot be stopped from the terminal at all: Ctrl-C
-reaches the other one. The terminal says so, and the program goes on — a
+If Ctrl-C was not enough — a loop around `sleep`, or a program that ignores it —
+the shell restarts after a moment instead, with your folder, variables,
+functions and aliases as they were before that command. A program that started
+another program that is still running cannot be stopped from the terminal at
+all: Ctrl-C reaches the other one. The terminal says so, and the program goes on — a
 server keeps its port ("Address in use" next time) — until you reload the
 page. Ctrl-D, which ends a program's input, does
 the same once the program finishes.
-
-**A pipeline can hang.** Now and then a command piped into another —
-`pip install numpy 2>&1 | tail -2`, `cat poem.txt | grep two` — finishes its
-work and never ends: the runtime underneath does not always tell the second
-program the first one is done. Most of the time for a long pip install piped
-into `tail`, rarely for short commands. Ctrl-C brings the prompt back and no
-file is lost, but Python in that page may not answer again until you reload
-it. To avoid it, write to a file, then read it — two commands:
-`pip install numpy > log.txt 2>&1`, then `tail -2 log.txt`. The install is
-added to `requirements.txt` as a plain one is; joined with `;` or a pipe it is
-not, because the line's result is then `tail`'s, not pip's.
 
 The first command is slow — that is the 19 MB arriving. After that it is
 instant, and a later visit is free. Run pressed while the pad is still
