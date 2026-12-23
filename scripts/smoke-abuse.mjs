@@ -151,6 +151,10 @@ async function main() {
       padDir,
       "--max-store-bytes",
       String(CEILING),
+      // Smaller than all of it together, or the relay will not start: so it was
+      // from 29 October, and this suite ended here and was counted as a pass.
+      "--free-pad-max-bytes", "2MiB",
+      "--paid-pad-max-bytes", "2MiB",
     ],
     "relay-small",
   );
