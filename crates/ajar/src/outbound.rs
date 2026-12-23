@@ -65,6 +65,11 @@ impl OnItsWay {
         );
     }
 
+    #[cfg(test)]
+    pub fn now(&self) -> usize {
+        *self.bytes.lock().expect("count poisoned")
+    }
+
     /// Have everyone waiting ask again whether it is over for them.
     pub fn wake(&self) {
         let _bytes = self.bytes.lock().expect("count poisoned");

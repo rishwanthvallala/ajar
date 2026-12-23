@@ -819,7 +819,8 @@ mod tests {
     }
 
     fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        // Long, for a machine that is slow and not stuck.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while !ready() {
             assert!(std::time::Instant::now() < deadline, "never: {what}");
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -1028,16 +1029,19 @@ mod tests {
         assert!(printed.is_empty());
 
         // Nothing of it reaches the relay: it stops, a read over at the most.
-        std::thread::sleep(std::time::Duration::from_secs(2));
+        // By what is counted, not by what was printed: a machine quick enough
+        // to read every line by itself stops a thousand lines in.
+        let way = ptys.on_its_way.clone();
+        wait_for("as much as may be on its way", || {
+            way.now() >= MAX_ON_ITS_WAY
+        });
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let ahead = way.now();
+        assert!(ahead < MAX_ON_ITS_WAY + 8192 + 256, "{ahead} read ahead");
         let mut held = Vec::new();
         while let Ok(output) = out_rx.try_recv() {
             held.push(output);
         }
-        let size: usize = held.iter().map(|o| o.bytes.len()).sum();
-        assert!(
-            (8192..MAX_ON_ITS_WAY + 8192).contains(&size),
-            "{size} read ahead"
-        );
 
         // It does, and the terminal goes on from where it was.
         let mut all = Vec::new();
@@ -1050,8 +1054,20 @@ mod tests {
             }
             all.ends_with(b"done\r\n")
         });
-        let want: String = (1..=100_000).map(|n| format!("{n}\r\n")).collect();
-        assert!(all == (want + "done\r\n").as_bytes(), "{} came", all.len());
+        // Every line, once and in order. Not its carriage returns: macOS prints
+        // one again when the terminal filled up between it and its newline.
+        all.retain(|byte| *byte != b'\r');
+        let want: String = (1..=100_000).map(|n| format!("{n}\n")).collect();
+        let want = want + "done\n";
+        let same = all.iter().zip(want.as_bytes()).take_while(|(a, b)| a == b);
+        let at = same.count();
+        assert!(
+            all == want.as_bytes(),
+            "{} came of {}, and from {at} on it was {:?}",
+            all.len(),
+            want.len(),
+            String::from_utf8_lossy(&all[at.saturating_sub(16)..all.len().min(at + 32)])
+        );
         assert!(ptys.remove(id));
     }
 

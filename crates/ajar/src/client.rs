@@ -635,7 +635,9 @@ mod tests {
         let url = format!("ws://127.0.0.1:{port}/ws");
         let mut attempt = 0;
         let ended = session(&url, hello, &cipher, out_rx, ev_tx, &mut attempt, HASTE);
-        tokio::time::timeout(Duration::from_secs(20), ended)
+        // Long, for a machine that is slow and not stuck: one of these seals
+        // 32 MiB first, in a build that is not optimised.
+        tokio::time::timeout(Duration::from_secs(60), ended)
             .await
             .expect("waited for ever")
     }
