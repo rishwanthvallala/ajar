@@ -256,10 +256,9 @@ moved.
 | `tokio` 1.53.1 → 1.54.1 | `AsyncFd` constructible from a descriptor not owned | No: nothing here constructs one that way |
 | `rustix`, `url`, `cookie` | xattr buffers; a stack overflow in `Url::origin()`; private-cookie nonces after `fork()` | No: not called, not called, not compiled |
 
-The relay's half is live with the deploy of this change. **The agent's is
-in no release**: a host running 0.0.9 has the old `rustls` until 0.0.10,
-which now carries this as well as [20 November's
-work](ajar-performance.md).
+The relay's half is live with the deploy of this change. The agent's is in
+0.0.10, of 23 December: a host running 0.0.9 has the old `rustls` until it
+installs again.
 
 **npm.** DOMPurify 3.4.8 → 3.4.18 in what the pages use, and Monaco's own
 copies (3.2.7, 3.4.8) out of both pages. Vite 7.3.6 → 7.3.8 and 8.3.0 →

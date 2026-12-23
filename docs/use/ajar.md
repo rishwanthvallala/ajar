@@ -56,7 +56,12 @@ an older `ajar` the page offers none of that, rather than buttons that do
 nothing. It also
 fixes `ajar ~/some/project` dying at start — "path is expected to be under
 the root" — on a machine with a global gitignore, when run from anywhere
-but inside that project.
+but inside that project. **0.0.10 (23 December) is one to install if you share
+with anybody you would not hand your keyboard to.** Before it, a guest who may
+type could have a program run as you, outside the sandbox, when you closed the
+session, and overwrite a file of yours outside the folder; and on a Mac a guest
+who may only look could read `.env` and other files the tree hides. It is also
+quicker, and ends when its terminal does.
 
 One binary, nothing to configure, for macOS and Linux on x86_64 or arm64. On
 Linux it is static, so it runs on any distribution, glibc or musl, old or

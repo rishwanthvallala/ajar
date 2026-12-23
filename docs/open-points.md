@@ -50,8 +50,10 @@ release yet; v0.0.8 ends the session on it.*
 
 *On 22–23 December the whole repository was read, in nine parts: 240 findings,
 each with what became of it, in [review-2026-12-23.md](review-2026-12-23.md).
-What is left of them is below. The agent's share, the worst of it among them, is
-in no release yet.*
+What is left of them is below. The agent's share, the worst of it among them,
+shipped in v0.0.10. A host still on v0.0.9 or older lets a guest who may type run
+a program as the host, and on a Mac lets one who may only look read `.env`, until
+it installs again.*
 
 Things known to be unfinished, unfixed or undecided. Written down so they stay
 visible rather than being rediscovered. Each one says what is actually true,
@@ -60,41 +62,6 @@ not what would be nice.
 ---
 
 ## Waiting on a decision
-
-### The agent's share of 20 and 28 November and 23 December is in no release
-
-**Since 23 December this is urgent.** Five critical faults in the agent, in every
-release to v0.0.9, are fixed on `main` and nowhere else — one of them on a Mac
-only in part ([review-2026-12-23.md](review-2026-12-23.md), part 4). Somebody with a link who
-may type can have a program run as the host, outside the sandbox, when the session
-closes, and overwrite a file of the host's; on a Mac, somebody who may only look
-can read `.env` and `.git/config`. Nobody without the link can do any of it. Until
-a release: a link that may type only for somebody trusted with the machine,
-`--read-only` for the rest and no secrets in the folder, and `.git/config` and
-`.git/hooks` looked at before `q`.
-
-**Since 28 November this is also a security update**: the agent that
-0.0.9's hosts run verifies the relay's certificate with a `rustls` and a
-`rustls-webpki` that have five published advisories between them — one
-accepts chains through intermediates whose private keys are public
-([dependencies.md](dev/dependencies.md#28-november-2026-what-was-found-and-changed)).
-What a session carries is sealed end to end beneath that connection, so
-what is exposed is the connection, not the folder; `main` has the fixes,
-and only a release puts them on a host's machine.
-
-What made a session quicker on 20 November
-([ajar-performance.md](dev/ajar-performance.md)) is in two halves. The
-relay's and the page's are live with the deploy: the page's files compressed
-and kept, the editor fetched ahead, the page's own retries. The agent's reach
-a host only with a release, which is the maintainer's to cut — 0.0.10, the
-number the guide names: a file saved on the host on a guest's page a quarter
-of a second sooner, typing on the host's disk sooner and before a terminal's
-Enter, a shell kept ready for the next terminal, no freeze while the
-folder's copy is made, a search of a large folder in a fraction of the time,
-an idle agent idle, and a lost connection tried again every second.
-
-Nothing about the order matters: the protocol did not change, and neither
-half needs the other.
 
 ### What a session's numbers leave to be decided
 
@@ -1027,6 +994,13 @@ the previous build in place, and the check then measures the fix it was meant
 to be deprived of. See [dev/testing.md](dev/testing.md).
 
 ---
+
+## Closed on 23 December
+
+| | |
+|---|---|
+| The agent's share of 20 and 28 November was on main and in no release: what made a session quicker ([ajar-performance.md](dev/ajar-performance.md)), and a `rustls` past its five advisories ([dependencies.md](dev/dependencies.md#28-november-2026-what-was-found-and-changed)). With it, what the review of 22–23 December found in the agent | v0.0.10 |
+| 229 of that review's 240 findings | each in [review-2026-12-23.md](review-2026-12-23.md) |
 
 ## Closed on 19 November
 

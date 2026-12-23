@@ -244,7 +244,7 @@ p95 that is one slow key in forty, as the echo's is, is that key.
 
 Each found by a number above, and each measured against all of them.
 
-**In the agent** — which reaches a host only with a release (0.0.10):
+**In the agent** — in 0.0.10, of 23 December:
 
 - **A change on the host's disk is sent when it has settled, not at the next
   tick.** The watcher gathered changes and flushed four times a second, so a
