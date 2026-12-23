@@ -180,7 +180,7 @@ chown :root f; echo $?
 chgrp -R root d; echo $?
 
 == tar
-@ mkdir -p p/src/build p/build p/node_modules/x p/src/node_modules p/.git; echo 1 > p/a.txt; echo 2 > p/src/b.py; echo 3 > p/src/build/keep.js; echo 4 > p/build/out.js; echo 5 > p/node_modules/x/i.js; echo 6 > p/src/node_modules/z.js; echo l > p/debug.log; echo c > p/.git/config; echo i > p/.gitignore; ln -s a.txt p/lnk; ln p/a.txt p/hard; mkdir out; /usr/bin/tar cf ../ref.tar p; /usr/bin/tar czf ../ref.tgz p
+@ mkdir -p p/src/build p/build p/node_modules/x p/src/node_modules p/.git; echo 1 > p/a.txt; echo 2 > p/src/b.py; echo 3 > p/src/build/keep.js; echo 4 > p/build/out.js; echo 5 > p/node_modules/x/i.js; echo 6 > p/src/node_modules/z.js; echo l > p/debug.log; echo c > p/.git/config; echo i > p/.gitignore; ln -s a.txt p/lnk; ln p/a.txt p/hard; mkdir out; find p | LC_ALL=C sort > ../names; /usr/bin/tar cf ../ref.tar --no-recursion -T ../names; /usr/bin/tar czf ../ref.tgz --no-recursion -T ../names
 tar czf x.tgz p; tar tf x.tgz | sort; rm x.tgz
 cd p; tar czf ../x.tgz .; tar tf ../x.tgz | sort; rm ../x.tgz
 cd p; tar czf ../x.tgz --exclude=./build .; tar tf ../x.tgz | sort; rm ../x.tgz
@@ -244,7 +244,9 @@ cp ../ref.tar rel.tar; tar xf rel.tar --one-top-level p/a.txt; rm rel.tar
 tar xf ../ref.tar --one-top-level=p p/a.txt
 tar -xf nosuch.tar; echo $?
 echo notatar > bad.tar; tar xf bad.tar; echo $?
-~linux head -c 3000 ../ref.tar > cut.tar; tar xf cut.tar -C out; echo $?
+~linux head -c 2300 ../ref.tar > cut.tar; tar xf cut.tar -C out; echo $?; rm cut.tar
+# Cut inside a file: GNU's leaves that one empty, the pad's keeps what came.
+~linux,files head -c 3000 ../ref.tar > cut.tar; tar xf cut.tar -C out; echo $?; rm cut.tar
 tar xvf ../ref.tar -C nosuchdir; echo $?
 tar --create --gzip --file=x.tgz --directory=p a.txt; tar --list --file x.tgz
 tar cfz x.tgz p/a.txt; tar tzf x.tgz
@@ -788,7 +790,7 @@ tree -ps d/a | tail -n +2
 tree -D d | grep sp
 tree -shpD d | grep sp
 tree --du d/a | tail -n +2 | head -n 1
-tree --du -h d/a | tail -n 1 | sed 's/^ *[0-9]* //'
+tree --du -h d/a | tail -n 1 | sed 's/^ *[0-9.]*[KM]* //'
 tree -F d
 tree -n d
 tree -C d

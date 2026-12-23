@@ -99,8 +99,14 @@ if (relay.exitCode !== null) throw new Error("the relay exited at start: is some
 const index = await readFile(join(ROOT, "index.html"), "utf8");
 const map = createHash("sha256").update(/<script type="importmap">(.*?)<\/script>/s.exec(index)[1].replace(/\r\n?/g, "\n")).digest("base64");
 const TYPES = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json", ".wasm": "application/wasm", ".png": "image/png" };
+/** What a save is answered with in place of the relay's word, while it is set. */
+let refused = null;
 const server = createServer(async (req, res) => {
   const path = new URL(req.url, ORIGIN).pathname;
+  if (refused && path.startsWith("/api/pad/") && req.method !== "GET") {
+    req.resume();
+    return req.on("end", () => res.writeHead(413, { "content-type": "text/plain" }).end(refused));
+  }
   if (path.startsWith("/api/") || path.startsWith("/auth/")) {
     const up = httpRequest({ host: "127.0.0.1", port: RELAY_PORT, path: req.url, method: req.method, headers: req.headers }, (answer) => {
       res.writeHead(answer.statusCode ?? 502, answer.headers);
@@ -171,8 +177,9 @@ await part("a failure on a phone", async () => {
   const page = await open(PHONE);
   await page.goto(`${ORIGIN}/quiet-ember-lake`);
   await editing(page);
-  // The save itself refused, as a full pad's is.
-  await page.route("**/api/pad/**", (route) => (route.request().method() === "GET" ? route.continue() : route.fulfill({ status: 413, contentType: "text/plain", body: "the pad is full: 50 MB is the most it holds, and this would make it 51" })));
+  // The save itself refused, as a full pad's is — by the server: refused in the
+  // browser (page.route), a save got past it once on CI and was stored.
+  refused = "the pad is full: 50 MB is the most it holds, and this would make it 51";
   await page.locator(".monaco-editor").first().click();
   await page.keyboard.type("x = 1\n");
   await until(() => page.evaluate(() => document.getElementById("status").dataset.status === "error"));
@@ -187,6 +194,7 @@ await part("a failure on a phone", async () => {
   const names = await page.locator(".term-keys .term-key").evaluateAll((all) => all.map((b) => [b.textContent, b.getAttribute("aria-label") || b.title]));
   yes(names.length > 4 && names.every(([shown, name]) => !/\w/.test(shown) || name.split(/[^\w-]+/).includes(shown)), "each key of the row a phone's keyboard lacks is called what is written on it", names);
   await page.context().close();
+  refused = null;
 });
 
 await part("an iPhone", async () => {

@@ -349,7 +349,8 @@ class Bench:
         where = os.path.join(top, "w")
         os.makedirs(where)
         env = {"PATH": "/usr/bin:/bin", "HOME": top, "LANG": "C.UTF-8", "TZ": "UTC", "TERM": "xterm-256color", "U": f"http://{self.host}", "LC_ALL": "C.UTF-8",
-               "SITE": os.path.join(self.top, "site") + ":" + self.lib, "PY": sys.executable, "PYTHONDONTWRITEBYTECODE": "1" if self.real else "", "COPYFILE_DISABLE": "1"}
+               "SITE": os.path.join(self.top, "site") + ":" + self.lib, "PY": sys.executable, "PYTHONDONTWRITEBYTECODE": "1" if self.real else "", "COPYFILE_DISABLE": "1",
+               "XDEBUG_MODE": "off"}   # a PHP with Xdebug on, as GitHub's machines have, prints var_dump its own way
         if setup:
             subprocess.run(["bash", "-c", setup], cwd=where, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
         env["PATH"] = self.path
@@ -471,6 +472,7 @@ def keep(said):
 
 
 def main(argv):
+    os.umask(0o022)   # the recording's: `tree -p` and `tar tv` print what a file was made with
     if argv == ["--record"]:
         return record()
     if argv == ["--keep"]:
