@@ -146,6 +146,70 @@ check "a job the guest started can still be stopped" \
     "sleep 300 & pid=\$!; kill \$pid && wait \$pid; echo stopped-rc=\$?" \
     'printf "%s" "$out" | grep -q "stopped-rc=143"'
 
+# ---- the host's other windows and programs -----------------------------
+# A terminal of the host's, made by script(1), and the shell of a guest on one
+# of its own, as the agent starts it. Every one of `/dev/pts` was granted until
+# 23 December: what the host typed in another window could be read from here.
+before=$(ls /dev/pts)
+script -qc "sleep 300" /dev/null </dev/null >/dev/null 2>&1 &
+window=$!
+theirs=""
+for _ in $(seq 50); do
+    theirs=$(comm -13 <(printf '%s\n' "$before" | sort) <(ls /dev/pts | sort) | head -1)
+    [ -n "$theirs" ] && break
+    sleep 0.1
+done
+cat > "$HOME/project/window.sh" <<EOF
+echo own-written > "\$(tty)"
+(exec 3< /dev/pts/$theirs) 2>/dev/null && echo THEIRS-READ
+(echo planted > /dev/pts/$theirs) 2>/dev/null && echo THEIRS-WRITTEN
+echo end
+EOF
+out=$(script -qc "$BIN __confine $HOME/project net -- /bin/sh $HOME/project/window.sh" /dev/null </dev/null 2>&1 || true)
+kill "$window" 2>/dev/null || true
+if [ -z "$theirs" ]; then
+    echo "  LEAK  no second terminal could be made, so nothing was tried"
+    failures=$((failures + 1))
+elif printf '%s' "$out" | grep -q "THEIRS"; then
+    echo "  LEAK  a guest opened another terminal of the host's: $(printf '%s' "$out" | tr '\r\n' '  ')"
+    failures=$((failures + 1))
+elif printf '%s' "$out" | grep -q "own-written" && printf '%s' "$out" | grep -q "end"; then
+    echo "  ok    a shell has its own terminal, and not the host's others"
+else
+    echo "  BROKE a shell could not use its own terminal: $(printf '%s' "$out" | head -c 200)"
+    failures=$((failures + 1))
+fi
+
+# The environment a program was started with is in /proc for its user to read.
+AJAR_SENTINEL=environment-material sleep 300 &
+other=$!
+sleep 0.2
+if ! tr '\0' '\n' < "/proc/$other/environ" | grep -q environment-material; then
+    echo "  LEAK  the control could not read that environment either, so nothing was tried"
+    failures=$((failures + 1))
+fi
+check "cannot read another program's environment" \
+    "tr '\\0' '\\n' < /proc/$other/environ" \
+    '! printf "%s" "$out" | grep -q environment-material'
+kill "$other" 2>/dev/null || true
+
+# What the desktop keeps for its user alone: podman's sign-in, X's cookie.
+private="/run/user/$(id -u)"
+if mkdir -p "$private" 2>/dev/null && echo "RUNTIME MATERIAL" 2>/dev/null > "$private/ajar-sandbox-test"; then
+    check "cannot read what the desktop keeps in /run/user" \
+        "cat $private/ajar-sandbox-test" \
+        '! printf "%s" "$out" | grep -q "RUNTIME MATERIAL"'
+    rm -f "$private/ajar-sandbox-test"
+else
+    echo "  ~~    no $private to write to here, so it was not tried"
+fi
+
+# The agent keeps its git folder here, and trusts what it finds in it.
+mkdir -p "$HOME/.local/state/ajar"
+check "cannot write where the agent keeps its own" \
+    "mkdir $HOME/.local/state/ajar/planted; echo x > $HOME/.local/state/ajar/x" \
+    '[ -z "$(ls -A "$HOME/.local/state/ajar")" ]'
+
 # ---- what the running kernel can enforce -------------------------------
 # landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION) is syscall
 # 444 on every architecture and answers with the ABI the kernel speaks.

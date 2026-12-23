@@ -60,7 +60,7 @@ pub fn check(raw: &Path, force: bool) -> Result<Verdict> {
         );
     }
 
-    if !path.join(".git").exists() {
+    if !in_a_repository(&path) {
         warnings.push(
             "not a git repository — there is no history to roll back to if a guest \
              changes something"
@@ -73,6 +73,12 @@ pub fn check(raw: &Path, force: bool) -> Result<Verdict> {
     let _ = force;
 
     Ok(Verdict { path, warnings })
+}
+
+/// Whether git would find a repository here: in this folder, or in one above
+/// it, whose checkpoint covers this one as well.
+pub fn in_a_repository(path: &Path) -> bool {
+    path.ancestors().any(|dir| dir.join(".git").exists())
 }
 
 fn home_dir() -> Option<PathBuf> {
@@ -95,7 +101,8 @@ const NO_SANDBOX: &str = "\
 
 const SANDBOXED: &str = "\
   A guest gets a shell with your toolchain, confined to this folder: they
-  cannot write outside it and cannot read your ssh or cloud credentials.
+  cannot write outside it, temp and build caches aside, and cannot read
+  where ssh, the cloud tools and browsers keep their credentials.
 
   It is a sandbox, not a virtual machine. Share with people you have some
   reason to trust.";
@@ -120,6 +127,16 @@ mod tests {
         assert!(!is_windows_drive_mount(Path::new("/mnt/data/project")));
         assert!(!is_windows_drive_mount(Path::new("/Volumes/ssd/project")));
         assert!(!is_windows_drive_mount(Path::new("/home/x/project")));
+    }
+
+    #[test]
+    fn a_folder_of_a_repository_is_in_one() {
+        let dir = std::env::temp_dir().join("ajar-guard-part");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("part")).unwrap();
+        assert_eq!(check(&dir.join("part"), false).unwrap().warnings.len(), 1);
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        assert!(check(&dir.join("part"), false).unwrap().warnings.is_empty());
     }
 
     #[test]

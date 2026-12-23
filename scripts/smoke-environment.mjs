@@ -8,14 +8,17 @@
 // without ever reading ~/.ssh. None of that needs a sandbox escape; `env` was
 // enough.
 //
-// Two claims, each checked against what a guest can actually do:
+// Three claims, each checked against what a guest can actually do:
 //   - credentials in the environment do not reach a guest's shell
+//   - nor are they left in the agent's own environment, which the system shows
+//     to any process of the same user
 //   - the host is warned about a key-holding socket exactly when a guest,
 //     inside the real sandbox, can connect to it — no more, no less
 //
 //   node scripts/smoke-environment.mjs
 
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -39,6 +42,7 @@ const KEEP = ["AJAR_SMOKE_KEEP", "still-here-7e21"];
 const procs = new Procs();
 let workdir;
 let sockdir;
+let tmuxdir;
 
 const strip = (s) =>
   s.replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, "").replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "");
@@ -74,6 +78,18 @@ async function main() {
   });
   await new Promise((r) => agentSocket.listen(sock, r));
 
+  // And a stand-in tmux, where tmux keeps its own: whoever reaches a real one
+  // can have it run a command outside the sandbox.
+  tmuxdir = `/tmp/tmux-${900000 + process.pid}`;
+  await mkdir(tmuxdir, { mode: 0o700 });
+  const tmuxSock = join(tmuxdir, "default");
+  let asked = 0;
+  const tmuxSocket = createServer((c) => {
+    asked += 1;
+    c.end();
+  });
+  await new Promise((r) => tmuxSocket.listen(tmuxSock, r));
+
   procs.start("target/debug/ajar-relay", ["--bind", `127.0.0.1:${PORT}`], "relay");
   await waitForHealth(HTTP);
   const agent = procs.start("target/debug/ajar", [workdir, "--relay", HTTP], "agent", {
@@ -104,6 +120,23 @@ async function main() {
   if (env.includes(`SSH_AUTH_SOCK=`)) fail("SSH_AUTH_SOCK reached a guest's shell");
   else ok("SSH_AUTH_SOCK is withheld from a guest's shell");
 
+  // ---- the agent's own environment ---------------------------------------
+  // Asked from outside the sandbox: what this user cannot see there, no guest
+  // of theirs can.
+  const own = execFileSync("ps", ["eww", "-o", "command=", "-p", String(agent.pid)], {
+    encoding: "utf8",
+  });
+  if (!own.includes(`${KEEP[0]}=${KEEP[1]}`)) {
+    fail(`the agent's environment could not be read, so this saw nothing: ${own.slice(0, 200)}`);
+  } else {
+    const kept = Object.entries(SECRETS).filter(([, value]) => own.includes(value));
+    if (kept.length > 0) {
+      fail(`left in the agent's own environment: ${kept.map(([name]) => name).join(", ")}`);
+    } else {
+      ok("the agent keeps no credential in its own environment, where a guest could look");
+    }
+  }
+
   // ---- and the host is told, by name, never by value ---------------------
   const said = agent.output;
   for (const [name, value] of Object.entries(SECRETS)) {
@@ -119,12 +152,14 @@ async function main() {
   // Withholding the variable does not hide the socket; its path is under a
   // world-listable temp directory. So the only honest statement is a measured
   // one, and this checks the agent's claim against the guest's reach.
-  const probe = await run(
-    guest,
-    pty,
-    `python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); print("REACH"+"ED")' ${sock} 2>&1 | tail -1`,
-    "SOCK",
-  );
+  const connect = (path, tag) =>
+    run(
+      guest,
+      pty,
+      `python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); print("REACH"+"ED")' ${path} 2>&1 | tail -1`,
+      tag,
+    );
+  const probe = await connect(sock, "SOCK");
   await sleep(200);
   const reached = probe.includes("REACHED") && connections > 0;
   const warned = /ssh agent/i.test(said);
@@ -138,8 +173,27 @@ async function main() {
       : "a guest cannot reach the ssh agent, and the host is not falsely warned");
   }
 
+  const seen = asked;
+  const tried = await connect(tmuxSock, "TMUX");
+  await sleep(200);
+  const steered = tried.includes("REACHED") && asked > seen;
+  const told = /takes orders/i.test(said);
+  if (steered !== told) {
+    fail(
+      `a guest ${steered ? "reached" : "could not reach"} the host's tmux, and the host was ` +
+        `${told ? "" : "not "}told so: ${tried.slice(0, 160)}`,
+    );
+  } else if (steered && process.platform === "darwin") {
+    fail("a guest reached the host's tmux, which the macOS profile refuses");
+  } else {
+    ok(steered
+      ? "a guest can reach the host's tmux here, and the host is told so before the link"
+      : "a guest cannot reach the host's tmux, and the host is not falsely warned");
+  }
+
   guest.close();
   agentSocket.close();
+  tmuxSocket.close();
   finish(procs, "a guest's shell carries the host's toolchain, not the host's credentials");
 }
 
@@ -152,4 +206,5 @@ main()
   .finally(() => {
     if (workdir) rm(workdir, { recursive: true, force: true }).catch(() => {});
     if (sockdir) rm(sockdir, { recursive: true, force: true }).catch(() => {});
+    if (tmuxdir) rm(tmuxdir, { recursive: true, force: true }).catch(() => {});
   });

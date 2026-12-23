@@ -17,6 +17,7 @@
 //   - a file created during the gap appears in the tree
 //   - someone who joined during the gap gets a tree and a name
 //   - someone who left during the gap stops being listed
+//   - someone the host put out during the gap is out, and stays out
 //
 //   node scripts/smoke-hostdrop.mjs
 
@@ -28,6 +29,7 @@ import { createRequire } from "node:module";
 
 import {
   CH_DOC,
+  CH_PRESENCE,
   DOC_UPDATE,
   encode,
   fail,
@@ -38,6 +40,7 @@ import {
   ok,
   Procs,
   sleep,
+  startAgentInPanel,
   waitForHealth,
 } from "./lib/wire.mjs";
 
@@ -181,6 +184,88 @@ async function onDisk(file, needle, timeoutMs = 6000) {
 }
 
 const names = (g) => g.roster.map((p) => p.name).sort();
+
+/**
+ * Somebody the host puts out while the relay cannot be told. The panel said
+ * they had been kicked, and they were still in when it came back, with a
+ * shell. And whoever has told the host more than one secret has them all
+ * taken away: the one that was not the last let them back into the locked
+ * session.
+ */
+async function putOut(proxy) {
+  const panel = startAgentInPanel(procs, [workdir, "--relay", `http://127.0.0.1:${PROXY_PORT}`, "--no-sync"]);
+  const { session, key } = await linkOf(panel);
+  const join = async (secret) => {
+    const g = new Guest(WS, session, "mal", key);
+    g.resume = secret;
+    await g.connect();
+    return g;
+  };
+  const mal = await join("her-first");
+  await mal.waitUntil((g) => g.roster.some((p) => p.name === "mal"), "mal in the roster");
+  mal.send(json(CH_PRESENCE, { t: "iam", name: "mal", resume: "her-second" }));
+  await sleep(300);
+  panel.press("x");
+  await mal.waitUntil((g) => g.control.some((m) => m.t === "locked" && m.locked), "the lock");
+
+  proxy.cut();
+  await mal.waitUntil((g) => g.control.some((m) => m.t === "host_away"), "the host to be away");
+  panel.press(`k${mal.participantId}\r`);
+  await sleep(500);
+  proxy.restore();
+  await mal
+    .waitUntil((g) => g.control.some((m) => m.t === "closed"), "to be told", 20_000)
+    .then(
+      () => ok("somebody kicked while the host was away is out when it comes back"),
+      () => fail("kicked while the host was away, and still in the session when it came back"),
+    );
+  const refused = async (secret) => {
+    const outcome = await join(secret).then((g) => (g.close(), "let in"), (e) => e.message);
+    return /^locked:/.test(outcome) ? null : `${secret}: ${outcome}`;
+  };
+  // Once more, since it is on the way back that the host says whom to let in.
+  const seen = panel.output.length;
+  proxy.cut();
+  await sleep(700);
+  proxy.restore();
+  const back = Date.now() + 15_000;
+  while (!panel.output.slice(seen).includes("reconnected") && Date.now() < back) await sleep(100);
+  await sleep(300);
+  const got = [await refused("her-first"), await refused("her-second")].filter(Boolean);
+  if (got.length) fail(`kicked from a locked session, and back in it — ${got.join(", ")}`);
+  else ok("and no secret she told the host lets her back into the locked session");
+  mal.close();
+  procs.kill(panel, "SIGTERM");
+}
+
+/**
+ * A terminal the host's machine cannot start: out of open files here, out of
+ * processes more likely. It is refused, and the session goes on — it ended the
+ * agent, and every terminal anybody had with it.
+ */
+async function cannotStart() {
+  const agent = procs.start(
+    "sh",
+    ["-c", 'ulimit -n 40; exec target/debug/ajar "$0" --relay "$1" --no-sync', workdir, HTTP],
+    "agent-short",
+  );
+  const { session, key } = await linkOf(agent);
+  const g = new Guest(WS, session, "opener", key);
+  await g.connect();
+  let refused;
+  for (let i = 1; i <= 12 && !refused; i++) {
+    g.openPty();
+    await g.waitUntil((x) => x.ptys.size === i || x.ptyMessages.some((m) => m.t === "refused"), `terminal ${i} to be answered`);
+    refused = g.ptyMessages.find((m) => m.t === "refused");
+  }
+  if (!refused) fail("a machine out of open files went on starting terminals: nothing was tested");
+  else if (!/could not start/.test(refused.reason)) fail(`refused for something else: ${refused.reason}`);
+  else ok(`a terminal the machine cannot start is refused ("${refused.reason}")`);
+  const [first] = g.ptys.keys();
+  await g.ready(first);
+  ok(`and the ${g.ptys.size} already open go on working`);
+  g.close();
+}
 
 async function main() {
   workdir = await mkdtemp(join(tmpdir(), "ajar-hostdrop-"));
@@ -361,7 +446,9 @@ async function main() {
   b.close();
   bOther.close();
   for (const g of [ga, gb, gc]) g.close();
+  await putOut(proxy);
   proxy.close();
+  await cannotStart();
   finish(procs, "a host's blip loses nothing that anyone can see");
 }
 

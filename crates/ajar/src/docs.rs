@@ -167,13 +167,17 @@ impl Docs {
         }
     }
 
-    #[cfg(test)]
     pub fn get(&self, id: u32) -> Option<&Doc> {
         self.docs.get(&id)
     }
 
     pub fn id_for_path(&self, path: &str) -> Option<u32> {
         self.by_path.get(path).copied()
+    }
+
+    /// Every open document's path.
+    pub fn paths(&self) -> Vec<String> {
+        self.by_path.keys().cloned().collect()
     }
 
     /// The open documents at `path` or under it, as a folder.

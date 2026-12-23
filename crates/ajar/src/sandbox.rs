@@ -46,6 +46,30 @@ const CACHE_DIRS: &[&str] = &[
     "Library/Caches",
 ];
 
+/// What in those a host runs, or that their own tools take orders from:
+/// written by an installer now and then, not by a build. A guest who could
+/// put another `rustc` in `.rustup/toolchains` had the host run it at their
+/// next build, outside any sandbox.
+///
+/// It is the plain cases and no more. A cache is what a build reads, so a
+/// guest who means to can still leave something in one — a dependency's
+/// source, a compiled object — that the host's next build uses; security.md
+/// says so. macOS only: Landlock has no way to say "all of this but that".
+#[cfg(target_os = "macos")]
+const HOST_PROGRAMS: &[&str] = &[
+    ".rustup/toolchains",
+    ".rustup/settings.toml",
+    ".bun/bin",
+    ".bun/install/global",
+    ".deno/bin",
+    ".gradle/init.d",
+    ".gradle/init.gradle",
+    ".gradle/init.gradle.kts",
+    ".gradle/gradle.properties",
+    ".m2/settings.xml",
+    ".m2/extensions.xml",
+];
+
 /// Credentials. Read access is denied even though everything else is
 /// readable — these are the files a guest has no business seeing.
 ///
@@ -58,13 +82,44 @@ const SECRET_DIRS: &[&str] = &[
     ".gnupg",
     ".kube",
     ".docker",
+    ".azure",
     ".config/gh",
     ".config/gcloud",
     ".config/op",
+    ".config/rclone",
+    ".config/doctl",
+    ".config/heroku",
     ".password-store",
+    ".local/share/keyrings",
+    ".terraform.d",
+    // Coding agents keep their sign-in here, and what was said to them.
+    ".claude",
+    ".codex",
+    ".gemini",
     "Library/Keychains",
-    "Library/Application Support/Google/Chrome",
+    "Library/Group Containers/2BUA8C4S2C.com.1password",
+    "Library/Application Support/1Password",
+    // Browser profiles: cookies are sign-ins. Two were listed until 23
+    // December, of the browsers people use.
+    "Library/Application Support/Google",
+    "Library/Application Support/Chromium",
+    "Library/Application Support/BraveSoftware",
+    "Library/Application Support/Microsoft Edge",
+    "Library/Application Support/Arc",
+    "Library/Application Support/Vivaldi",
+    "Library/Application Support/com.operasoftware.Opera",
     "Library/Application Support/Firefox",
+    "Library/Application Support/zen",
+    "Library/Safari",
+    "Library/Cookies",
+    "Library/HTTPStorages",
+    "Library/Containers/com.apple.Safari",
+    // And the ones that are a browser underneath.
+    "Library/Application Support/Slack",
+    "Library/Application Support/discord",
+    "Library/Application Support/Signal",
+    "Library/Messages",
+    "Library/Mail",
     // Per-session shell history, which Terminal.app turns on by default.
     ".zsh_sessions",
     ".bash_sessions",
@@ -76,7 +131,18 @@ const SECRET_FILES: &[&str] = &[
     ".npmrc",
     ".pypirc",
     ".git-credentials",
+    ".config/git/credentials",
     ".cargo/credentials.toml",
+    // The name it had before 1.39, still read.
+    ".cargo/credentials",
+    ".cache/ajar/cargo/credentials.toml",
+    ".gem/credentials",
+    ".pgpass",
+    ".my.cnf",
+    ".vault-token",
+    ".s3cfg",
+    ".boto",
+    ".claude.json",
     // Vim's history, marks and registers — and registers hold whatever the host
     // last yanked, which is how a token gets copied from one file to another.
     //
@@ -147,6 +213,87 @@ fn identity_sockets(home: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// And sockets that steer the host's other programs, by the name each gives
+/// its own: a terminal multiplexer or a terminal that takes orders runs a
+/// command wherever it is running, which is outside the sandbox. Refused even
+/// in temp, where most of them are and where a guest's own sockets may be.
+#[cfg(target_os = "macos")]
+const STEERING_SOCKETS: &[&str] = &[
+    // tmux, and screen in its several homes.
+    "/tmux-[0-9]+/",
+    "/\\.?u?screens?/",
+    "/[^/]*kitty[^/]*$",
+    "/[^/]*wezterm[^/]*/",
+    "/zellij[^/]*/",
+    "/emacs[0-9]*/",
+    "/nvim[^/]*/",
+    "/nvim[^/]*$",
+    "/[^/]*(vscode|cursor|windsurf|zed|code)-[^/]*\\.sock$",
+    // An ssh agent, as OpenSSH's own names one, and a connection it shares.
+    "/ssh-[^/]*/",
+    "/(cm|control|mux)-[^/]*$",
+    // XQuartz, which shows a program what is typed and types for it; and a
+    // podman machine, which mounts the home folder for whoever asks.
+    "/com\\.apple\\.launchd\\.[^/]*/",
+    "/\\.X11-unix/",
+    "/podman/",
+];
+
+/// And whatever else is listening in temp as the session starts, since names
+/// cannot keep up: on the machine this was written on, a dozen programs were.
+/// It is the host's, being there before any guest — but a database's stays,
+/// which is what a project talks to and asks for its own password.
+///
+/// One the host starts later, under a name not above, is not refused.
+#[cfg(target_os = "macos")]
+fn sockets_already_there(project: &Path) -> Vec<PathBuf> {
+    use std::os::unix::fs::FileTypeExt;
+    const DEEP: u8 = 4;
+    const ENOUGH: usize = 50_000;
+    let database = |name: &str| name.starts_with(".s.PGSQL.") || name.starts_with("mysql");
+    let temp = std::env::temp_dir().canonicalize().ok();
+    let mut look: Vec<(PathBuf, u8)> = std::iter::once(PathBuf::from("/private/tmp"))
+        .chain(temp)
+        .map(|dir| (dir, 1))
+        .collect();
+    let (mut found, mut seen) = (Vec::new(), 0);
+    // Breadth first: what a program makes for others to find is near the top.
+    let mut at = 0;
+    while let Some((dir, deep)) = look.get(at).cloned() {
+        at += 1;
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            seen += 1;
+            if seen > ENOUGH {
+                return found;
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if kind.is_dir() && deep < DEEP && path != project {
+                look.push((path, deep + 1));
+            } else if kind.is_socket() && !database(&entry.file_name().to_string_lossy()) {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+/// Sockets of the system's that ordinary programs need: names are looked up
+/// through the first, and the second is syslog(3). The last is a toolchain's:
+/// with it refused, nothing of a host's Nix works for a guest. It builds as
+/// other users and gives a plain user nothing they did not have.
+#[cfg(target_os = "macos")]
+const SYSTEM_SOCKETS: &[&str] = &[
+    "/private/var/run/mDNSResponder",
+    "/private/var/run/syslog",
+    "/nix/var/nix/daemon-socket/socket",
+];
+
+/// What [`Sandbox::wrap`] says the terminal is, until there is one.
+const NO_TTY: &str = "TTY=/dev/null";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
     /// The OS is enforcing something.
@@ -196,6 +343,10 @@ fn key_holding_sockets() -> Vec<(PathBuf, Exposure)> {
     );
     out.push((PathBuf::from("/var/run/docker.sock"), DOCKER));
     out.push((PathBuf::from("/run/docker.sock"), DOCKER));
+    if let Some(r) = &runtime {
+        out.push((r.join("docker.sock"), DOCKER));
+        out.push((r.join("podman/podman.sock"), DOCKER));
+    }
     if let Some(h) = &home {
         out.push((h.join(".docker/run/docker.sock"), DOCKER));
         out.push((h.join(".docker/desktop/docker.sock"), DOCKER));
@@ -217,7 +368,8 @@ fn key_holding_sockets() -> Vec<(PathBuf, Exposure)> {
 
     const BUS: Exposure = (
         "your desktop session bus",
-        "it hands out saved passwords from the keyring while it is unlocked",
+        "it hands out saved passwords from the keyring while it is unlocked, and starts programs \
+         as you, outside the sandbox",
     );
     let bus = std::env::var("DBUS_SESSION_BUS_ADDRESS")
         .ok()
@@ -230,7 +382,65 @@ fn key_holding_sockets() -> Vec<(PathBuf, Exposure)> {
         out.push((b, BUS));
     }
 
+    const DISPLAY: Exposure = (
+        "your desktop's X server",
+        "it shows a program what you type, and types for it",
+    );
+    for entry in std::fs::read_dir("/tmp/.X11-unix").into_iter().flatten() {
+        out.extend(entry.ok().map(|e| (e.path(), DISPLAY)));
+    }
+
+    const STEERED: Exposure = (
+        "a terminal or an editor of yours that takes orders",
+        "it runs a command for whoever asks, as you and outside the sandbox",
+    );
+    let tmux = std::env::var("TMUX")
+        .ok()
+        .and_then(|v| v.split(',').next().map(PathBuf::from));
+    let near = [PathBuf::from("/tmp"), PathBuf::from("/run/screen")];
+    let found = steering_sockets(near.into_iter().chain(runtime));
+    out.extend(tmux.into_iter().chain(found).map(|p| (p, STEERED)));
+
     out.into_iter().filter(|(p, _)| p.exists()).collect()
+}
+
+/// Sockets of a multiplexer, a terminal or an editor, found by the names they
+/// give their own. The macOS profile refuses these; Landlock has no rule for a
+/// unix socket with a path, so on Linux one that is running is a way out, and
+/// all there is to do is say so. A few are enough: one that answers is news.
+#[cfg(unix)]
+fn steering_sockets(folders: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
+    use std::os::unix::fs::FileTypeExt;
+    const NAMES: &[&str] = &[
+        "tmux-", "screen", "kitty", "wezterm", "zellij", "emacs", "nvim", "vscode-", "cursor-",
+    ];
+    const ENOUGH: usize = 8;
+    let named = |p: &Path| {
+        let p = p.to_string_lossy();
+        NAMES.iter().any(|n| p.contains(n))
+    };
+    let mut found = Vec::new();
+    let mut look: Vec<(PathBuf, u8)> = folders.map(|f| (f, 0)).collect();
+    while let Some((folder, deep)) = look.pop() {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if !named(&path) {
+                continue;
+            }
+            if kind.is_socket() {
+                found.push(path);
+            } else if kind.is_dir() && deep < 3 {
+                look.push((path, deep + 1));
+            }
+            if found.len() >= ENOUGH {
+                return found;
+            }
+        }
+    }
+    found
 }
 
 pub struct Sandbox {
@@ -242,9 +452,52 @@ pub struct Sandbox {
     network: bool,
 }
 
+/// Temp, as each system has it: writable, since a toolchain that cannot use
+/// TMPDIR does nothing.
+#[cfg(target_os = "macos")]
+const TEMP_DIRS: &[&str] = &[
+    "/tmp",
+    "/private/tmp",
+    "/private/var/folders",
+    "/var/folders",
+];
+#[cfg(not(target_os = "macos"))]
+const TEMP_DIRS: &[&str] = &["/tmp", "/var/tmp"];
+
 impl Sandbox {
     pub fn is_confined(&self) -> bool {
         matches!(self.mode, Mode::Confined { .. })
+    }
+
+    /// Whether a guest's shell could write to `path`, or put something else
+    /// in its place: what the agent asks before it keeps or runs anything
+    /// there itself. With no sandbox a guest is the host, and the question
+    /// has no answer worth acting on.
+    pub fn may_be_written(&self, path: &Path) -> bool {
+        if !self.is_confined() {
+            return false;
+        }
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        #[cfg(target_os = "macos")]
+        if home.iter().any(|h| {
+            HOST_PROGRAMS
+                .iter()
+                .any(|kept| path.starts_with(h.join(kept)))
+        }) {
+            return false;
+        }
+        let caches = home
+            .iter()
+            .flat_map(|h| CACHE_DIRS.iter().map(|c| h.join(c)));
+        std::iter::once(self.project.clone())
+            .chain(TEMP_DIRS.iter().map(PathBuf::from))
+            .chain(caches)
+            .any(|granted| {
+                path.starts_with(&granted)
+                    || granted
+                        .canonicalize()
+                        .is_ok_and(|real| path.starts_with(real))
+            })
     }
 
     /// Turn a shell into the command that actually gets spawned.
@@ -262,7 +515,13 @@ impl Sandbox {
                 };
                 (
                     "/usr/bin/sandbox-exec".to_string(),
-                    vec!["-p".to_string(), profile, shell.to_string()],
+                    vec![
+                        "-D".to_string(),
+                        NO_TTY.to_string(),
+                        "-p".to_string(),
+                        profile,
+                        shell.to_string(),
+                    ],
                 )
             }
             Mode::Confined { mechanism, .. } if *mechanism == "landlock" => {
@@ -284,6 +543,17 @@ impl Sandbox {
         }
     }
 
+    /// The command of [`Sandbox::wrap`], told which terminal it is for: the
+    /// only one its shell may then write to. All of them were allowed until
+    /// 23 December, the host's own included — to read what is typed there,
+    /// and to print what looks like it came from there.
+    pub fn for_tty(args: &mut [String], tty: Option<PathBuf>) {
+        // On Linux there is none to tell: the launcher is on it, and looks.
+        if let (Some(tty), Some(arg)) = (tty, args.iter_mut().find(|a| *a == NO_TTY)) {
+            *arg = format!("TTY={}", tty.display());
+        }
+    }
+
     /// One paragraph a host can actually read.
     pub fn summary(&self) -> String {
         match &self.mode {
@@ -299,6 +569,16 @@ impl Sandbox {
         match &self.mode {
             #[cfg(target_os = "linux")]
             Mode::Confined { mechanism, .. } if *mechanism == "landlock" => linux::gaps(),
+            // No rule a profile can hold stops this: tried on 23 December
+            // with every one that names a process or a sysctl, and with
+            // everything refused but what a shell needs to start. The
+            // programs macOS comes with are kept from it by the system.
+            #[cfg(target_os = "macos")]
+            Mode::Confined { .. } => vec![
+                "macOS lets a guest read the environment of your other running programs — a \
+                 token exported in another terminal can be read from what you started there"
+                    .to_string(),
+            ],
             _ => Vec::new(),
         }
     }
@@ -488,19 +768,14 @@ mod macos {
             let _ = writeln!(sbpl, "  (subpath {})", quote(&form));
             writable.push(form);
         }
-        for dir in [
-            "/tmp",
-            "/private/tmp",
-            "/private/var/folders",
-            "/var/folders",
-        ] {
+        for dir in TEMP_DIRS {
             let _ = writeln!(sbpl, "  (subpath {})", quote(dir));
         }
         for cache in CACHE_DIRS {
-            let p = home.join(cache);
-            let _ = writeln!(sbpl, "  (subpath {})", quote(&p.display().to_string()));
+            for form in both_forms(&home.join(cache)) {
+                let _ = writeln!(sbpl, "  (subpath {})", quote(&form));
+            }
         }
-        // A shell that cannot write to its tty is not a shell.
         for dev in [
             "/dev/null",
             "/dev/zero",
@@ -510,39 +785,117 @@ mod macos {
         ] {
             let _ = writeln!(sbpl, "  (literal {})", quote(dev));
         }
-        sbpl.push_str("  (regex #\"^/dev/ttys[0-9]*$\")\n");
-        sbpl.push_str("  (regex #\"^/dev/pty.*$\")\n)\n\n");
+        sbpl.push_str(")\n\n");
+
+        // Each of those is a grant of the folder itself as well as of what is
+        // in it, and so of moving it elsewhere and leaving a link in its
+        // place — which the agent, asked by a guest's page for a file in "the
+        // shared folder", then followed to wherever the link led.
+        sbpl.push_str(";; in them, not them: none is moved away or replaced\n");
+        sbpl.push_str("(deny file-write*\n");
+        for form in both_forms(project) {
+            let _ = writeln!(sbpl, "  (literal {})", quote(&form));
+        }
+        for cache in CACHE_DIRS {
+            // One that is not there yet has to be made by whoever needs it.
+            for form in both_forms(&home.join(cache)) {
+                if Path::new(&form).exists() {
+                    let _ = writeln!(sbpl, "  (literal {})", quote(&form));
+                }
+            }
+        }
+        sbpl.push_str(";; the host's own programs, in the caches beside them\n");
+        for kept in HOST_PROGRAMS {
+            for form in both_forms(&home.join(kept)) {
+                let _ = writeln!(sbpl, "  (subpath {})", quote(&form));
+            }
+        }
+        sbpl.push_str(")\n\n");
+
+        // ---- terminals ---------------------------------------------------
+        sbpl.push_str(";; this shell's own terminal, and nobody else's\n");
+        sbpl.push_str("(deny file-read-data file-write* file-ioctl (regex #\"^/dev/(tty[a-z0-9]+|pty.*)$\"))\n");
+        sbpl.push_str("(allow file-read* file-write* file-ioctl (literal (param \"TTY\")))\n\n");
+
+        // ---- the host's other programs -----------------------------------
+        sbpl.push_str(";; not signalled, not debugged, and not asked to do anything:\n");
+        sbpl.push_str(";; what they do is done outside the sandbox\n");
+        sbpl.push_str("(deny signal)\n(allow signal (target same-sandbox))\n");
+        sbpl.push_str("(deny mach-priv-task-port)\n");
+        sbpl.push_str("(allow mach-priv-task-port (target same-sandbox))\n");
+        sbpl.push_str("(deny lsopen)\n(deny appleevent-send)\n");
+        sbpl.push_str("(deny mach-lookup (global-name-prefix \"com.apple.pasteboard.\"))\n\n");
 
         // ---- credentials -------------------------------------------------
         sbpl.push_str(";; readable by default, except the things a guest has\n");
         sbpl.push_str(";; no business seeing\n(deny file-read*\n");
+        // Where each leads as well as its name: kept in a folder of dotfiles
+        // and linked to from here, as many people keep them, a file was read
+        // by the path it really has.
         for dir in SECRET_DIRS {
-            let p = home.join(dir);
-            let _ = writeln!(sbpl, "  (subpath {})", quote(&p.display().to_string()));
-        }
-        for file in SECRET_FILES {
-            let p = home.join(file);
-            let _ = writeln!(sbpl, "  (literal {})", quote(&p.display().to_string()));
+            let dir = home.join(dir);
+            for form in both_forms(&dir) {
+                let _ = writeln!(sbpl, "  (subpath {})", quote(&form));
+            }
+            let entries = std::fs::read_dir(&dir).into_iter().flatten().flatten();
+            for entry in entries.filter(|e| e.file_type().is_ok_and(|t| t.is_symlink())) {
+                if let Ok(real) = entry.path().canonicalize() {
+                    let real = real.display().to_string();
+                    let _ = writeln!(sbpl, "  (subpath {})", quote(&real));
+                }
+            }
         }
         // A history file moved by HISTFILE is the same history.
-        if let Some(h) = std::env::var_os("HISTFILE") {
-            let _ = writeln!(
-                sbpl,
-                "  (literal {})",
-                quote(&PathBuf::from(h).display().to_string())
-            );
+        let moved = std::env::var_os("HISTFILE").map(PathBuf::from);
+        for file in SECRET_FILES.iter().map(|f| home.join(f)).chain(moved) {
+            if file == Path::new("/dev/null") {
+                continue;
+            }
+            for form in both_forms(&file) {
+                let _ = writeln!(sbpl, "  (literal {})", quote(&form));
+            }
         }
         sbpl.push_str(")\n");
 
         // ---- sockets that act as the host --------------------------------
-        sbpl.push_str("\n;; sockets that act as the host, refused with the\n");
-        sbpl.push_str(";; network on as well\n(deny network-outbound\n");
+        sbpl.push_str("\n;; unix sockets are other programs of this machine: a\n");
+        sbpl.push_str(";; guest's own, and the few the system needs\n");
+        sbpl.push_str("(deny network-outbound (remote unix-socket))\n(allow network-outbound\n");
+        for form in both_forms(project) {
+            let _ = writeln!(sbpl, "  (remote unix-socket (subpath {}))", quote(&form));
+        }
+        for dir in TEMP_DIRS {
+            let _ = writeln!(sbpl, "  (remote unix-socket (subpath {}))", quote(dir));
+        }
+        for socket in SYSTEM_SOCKETS {
+            let _ = writeln!(
+                sbpl,
+                "  (remote unix-socket (path-literal {}))",
+                quote(socket)
+            );
+        }
+        sbpl.push_str(")\n;; the ones that act as the host, or steer what the host\n");
+        sbpl.push_str(";; is running, refused wherever they are\n(deny network-outbound\n");
+        for name in STEERING_SOCKETS {
+            for temp in ["/private/tmp", "/private/var/folders"] {
+                let _ = writeln!(
+                    sbpl,
+                    "  (remote unix-socket (path-regex #\"^{temp}/(.*/)?{}\"))",
+                    name.trim_start_matches('/')
+                );
+            }
+        }
         // launchd's ssh agent, wherever this login put it. Seatbelt matches
         // the resolved path, so /tmp is written as /private/tmp.
         sbpl.push_str(
             "  (remote unix-socket (path-regex #\"^/private/tmp/com\\.apple\\.launchd\\.[^/]+/Listeners$\"))\n",
         );
-        for path in identity_sockets(&home) {
+        // tmux keeps its own where this says, when it is not in temp.
+        let tmux = std::env::var("TMUX")
+            .ok()
+            .and_then(|v| v.split(',').next().map(PathBuf::from));
+        let there = sockets_already_there(project);
+        for path in identity_sockets(&home).into_iter().chain(tmux).chain(there) {
             for form in both_forms(&path) {
                 let _ = writeln!(
                     sbpl,
@@ -559,7 +912,8 @@ mod macos {
 
         let allows = vec![
             "writes confined to the shared folder, temp and build caches".to_string(),
-            "credentials and shell history unreadable; the ssh, gpg and Docker sockets refused"
+            "the usual credential files, browser profiles and shell history unreadable; your \
+             other terminals, and what your other programs listen on, refused"
                 .to_string(),
             if allow_network {
                 "network allowed".to_string()
@@ -646,7 +1000,9 @@ pub mod linux {
             "the rest of your home directory unreadable — ssh, cloud, browser".to_string(),
             match (allow_network, can_restrict_network()) {
                 (true, _) => "network allowed".to_string(),
-                (false, true) => "no outbound network".to_string(),
+                // TCP is what Landlock can refuse. Said until 23 December as
+                // "no outbound network", with UDP going out as before.
+                (false, true) => "no outbound TCP (UDP still goes out)".to_string(),
                 // Said plainly rather than implied. A flag that reports
                 // success while enforcing nothing is worse than one that
                 // admits it cannot.
@@ -715,9 +1071,44 @@ pub mod linux {
             if Some(&path) == home_root.as_ref() {
                 continue;
             }
-            out.push(path);
+            // Two that are not granted whole: `/dev` holds every terminal the
+            // host has open, and `/run/user` what their desktop keeps for
+            // them alone — a registry's sign-in, an X server's cookie.
+            match path.to_str() {
+                Some("/dev") => out.extend(DEVICES.iter().map(PathBuf::from)),
+                Some("/run") => out.extend(
+                    std::fs::read_dir(&path)
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .map(|e| e.path())
+                        .filter(|p| p != Path::new("/run/user")),
+                ),
+                _ => out.push(path),
+            }
         }
         out
+    }
+
+    /// What of `/dev` a guest may open.
+    const DEVICES: &[&str] = &[
+        "/dev/null",
+        "/dev/zero",
+        "/dev/full",
+        "/dev/random",
+        "/dev/urandom",
+        "/dev/tty",
+        "/dev/ptmx",
+    ];
+
+    /// This shell's own terminal, which is the launcher's. `/dev/pts` was
+    /// granted whole until 23 December, and so were the host's other windows:
+    /// to read what is typed there, and to print what looks like it came from
+    /// there. What it costs is a program that makes terminals of its own —
+    /// tmux, `script` — which cannot be given the one it makes.
+    fn own_tty() -> Option<PathBuf> {
+        let tty = std::fs::read_link("/proc/self/fd/0").ok()?;
+        tty.starts_with("/dev/pts").then_some(tty)
     }
 
     /// Home entries a shell and a toolchain cannot start without. Config, not
@@ -787,17 +1178,17 @@ pub mod linux {
                 writable.push(real);
             }
         }
-        writable.extend([PathBuf::from("/tmp"), PathBuf::from("/var/tmp")]);
+        writable.extend(TEMP_DIRS.iter().map(PathBuf::from));
         for dev in [
             "/dev/null",
             "/dev/zero",
             "/dev/full",
             "/dev/tty",
-            "/dev/pts",
             "/dev/ptmx",
         ] {
             writable.push(PathBuf::from(dev));
         }
+        writable.extend(own_tty());
         for cache in CACHE_DIRS {
             writable.push(home.join(cache));
         }
@@ -1051,29 +1442,18 @@ mod tests {
     #[test]
     fn the_ssh_agent_is_out_of_reach() {
         // Where launchd puts every login's agent, so this holds whether or not
-        // SSH_AUTH_SOCK names it. A socket elsewhere in temp is the control:
-        // it must connect, or a refusal would prove nothing about the rule.
-        use std::os::unix::net::UnixListener;
+        // SSH_AUTH_SOCK names it. A socket a guest made elsewhere in temp is the
+        // control: it must connect, or a refusal would prove nothing about the
+        // rule.
         let tag = std::process::id();
         let agent_dir = PathBuf::from(format!("/private/tmp/com.apple.launchd.ajar-test-{tag}"));
         let _ = fs::remove_dir_all(&agent_dir);
         fs::create_dir_all(&agent_dir).unwrap();
         let agent = agent_dir.join("Listeners");
         let control = PathBuf::from(format!("/private/tmp/ajar-test-control-{tag}.sock"));
-        let _ = fs::remove_file(&control);
-        let listeners = [
-            UnixListener::bind(&agent).unwrap(),
-            UnixListener::bind(&control).unwrap(),
-        ];
-        for l in listeners {
-            std::thread::spawn(move || {
-                for c in l.incoming() {
-                    drop(c)
-                }
-            });
-        }
-
         let f = fixture("ssh-agent", true);
+        listening(&agent);
+        listening(&control);
         let reach = |p: &Path| run(&f, &format!("nc -U -w1 {} </dev/null", p.display())).0;
         let (agent_reached, control_reached) = (reach(&agent), reach(&control));
         let _ = fs::remove_dir_all(&agent_dir);
@@ -1083,6 +1463,305 @@ mod tests {
             "the probe could not reach an ordinary socket, so it proves nothing"
         );
         assert!(!agent_reached, "a guest could connect to the ssh agent");
+    }
+
+    /// A listener that takes a connection and drops it, for `nc -U`.
+    fn listening(path: &Path) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let _ = fs::remove_file(path);
+        let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
+        std::thread::spawn(move || {
+            for c in listener.incoming() {
+                drop(c)
+            }
+        });
+    }
+
+    #[test]
+    fn only_a_guests_own_sockets_answer() {
+        // The host's: a multiplexer's, an editor's, a server's in the home
+        // folder. A tmux asked for a window runs its command outside.
+        let f = fixture("sockets", true);
+        // Short, since a socket's path may be 104 bytes and no more.
+        let temp = PathBuf::from(format!("/private/tmp/aj{}", std::process::id()));
+        let home = f.outside.with_file_name("s.sock");
+        let theirs = [
+            temp.join("tmux-501/default"),
+            temp.join("kitty-1"),
+            temp.join("zellij-501/0.4/x"),
+            temp.join("emacs501/server"),
+            temp.join("nvim.me/a/nvim.1.0"),
+            temp.join("vscode-ipc-1.sock"),
+            temp.join("ssh-abc/agent.1"),
+            temp.join("podman/api.sock"),
+            // No name to know it by, but there before the session.
+            temp.join("some-program/x.sock"),
+            home,
+        ];
+        let database = temp.join(".s.PGSQL.5432");
+        for path in theirs.iter().chain([&database]) {
+            listening(path);
+        }
+        let f = Fixture {
+            sandbox: Sandbox::build(&f.project, true),
+            ..f
+        };
+        let own = [temp.join("dev.sock"), f.project.join("app.sock"), database];
+        for path in &own[..2] {
+            listening(path);
+        }
+        let reach = |p: &Path| run(&f, &format!("nc -U -w1 {} </dev/null", p.display())).0;
+        let reached: Vec<_> = theirs.iter().filter(|p| reach(p)).collect();
+        let kept: Vec<_> = own.iter().filter(|p| !reach(p)).collect();
+        // Names are still looked up, which on a Mac is asked of a socket.
+        let (named, said) = run(&f, "dscacheutil -q host -a name localhost");
+        let _ = fs::remove_dir_all(&temp);
+        assert!(reached.is_empty(), "a guest could connect to {reached:?}");
+        assert!(kept.is_empty(), "a guest's own did not answer: {kept:?}");
+        assert!(named && said.contains("127.0.0.1"), "{said}");
+    }
+
+    /// A shell in the sandbox on a terminal of its own, as the agent starts
+    /// one, and what it printed for `script`.
+    fn in_a_terminal(f: &Fixture, script: &str) -> String {
+        use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+        use std::io::Read;
+        let pair = native_pty_system().openpty(PtySize::default()).unwrap();
+        let (program, mut args) = f.sandbox.wrap("/bin/bash");
+        Sandbox::for_tty(&mut args, pair.master.tty_name());
+        let mut cmd = CommandBuilder::new(program);
+        cmd.args(args);
+        cmd.args(["--norc", "-i", "-c", script]);
+        cmd.cwd(&f.project);
+        let mut child = pair.slave.spawn_command(cmd).unwrap();
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let printed = std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let _ = reader.read_to_end(&mut out);
+            String::from_utf8_lossy(&out).into_owned()
+        });
+        child.wait().unwrap();
+        drop(pair.master);
+        printed.join().unwrap()
+    }
+
+    #[test]
+    fn a_shell_has_its_own_terminal_and_not_the_hosts() {
+        use portable_pty::{native_pty_system, PtySize};
+        // Somebody else's, as the host's other windows are to a guest.
+        let host = native_pty_system().openpty(PtySize::default()).unwrap();
+        let theirs = host.master.tty_name().unwrap();
+        let theirs = theirs.display();
+        let f = fixture("terminals", true);
+        let out = in_a_terminal(
+            &f,
+            &format!(
+                "echo to-own > $(tty); echo to-dev-tty > /dev/tty; stty size; \
+                 sleep 30 & jobs; sleep 0.3; kill %1; wait 2>/dev/null; \
+                 (echo planted > {theirs}) 2>/dev/null && echo WROTE; \
+                 (exec 3< {theirs}) 2>/dev/null && echo READ; \
+                 (stty -f {theirs} size) 2>/dev/null && echo ASKED; echo end"
+            ),
+        );
+        for word in ["to-own", "to-dev-tty", "Running", "end"] {
+            assert!(out.contains(word), "no {word:?} in {out:?}");
+        }
+        for word in ["WROTE", "READ", "ASKED"] {
+            assert!(!out.contains(word), "{word} another terminal: {out:?}");
+        }
+    }
+
+    #[test]
+    fn the_hosts_programs_are_not_a_guests_to_stop() {
+        let mut theirs = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let f = fixture("signals", true);
+        let (_, out) = run(
+            &f,
+            &format!(
+                "kill {} 2>&1; sleep 60 & kill $! && echo own-stopped",
+                theirs.id()
+            ),
+        );
+        let ended = theirs.try_wait().unwrap();
+        let _ = theirs.kill();
+        let _ = theirs.wait();
+        assert!(ended.is_none(), "a guest ended a process of the host's");
+        assert!(out.contains("own-stopped"), "{out}");
+    }
+
+    #[test]
+    fn the_shared_folder_cannot_be_moved_away() {
+        // It was, and a link put in its place: the agent, which is in no
+        // sandbox, then read and wrote whatever the link led to.
+        let f = fixture("moved", true);
+        let away = format!("/private/tmp/ajar-moved-{}", std::process::id());
+        let (_, out) = run(
+            &f,
+            &format!(
+                "cd / && mv {0} {away} && ln -s {1} {0}",
+                f.project.display(),
+                f.outside.parent().unwrap().display()
+            ),
+        );
+        assert!(!f.project.is_symlink(), "{out}");
+        assert!(f.project.join("readme.md").exists(), "{out}");
+        assert!(!Path::new(&away).exists());
+        // What is in it is a guest's to move as ever.
+        let (ok, out) = run(&f, "mkdir -p a/b && mv a c && mv readme.md c/b/ && ls c/b");
+        assert!(ok && out.contains("readme.md"), "{out}");
+    }
+
+    #[test]
+    fn the_hosts_own_programs_are_not_a_guests_to_replace() {
+        let f = fixture("programs", true);
+        let home = PathBuf::from(std::env::var("HOME").unwrap());
+        // Stand-ins, in a home that has none; a host's own are left alone.
+        let kept = [
+            ".rustup/toolchains/ajar-test/bin/rustc",
+            ".bun/bin/ajar-test",
+            ".gradle/init.d/ajar-test.gradle",
+        ];
+        let made: Vec<PathBuf> = kept.iter().map(|k| home.join(k)).collect();
+        let _ = fs::remove_file(home.join(".bun/bin/new"));
+        for path in &made {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "the host's\n").unwrap();
+        }
+        let f = Fixture {
+            sandbox: Sandbox::build(&f.project, true),
+            ..f
+        };
+        let h = home.display();
+        let mut script = String::new();
+        for path in &made {
+            script.push_str(&format!("echo planted > {};", path.display()));
+        }
+        script.push_str(&format!(
+            "echo x > {h}/.bun/bin/new; mv {h}/.bun {h}/.npm-ajar-test; \
+             mkdir -p {h}/.rustup/downloads && echo ok > {h}/.rustup/downloads/ajar-test && \
+             mkdir -p {h}/.bun/install/cache/ajar-test && echo cache-writable"
+        ));
+        let (_, out) = run(&f, &script);
+        let whole = made
+            .iter()
+            .all(|p| fs::read_to_string(p).is_ok_and(|t| t == "the host's\n"));
+        let new = fs::remove_file(home.join(".bun/bin/new")).is_ok();
+        for path in &made {
+            let _ = fs::remove_file(path);
+        }
+        let _ = fs::remove_file(home.join(".rustup/downloads/ajar-test"));
+        let _ = fs::remove_dir(home.join(".rustup/toolchains/ajar-test/bin"));
+        let _ = fs::remove_dir(home.join(".rustup/toolchains/ajar-test"));
+        let _ = fs::remove_dir(home.join(".bun/install/cache/ajar-test"));
+        assert!(whole, "a guest replaced a program of the host's: {out}");
+        assert!(!new, "a guest added one: {out}");
+        assert!(out.contains("cache-writable"), "{out}");
+        // And so the agent may trust one it finds there.
+        assert!(!f.sandbox.may_be_written(&made[1]));
+        assert!(f.sandbox.may_be_written(&home.join(".cache/bin/git")));
+        assert!(f.sandbox.may_be_written(&f.project.join("bin/git")));
+    }
+
+    #[test]
+    fn the_hosts_toolchains_still_build() {
+        // The programs are the host's and out of reach; the work is not. What
+        // of these the machine has: a package with a dependency of its own
+        // beside it, so that each installs, builds and runs without a network.
+        let f = fixture("toolchains", true);
+        let there = |tool: &str| {
+            let version = Command::new(tool).arg("--version").output();
+            version.is_ok_and(|o| o.status.success())
+        };
+        for (tool, script) in [
+            (
+                "cargo",
+                "export CARGO_HOME=$HOME/.cache/ajar/cargo && unset CARGO_TARGET_DIR && \
+                 cargo init --name probe --vcs none -q rs && cd rs && \
+                 echo 'fn main() { println!(\"built\"); }' > src/main.rs && cargo run -q --offline",
+            ),
+            (
+                "bun",
+                "unset BUN_INSTALL && mkdir -p bn/dep && cd bn && echo '{\"name\":\"dep\",\"main\":\"i.js\"}' > dep/package.json && \
+                 echo 'module.exports = \"built\"' > dep/i.js && \
+                 echo '{\"dependencies\":{\"dep\":\"file:./dep\"}}' > package.json && \
+                 echo 'console.log(require(\"dep\"))' > a.js && bun install && \
+                 bun build a.js --target=bun --outfile=out.js && bun out.js",
+            ),
+            (
+                "deno",
+                "echo 'console.log(\"built\" as string)' > d.ts && deno run --check d.ts",
+            ),
+        ] {
+            if !there(tool) {
+                continue;
+            }
+            let (ok, out) = run(&f, script);
+            assert!(ok && out.contains("built"), "{tool}: {out}");
+        }
+    }
+
+    #[test]
+    fn a_credential_kept_elsewhere_and_linked_to_is_unreadable() {
+        // As people who keep their dotfiles in a repository have it: the file
+        // linked, or the folder it is in.
+        let f = fixture("linked", true);
+        let home = PathBuf::from(std::env::var("HOME").unwrap());
+        let kept = f.outside.with_file_name("dotfiles");
+        fs::create_dir_all(kept.join("azure")).unwrap();
+        fs::write(kept.join("azure/token"), "linked-folder\n").unwrap();
+        fs::write(kept.join("pgpass"), "linked-file\n").unwrap();
+        fs::write(kept.join("hosts.yml"), "linked-inside\n").unwrap();
+        fs::write(kept.join("vimrc"), "not a credential\n").unwrap();
+        let (dir, file) = (home.join(".azure"), home.join(".pgpass"));
+        let inside = home.join(".config/gh/ajar-test.yml");
+        if dir.exists() || file.exists() {
+            return; // a host's own, which a test has no business moving
+        }
+        fs::create_dir_all(inside.parent().unwrap()).unwrap();
+        let _ = fs::remove_file(&inside);
+        std::os::unix::fs::symlink(kept.join("azure"), &dir).unwrap();
+        std::os::unix::fs::symlink(kept.join("pgpass"), &file).unwrap();
+        std::os::unix::fs::symlink(kept.join("hosts.yml"), &inside).unwrap();
+        let f = Fixture {
+            sandbox: Sandbox::build(&f.project, true),
+            ..f
+        };
+        let (_, out) = run(
+            &f,
+            &format!(
+                "cat {0}/azure/token {0}/pgpass {0}/hosts.yml {1} {2}/token; cat {0}/vimrc",
+                kept.display(),
+                file.display(),
+                dir.display()
+            ),
+        );
+        for link in [&dir, &file, &inside] {
+            let _ = fs::remove_file(link);
+        }
+        assert!(!out.contains("linked-"), "{out}");
+        assert!(out.contains("not a credential"), "{out}");
+    }
+
+    #[test]
+    fn nothing_is_asked_of_the_hosts_other_programs() {
+        // `open`, an Apple event and the clipboard, by their rules: to try
+        // them would open something on whoever runs this, or read what they
+        // last copied.
+        let f = fixture("asked", true);
+        let profile = f.sandbox.profile.as_deref().unwrap();
+        for rule in [
+            "(deny lsopen)",
+            "(deny appleevent-send)",
+            "(global-name-prefix \"com.apple.pasteboard.\")",
+            "(deny mach-priv-task-port)",
+        ] {
+            assert!(profile.contains(rule), "no {rule}");
+        }
+        assert!(
+            f.sandbox.gaps().iter().any(|g| g.contains("environment")),
+            "what cannot be refused is not said"
+        );
     }
 
     #[test]

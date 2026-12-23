@@ -19,10 +19,14 @@ pub const MAX_DOWNLOAD_BYTES: u64 = 100 * 1024 * 1024;
 /// extension.
 pub const MAX_DOWNLOAD_FILES: usize = 20_000;
 
+/// The file a download gains when something in the folder could not go in it.
+const LEFT_OUT: &str = "NOT-IN-THIS-DOWNLOAD.txt";
+
 use std::path::Path;
 
 use ajar_proto::{Entry, EntryKind};
 
+use crate::workspace::open::read_up_to;
 use crate::workspace::Filter;
 
 /// What a guest asked to download, ready to send.
@@ -42,20 +46,31 @@ pub fn build(
     path: &str,
     entries: &[Entry],
 ) -> Result<Download, String> {
-    let read = |rel: &str| -> Result<(Vec<u8>, u64), String> {
-        let abs = filter
-            .resolve_shared(rel)
-            .ok_or_else(|| format!("{rel} is not shared"))?;
-        let meta = std::fs::metadata(&abs).map_err(|e| format!("{rel}: {e}"))?;
+    let read = |rel: &str| -> Result<(Vec<u8>, u64, bool), String> {
+        let file = filter
+            .open_shared(rel)
+            .map_err(|why| format!("{rel}: {why}"))?;
+        let meta = file.metadata().map_err(|e| format!("{rel}: {e}"))?;
         let modified = meta
             .modified()
             .ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_secs());
-        Ok((
-            std::fs::read(&abs).map_err(|e| format!("{rel}: {e}"))?,
-            modified,
-        ))
+        #[cfg(unix)]
+        let runs = {
+            use std::os::unix::fs::PermissionsExt;
+            meta.permissions().mode() & 0o111 != 0
+        };
+        #[cfg(not(unix))]
+        let runs = false;
+        // To the limit and no further, whatever it has grown to since the
+        // tree was told its size.
+        let (bytes, more) =
+            read_up_to(file, MAX_DOWNLOAD_BYTES as usize).map_err(|e| format!("{rel}: {e}"))?;
+        if more {
+            return Err(too_big());
+        }
+        Ok((bytes, modified, runs))
     };
 
     let single =
@@ -64,7 +79,7 @@ pub fn build(
         if entries[0].size > MAX_DOWNLOAD_BYTES {
             return Err(too_big());
         }
-        let (bytes, _) = read(path)?;
+        let (bytes, ..) = read(path)?;
         return Ok(Download {
             name: base(path).to_string(),
             bytes,
@@ -98,11 +113,18 @@ pub fn build(
     };
     let inside = |rel: &str| format!("{top}/{}", rel.strip_prefix(&strip).unwrap_or(rel));
     let mut zip = Zip::default();
+    // What could not be read is left out and named, in the zip itself. One
+    // link that leads nowhere used to fail the whole download.
+    let mut left_out = Vec::new();
     for entry in entries {
         match entry.kind {
             EntryKind::File => {
-                let (bytes, modified) = read(&entry.path)?;
-                zip.add(&inside(&entry.path), &bytes, modified);
+                match read(&entry.path) {
+                    Ok((bytes, modified, runs)) => {
+                        zip.add(&inside(&entry.path), &bytes, modified, runs)
+                    }
+                    Err(why) => left_out.push(why),
+                }
                 if zip.len() as u64 > MAX_DOWNLOAD_BYTES {
                     return Err(too_big());
                 }
@@ -112,15 +134,23 @@ pub fn build(
             EntryKind::Dir => {
                 let prefix = format!("{}/", entry.path);
                 if entry.path != path && !entries.iter().any(|e| e.path.starts_with(&prefix)) {
-                    zip.add(&format!("{}/", inside(&entry.path)), b"", 0);
+                    zip.add(&format!("{}/", inside(&entry.path)), b"", 0, false);
                 }
             }
         }
     }
+    if !left_out.is_empty() {
+        let mut said = String::from("These could not be read, and are not in this download:\n\n");
+        for why in &left_out {
+            said.push_str(&why.escape_debug().to_string());
+            said.push('\n');
+        }
+        zip.add(&format!("{top}/{LEFT_OUT}"), said.as_bytes(), 0, false);
+    }
     Ok(Download {
         name: format!("{top}.zip"),
         bytes: zip.finish(),
-        files: files.len() as u32,
+        files: (files.len() - left_out.len()) as u32,
     })
 }
 
@@ -148,8 +178,9 @@ pub struct Zip {
 
 impl Zip {
     /// Add one file, or a folder when `name` ends in `/` and `data` is empty.
-    /// `modified` is seconds since the Unix epoch.
-    pub fn add(&mut self, name: &str, data: &[u8], modified: u64) {
+    /// `modified` is seconds since the Unix epoch; `runs`, whether the file
+    /// may be run, which a script unzipped without it could not.
+    pub fn add(&mut self, name: &str, data: &[u8], modified: u64, runs: bool) {
         let (time, date) = dos_time(modified);
         let crc = crc32(data);
         let size = data.len() as u32;
@@ -193,7 +224,11 @@ impl Zip {
         self.central.extend_from_slice(&0u16.to_le_bytes()); // comment
         self.central.extend_from_slice(&0u16.to_le_bytes()); // disk
         self.central.extend_from_slice(&0u16.to_le_bytes()); // internal
-        let mode: u32 = if folder { 0o040755 } else { 0o100644 };
+        let mode: u32 = match (folder, runs) {
+            (true, _) => 0o040755,
+            (false, true) => 0o100755,
+            (false, false) => 0o100644,
+        };
         self.central.extend_from_slice(&(mode << 16).to_le_bytes());
         self.central.extend_from_slice(&offset.to_le_bytes());
         self.central.extend_from_slice(name_bytes);
@@ -321,6 +356,44 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn what_cannot_be_read_is_left_out_and_named() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let root = std::env::temp_dir().join("ajar-archive-left-out");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("dir")).unwrap();
+        std::fs::write(root.join("dir/run.sh"), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(
+            root.join("dir/run.sh"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        symlink("nowhere", root.join("dangling")).unwrap();
+        symlink("dir", root.join("to-a-folder")).unwrap();
+        symlink("/etc/hosts", root.join("outside")).unwrap();
+        symlink("dir/run.sh", root.join("inside")).unwrap();
+        let root = root.canonicalize().unwrap();
+        let (ws, _) = crate::workspace::Workspace::scan(&root, 100).unwrap();
+        let got = build(&ws.filter(), "proj", "", &ws.under("")).unwrap();
+        let mut listed = names(&got.bytes);
+        listed.sort();
+        let note = format!("proj/{LEFT_OUT}");
+        assert_eq!(listed, [note.as_str(), "proj/dir/run.sh", "proj/inside"]);
+        assert_eq!(got.files, 2);
+        let text = String::from_utf8_lossy(&got.bytes);
+        for name in ["dangling", "to-a-folder", "outside"] {
+            assert!(text.contains(&format!("{name}: ")), "{name} is not named");
+        }
+        // And a script that runs still does, once unzipped.
+        let end = got.bytes.len() - 22;
+        let at = u32::from_le_bytes(got.bytes[end + 16..end + 20].try_into().unwrap()) as usize;
+        let mode = u32::from_le_bytes(got.bytes[at + 38..at + 42].try_into().unwrap()) >> 16;
+        assert_eq!(mode, 0o100755);
+        // One file asked for by itself still says why not.
+        assert!(build(&ws.filter(), "proj", "dangling", &ws.under("dangling")).is_err());
+    }
+
     #[test]
     fn crc_matches_the_standard_check_value() {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
@@ -343,9 +416,9 @@ mod tests {
     #[test]
     fn a_zip_lists_what_went_in_and_ends_where_it_says() {
         let mut zip = Zip::default();
-        zip.add("src/main.rs", b"fn main() {}\n", 1_791_376_496);
-        zip.add("empty/", b"", 1_791_376_496);
-        zip.add("caf\u{e9}.txt", &[0, 1, 2, 255], 1_791_376_496);
+        zip.add("src/main.rs", b"fn main() {}\n", 1_791_376_496, false);
+        zip.add("empty/", b"", 1_791_376_496, false);
+        zip.add("caf\u{e9}.txt", &[0, 1, 2, 255], 1_791_376_496, false);
         let bytes = zip.finish();
         let end = bytes.len() - 22;
         assert_eq!(&bytes[end..end + 4], &0x0605_4b50u32.to_le_bytes());

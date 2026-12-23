@@ -1,9 +1,9 @@
 //! Link ids. Readable enough to say out loud, wide enough not to guess.
 //!
-//! adjective-noun-4digits over 64 x 64 x 10000 ≈ 4.1e7 combinations. That is
-//! nowhere near enough to be a security boundary on its own — the session is
-//! ephemeral and the host sees every join — but it does make casual
-//! enumeration unrewarding.
+//! adjective-noun-4digits over 64 x 64 x 9000 ≈ 3.7e7 combinations. That is
+//! nowhere near enough to be a security boundary, and it is not one: what an id
+//! opens is sealed with the key in the link's fragment, which nobody can guess.
+//! It does make casual enumeration unrewarding.
 
 use rand::seq::IndexedRandom;
 use rand::RngExt;

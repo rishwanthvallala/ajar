@@ -198,4 +198,5 @@ async function main() {
 
 main().catch((e) => {
   fail(e.stack || e.message);
+  finish(procs, ""); // or the relay it started keeps this alive until CI gives up
 });

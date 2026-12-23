@@ -21,6 +21,8 @@ use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::debug;
 
+use crate::outbound::{Counted, OnItsWay};
+
 /// Per-pty scrollback kept for replay. Small on purpose: a client has to
 /// re-parse every escape sequence in it, and a megabyte takes visibly long.
 const RING_CAPACITY: usize = 256 * 1024;
@@ -65,19 +67,164 @@ pub struct PtySession {
     /// The shell's pid, so the control panel can account for everything
     /// running underneath it.
     pub pid: Option<u32>,
-    master: Box<dyn MasterPty + Send>,
-    input: Input,
+    /// Taken when the terminal is over, which is when it is dropped.
+    held: Option<Held>,
     ring: Arc<Mutex<Ring>>,
     /// Whether what the shell prints is sent on as it comes. Not for a shell
     /// kept ready, which is nobody's terminal yet: what it prints waits in
     /// the ring. Read and set with the ring held, so every byte is either in
     /// the replay a terminal starts with or sent after it, never both.
     sending: Arc<AtomicBool>,
+    on_its_way: Arc<OnItsWay>,
+}
+
+/// What a terminal is made of, and what has to be ended with it, in order.
+struct Held {
+    master: Box<dyn MasterPty + Send>,
+    input: Input,
     child: Box<dyn portable_pty::Child + Send + Sync>,
+}
+
+/// The status of a shell whose terminal was closed under it: 128 and the
+/// signal that says so, as a shell reports one.
+pub const HUNG_UP: i32 = 129;
+
+/// How long a program has to end once its terminal is gone, before it is
+/// ended.
+const TO_END: std::time::Duration = std::time::Duration::from_secs(1);
+
+impl Held {
+    /// End the shell and what it was running, and only then let go of the
+    /// terminal. Waits, so never on the agent's loop.
+    ///
+    /// Until 23 December closing a terminal dropped these and no more. The
+    /// thread that reads the terminal holds it open too, so nothing was hung
+    /// up and the program in it ran on; nobody waited for the shell, which
+    /// stayed in the process table; and the writer, dropped, writes a newline
+    /// and an end-of-file — which ran whatever a guest had half typed.
+    fn end(mut self) {
+        // Not what was queued either: it was for a terminal somebody closed.
+        self.input.epoch.fetch_add(1, Ordering::Relaxed);
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            #[cfg(unix)]
+            let job = self
+                .master
+                .process_group_leader()
+                .filter(|job| Some(*job as u32) != self.child.process_id());
+            // SIGHUP, a quarter of a second to take it, and SIGKILL. As the
+            // shell ends the system hangs up its terminal, which is what
+            // tells the program running in it.
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            #[cfg(unix)]
+            if let Some(job) = job {
+                let until = std::time::Instant::now() + TO_END;
+                while signal_group("-0", job) {
+                    if std::time::Instant::now() > until {
+                        signal_group("-KILL", job);
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            }
+        }
+        // Now there is no shell to read what dropping the writer writes.
+        let Input { tx, writer, .. } = self.input;
+        drop(tx);
+        #[cfg(target_os = "linux")]
+        wake(&writer, self.master.tty_name());
+        // Ended or left behind, never waited for without end: somebody is
+        // waiting for this to be over, the host who pressed ctrl-c perhaps.
+        let until = std::time::Instant::now() + TO_END;
+        while !writer.is_finished() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if !writer.is_finished() {
+            debug!("a terminal's writer is still waiting after its programs have gone");
+        }
+    }
+}
+
+/// Let a writer that is waiting for room in a terminal finish, by reading what
+/// is in its way. Linux leaves a write to a terminal waiting for a program to
+/// read it when there is none left that could, where macOS fails it: the
+/// thread stayed, and the terminal with it, for as long as the agent ran.
+#[cfg(target_os = "linux")]
+fn wake(writer: &std::thread::JoinHandle<Box<dyn Write + Send>>, tty: Option<std::path::PathBuf>) {
+    use std::os::unix::fs::OpenOptionsExt;
+    /// `O_NOCTTY`, so that it does not become the agent's own terminal, and
+    /// `O_NONBLOCK`, since there may be nothing to read.
+    const HOW: i32 = 0o400 | 0o4000;
+    if writer.is_finished() {
+        return;
+    }
+    let tty = tty.and_then(|path| {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(HOW)
+            .open(path)
+            .ok()
+    });
+    let Some(mut tty) = tty else { return };
+    let until = std::time::Instant::now() + TO_END;
+    let mut unread = [0; 4096];
+    while !writer.is_finished() && std::time::Instant::now() < until {
+        if !matches!(tty.read(&mut unread), Ok(n) if n > 0) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+}
+
+/// Send a process group a signal, and say whether there was one to send it
+/// to. Through the shell's own `kill`, which every system has, and which
+/// keeps this crate free of `unsafe`. With no `--` before the group: Debian's
+/// shell takes one for a process.
+#[cfg(unix)]
+fn signal_group(signal: &str, group: i32) -> bool {
+    std::process::Command::new("/bin/sh")
+        .args(["-c", "kill \"$1\" \"-$2\"", "ajar-end", signal])
+        .arg(group.to_string())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+impl Drop for PtySession {
+    fn drop(&mut self) {
+        let Some(held) = self.let_go() else {
+            return;
+        };
+        // Handed over rather than captured, so that a thread that cannot be
+        // started — a full process table is when somebody closes terminals —
+        // does not drop them here, newline and all.
+        let (tx, rx) = mpsc::channel::<Held>();
+        let started = std::thread::Builder::new()
+            .name("ajar-pty-end".into())
+            .spawn(move || {
+                if let Ok(held) = rx.recv() {
+                    held.end();
+                }
+            });
+        match started {
+            Ok(_) => drop(tx.send(held)),
+            Err(_) => held.end(),
+        }
+    }
 }
 
 /// The size a shell is started at before anyone has said theirs.
 const UNASKED: (u16, u16) = (80, 24);
+
+/// The size of a terminal, for one asked for. A terminal is as small as the
+/// smallest window on it, for everybody, so one guest saying one column by one
+/// row left everyone with that; and a program that keeps a screen allocates
+/// what it is told. `None` for a page that has no size to give, as one in a
+/// tab nobody is looking at has not.
+pub fn fitting(cols: u16, rows: u16) -> Option<(u16, u16)> {
+    (cols > 0 && rows > 0).then(|| (cols.clamp(20, 1000), rows.clamp(4, 500)))
+}
 
 /// A shell started ahead of being asked for.
 struct Spare {
@@ -98,6 +245,9 @@ struct Spare {
 /// in any terminal emulator.
 struct Input {
     tx: mpsc::Sender<(u64, Vec<u8>)>,
+    /// The thread, which gives the writer back when it is done: see
+    /// [`Held::end`] for why it may not be dropped just anywhere.
+    writer: std::thread::JoinHandle<Box<dyn Write + Send>>,
     queued: Arc<AtomicUsize>,
     /// Bumped by an interrupt. Input queued before it is dropped unwritten,
     /// so a ctrl-c is not stuck behind the paste it is meant to stop.
@@ -110,7 +260,7 @@ impl Input {
         let queued = Arc::new(AtomicUsize::new(0));
         let epoch = Arc::new(AtomicU64::new(0));
         let (left, current) = (queued.clone(), epoch.clone());
-        std::thread::Builder::new()
+        let writer = std::thread::Builder::new()
             .name(format!("ajar-pty-in-{id}"))
             .spawn(move || {
                 for (sent_in, bytes) in rx {
@@ -126,9 +276,15 @@ impl Input {
                         break;
                     }
                 }
+                writer
             })
             .context("spawning pty writer thread")?;
-        Ok(Self { tx, queued, epoch })
+        Ok(Self {
+            tx,
+            writer,
+            queued,
+            epoch,
+        })
     }
 
     fn send(&self, bytes: &[u8]) -> Result<()> {
@@ -151,15 +307,41 @@ impl Input {
 }
 
 impl PtySession {
+    /// Take what has to be ended. What it still prints is read and goes
+    /// nowhere, however much is on its way.
+    fn let_go(&mut self) -> Option<Held> {
+        self.sending.store(false, Ordering::Release);
+        self.on_its_way.wake();
+        self.held.take()
+    }
+
+    fn held(&mut self) -> &mut Held {
+        self.held.as_mut().expect("held until it is dropped")
+    }
+
     /// Queue input for the terminal. Never blocks: see `Input`.
     pub fn write(&mut self, bytes: &[u8]) -> Result<()> {
-        self.input.send(bytes)
+        self.held().input.send(bytes)
+    }
+
+    /// How the shell ended, just after it has: its terminal is let go of a
+    /// moment before there is a status to ask for.
+    fn status(&mut self) -> i32 {
+        for _ in 0..25 {
+            match self.held().child.try_wait() {
+                Ok(Some(status)) => return status.exit_code() as i32,
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(2)),
+                Err(_) => break,
+            }
+        }
+        HUNG_UP
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) -> Result<()> {
         self.cols = cols;
         self.rows = rows;
-        self.master
+        self.held()
+            .master
             .resize(PtySize {
                 rows,
                 cols,
@@ -179,6 +361,8 @@ impl PtySession {
 pub struct PtyOutput {
     pub pty_id: u32,
     pub bytes: Vec<u8>,
+    /// What the terminal waits for before it is read much further.
+    pub counted: Counted,
 }
 
 /// A pty that has exited.
@@ -188,6 +372,7 @@ pub struct PtyExit {
 
 pub struct PtyRegistry {
     sessions: HashMap<u32, PtySession>,
+    on_its_way: Arc<OnItsWay>,
     next_id: u32,
     /// The shell, or the sandbox wrapped around it. The process limit goes
     /// around this at each open, because its value depends on what the host is
@@ -227,6 +412,7 @@ impl PtyRegistry {
         }
         Self {
             sessions: HashMap::new(),
+            on_its_way: Default::default(),
             next_id: 1,
             launch: (program, args),
             confined,
@@ -274,19 +460,38 @@ impl PtyRegistry {
         self.sessions.get(&id)
     }
 
-    pub fn remove(&mut self, id: u32) {
-        self.sessions.remove(&id);
+    /// Close a terminal, and end what runs in it. Whether there was one.
+    pub fn remove(&mut self, id: u32) -> bool {
+        self.sessions.remove(&id).is_some()
     }
 
-    /// A shell has ended. Whether it was a terminal, which everyone is then
-    /// told has closed — not when it was the one kept ready, which nobody
+    /// A shell has ended. How, if it was a terminal, which everyone is then
+    /// told has closed — nothing when it was the one kept ready, which nobody
     /// was ever told of.
-    pub fn exited(&mut self, id: u32) -> bool {
+    pub fn exited(&mut self, id: u32) -> Option<i32> {
         if self.spare.as_ref().is_some_and(|spare| spare.id == id) {
             self.spare = None;
-            return false;
+            return None;
         }
-        self.sessions.remove(&id).is_some()
+        self.sessions.remove(&id).map(|mut ended| ended.status())
+    }
+
+    /// End every terminal, and wait for that. For the way out: what is still
+    /// ending when the agent does is not ended.
+    pub fn end_all(&mut self) {
+        let spare = self.spare.take().map(|spare| spare.session);
+        let ending: Vec<_> = self
+            .sessions
+            .drain()
+            .map(|(_, session)| session)
+            .chain(spare)
+            .filter_map(|mut session| session.let_go())
+            .collect();
+        std::thread::scope(|scope| {
+            for held in ending {
+                scope.spawn(|| held.end());
+            }
+        });
     }
 
     /// Start a shell for whoever opens a terminal next, unless one is
@@ -340,7 +545,7 @@ impl PtyRegistry {
                 (Some(then), Some(now)) => now <= then.saturating_add(self.limits.processes / 2),
                 _ => true,
             };
-            let running = matches!(spare.session.child.try_wait(), Ok(None));
+            let running = matches!(spare.session.held().child.try_wait(), Ok(None));
             if roomy && running {
                 spare.session.opened_by = opened_by;
                 let _ = spare.session.resize(cols, rows);
@@ -392,9 +597,11 @@ impl PtyRegistry {
         // the sandbox launches inherits them too.
         let guests: Vec<u32> = self.roots().into_iter().map(|(_, pid)| pid).collect();
         let in_use = crate::limits::in_use(&guests);
-        let (program, args) =
+        let (program, mut args) =
             self.limits
                 .wrap(self.launch.0.clone(), self.launch.1.clone(), in_use);
+        #[cfg(unix)]
+        crate::sandbox::Sandbox::for_tty(&mut args, pair.master.tty_name());
         let mut cmd = CommandBuilder::new(&program);
         for arg in &args {
             cmd.arg(arg);
@@ -406,6 +613,7 @@ impl PtyRegistry {
         for name in &self.withheld {
             cmd.env_remove(name);
         }
+        cmd.env_remove(crate::secrets::LEFT);
         // Without this many programs assume a dumb terminal and refuse colour.
         cmd.env("TERM", "xterm-256color");
         cmd.env("AJAR", "1");
@@ -432,6 +640,7 @@ impl PtyRegistry {
 
         let ring_for_thread = ring.clone();
         let sending_for_thread = sending.clone();
+        let on_its_way = self.on_its_way.clone();
         std::thread::Builder::new()
             .name(format!("ajar-pty-{id}"))
             .spawn(move || {
@@ -446,8 +655,18 @@ impl PtyRegistry {
                                 ring.push(&bytes);
                                 sending_for_thread.load(Ordering::Acquire)
                             };
-                            if send && out.send(PtyOutput { pty_id: id, bytes }).is_err() {
-                                break;
+                            // Read on with nobody to send it to: a shell
+                            // waits, as it ends, for what it printed to be
+                            // taken.
+                            if send {
+                                let counted = on_its_way.count(bytes.len());
+                                let _ = out.send(PtyOutput {
+                                    pty_id: id,
+                                    bytes,
+                                    counted,
+                                });
+                                on_its_way
+                                    .wait_for_room(|| !sending_for_thread.load(Ordering::Acquire));
                             }
                         }
                         Err(e) => {
@@ -466,11 +685,14 @@ impl PtyRegistry {
                 rows,
                 opened_by,
                 pid,
-                master: pair.master,
-                input,
+                held: Some(Held {
+                    master: pair.master,
+                    input,
+                    child,
+                }),
                 ring,
                 sending,
-                child,
+                on_its_way: self.on_its_way.clone(),
             },
             in_use,
         ))
@@ -538,6 +760,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_terminal_with_a_paste_stuck_in_it_ends_and_takes_its_writer_with_it() {
+        let (mut registry, out, _printed, exits, _ended) = registry();
+        // It reads nothing, ever, so what is typed at it stays in the way.
+        registry.launch.1 = vec!["-c".into(), "printf ready-%s 42; exec sleep 600".into()];
+        let (id, _) = registry.open(80, 24, 7, out, exits).unwrap();
+        registry
+            .sessions
+            .get_mut(&id)
+            .unwrap()
+            .write(format!("{}\n", "x".repeat(63)).repeat(512).as_bytes())
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let held = registry.sessions.remove(&id).unwrap().let_go().unwrap();
+        let queued = held.input.queued.clone();
+        let (gone, went) = mpsc::channel();
+        std::thread::spawn(move || {
+            held.end();
+            // What the writer holds of this goes when it does.
+            let _ = gone.send(());
+        });
+        went.recv_timeout(std::time::Duration::from_secs(5))
+            .expect("closing it waited for a program to read what was typed");
+        assert_eq!(Arc::strong_count(&queued), 1, "its writer is still there");
+    }
+
     /// A registry of plain shells in a folder of its own, and where what they print and their ends arrive.
     fn registry() -> (
         PtyRegistry,
@@ -550,6 +798,7 @@ mod tests {
         let (exit_tx, exit_rx) = tokio::sync::mpsc::unbounded_channel();
         let registry = PtyRegistry {
             sessions: HashMap::new(),
+            on_its_way: Default::default(),
             next_id: 1,
             // A shell that says when it is up and then reads, as any does.
             launch: (
@@ -659,7 +908,7 @@ mod tests {
         });
         assert_eq!(ended, Some(spare));
         assert!(
-            !ptys.exited(spare),
+            ptys.exited(spare).is_none(),
             "a shell nobody was told of was said to have closed"
         );
         assert!(ptys.spare.is_none());
@@ -669,7 +918,7 @@ mod tests {
         let dead = ptys.spare.as_ref().unwrap().id;
         wait_for("the second one's end", || {
             matches!(
-                ptys.spare.as_mut().unwrap().session.child.try_wait(),
+                ptys.spare.as_mut().unwrap().session.held().child.try_wait(),
                 Ok(Some(_))
             )
         });
@@ -678,7 +927,169 @@ mod tests {
         assert_ne!(id, dead);
         assert!(printed.is_empty());
         // A terminal that ends is one that closed.
-        assert!(ptys.exited(id));
+        assert!(ptys.exited(id).is_some());
+    }
+
+    /// The status `ps` gives a process, nothing when there is none.
+    fn state_of(pid: u32) -> String {
+        let out = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// An interactive shell in a folder of its own, as a guest has.
+    fn at_a_prompt(name: &str) -> (PtyRegistry, u32, std::path::PathBuf) {
+        let (mut ptys, out_tx, _out_rx, exit_tx, _exit_rx) = registry();
+        let dir = std::env::temp_dir().join(format!("ajar-pty-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        ptys.cwd = dir.clone();
+        let script = "PS1='pro''mpt> ' exec /bin/bash --norc --noprofile -i";
+        ptys.launch = ("/bin/sh".into(), vec!["-c".into(), script.into()]);
+        let (id, _) = ptys.open(80, 24, 7, out_tx, exit_tx).unwrap();
+        ptys.spare = None;
+        wait_for("a prompt", || {
+            let printed = ptys.get(id).unwrap().replay();
+            String::from_utf8_lossy(&printed).contains("prompt> ")
+        });
+        (ptys, id, dir)
+    }
+
+    #[test]
+    fn closing_a_terminal_never_runs_what_was_half_typed() {
+        // At a prompt; and behind a program, where the shell would read it as
+        // soon as that one ended.
+        for running in ["", "sleep 300\n"] {
+            let (mut ptys, id, dir) = at_a_prompt("half");
+            let shell = ptys.get(id).unwrap().pid.unwrap();
+            let session = ptys.get_mut(id).unwrap();
+            session.write(running.as_bytes()).unwrap();
+            // Until the program has the terminal, which then echoes.
+            wait_for("the program", || {
+                let leader = session.held().master.process_group_leader();
+                running.is_empty() || leader != Some(shell as i32)
+            });
+            session.write(b"touch never-entered").unwrap();
+            wait_for("its echo", || {
+                let printed = ptys.get(id).unwrap().replay();
+                String::from_utf8_lossy(&printed).contains("never-entered")
+            });
+            assert!(ptys.remove(id));
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            assert!(
+                !dir.join("never-entered").exists(),
+                "half a line was run, after {running:?}"
+            );
+            wait_for("the shell's end", || state_of(shell).is_empty());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn closing_a_terminal_ends_what_runs_in_it() {
+        // One that takes the news, and one that does not.
+        for ignores in ["", "trap '' HUP TERM INT; "] {
+            let (mut ptys, id, dir) = at_a_prompt("running");
+            let shell = ptys.get(id).unwrap().pid.unwrap();
+            let line =
+                format!("/bin/sh -c \"{ignores}echo \\$\\$ > pid; while :; do sleep 1; done\"\n");
+            ptys.get_mut(id).unwrap().write(line.as_bytes()).unwrap();
+            let mut program = None;
+            wait_for("the program", || {
+                let written = std::fs::read_to_string(dir.join("pid")).unwrap_or_default();
+                program = written.trim().parse::<u32>().ok();
+                program.is_some()
+            });
+            let program = program.unwrap();
+            assert!(!state_of(program).is_empty());
+            assert!(ptys.remove(id));
+            // The program is whoever adopted it's to wait for, and in a
+            // container that may be nobody.
+            wait_for("the program's end", || {
+                state_of(program).is_empty() || state_of(program).starts_with('Z')
+            });
+            // The shell is ours: `ps` shows one not waited for as a zombie,
+            // for as long as the agent runs.
+            wait_for("the shell's end", || state_of(shell).is_empty());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_terminal_prints_no_faster_than_it_is_taken_and_nothing_is_lost() {
+        use crate::outbound::MAX_ON_ITS_WAY;
+        let (mut ptys, out_tx, mut out_rx, exit_tx, _exit_rx) = registry();
+        // About three times what may be on its way.
+        let script = "i=0; while [ $i -lt 100000 ]; do i=$((i+1)); echo $i; done; echo done";
+        ptys.launch = ("/bin/sh".into(), vec!["-c".into(), script.into()]);
+        let (id, printed) = ptys.open(80, 24, 7, out_tx, exit_tx).unwrap();
+        assert!(printed.is_empty());
+
+        // Nothing of it reaches the relay: it stops, a read over at the most.
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let mut held = Vec::new();
+        while let Ok(output) = out_rx.try_recv() {
+            held.push(output);
+        }
+        let size: usize = held.iter().map(|o| o.bytes.len()).sum();
+        assert!(
+            (8192..MAX_ON_ITS_WAY + 8192).contains(&size),
+            "{size} read ahead"
+        );
+
+        // It does, and the terminal goes on from where it was.
+        let mut all = Vec::new();
+        for output in held {
+            all.extend_from_slice(&output.bytes);
+        }
+        wait_for("the end of it", || {
+            while let Ok(output) = out_rx.try_recv() {
+                all.extend_from_slice(&output.bytes);
+            }
+            all.ends_with(b"done\r\n")
+        });
+        let want: String = (1..=100_000).map(|n| format!("{n}\r\n")).collect();
+        assert!(all == (want + "done\r\n").as_bytes(), "{} came", all.len());
+        assert!(ptys.remove(id));
+    }
+
+    #[test]
+    fn a_terminal_that_is_held_back_can_be_closed() {
+        let (mut ptys, out_tx, mut out_rx, exit_tx, mut exit_rx) = registry();
+        ptys.launch = ("/bin/sh".into(), vec!["-c".into(), "exec yes".into()]);
+        let (id, _) = ptys.open(80, 24, 7, out_tx, exit_tx).unwrap();
+        ptys.spare = None;
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let shell = ptys.get(id).unwrap().pid.unwrap();
+        assert!(ptys.remove(id));
+        wait_for("its end", || state_of(shell).is_empty());
+        wait_for("its reader's", || {
+            exit_rx.try_recv().is_ok_and(|exit| exit.pty_id == id)
+        });
+        while out_rx.try_recv().is_ok() {}
+    }
+
+    #[test]
+    fn the_way_out_waits_for_every_terminal_to_end() {
+        let (mut ptys, id, dir) = at_a_prompt("way-out");
+        let shell = ptys.get(id).unwrap().pid.unwrap();
+        ptys.end_all();
+        assert!(state_of(shell).is_empty() && ptys.ids().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_shell_that_ends_says_how() {
+        let (mut ptys, id, dir) = at_a_prompt("status");
+        ptys.get_mut(id).unwrap().write(b"exit 7\n").unwrap();
+        let shell = ptys.get(id).unwrap().pid.unwrap();
+        wait_for("its end", || {
+            state_of(shell).is_empty() || state_of(shell).starts_with('Z')
+        });
+        assert_eq!(ptys.exited(id), Some(7));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -700,6 +1111,16 @@ mod tests {
             input.send(&vec![b'x'; MAX_QUEUED_INPUT / 2]).unwrap();
         }
         assert!(input.queued.load(Ordering::Relaxed) <= MAX_QUEUED_INPUT);
+    }
+
+    #[test]
+    fn one_page_cannot_shrink_a_terminal_to_nothing() {
+        assert_eq!(fitting(132, 40), Some((132, 40)));
+        // A phone's is a size like any other.
+        assert_eq!(fitting(38, 12), Some((38, 12)));
+        assert_eq!(fitting(1, 1), Some((20, 4)));
+        assert_eq!(fitting(65535, 65535), Some((1000, 500)));
+        assert_eq!(fitting(0, 24), None);
     }
 
     #[test]

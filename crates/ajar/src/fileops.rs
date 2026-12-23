@@ -15,14 +15,16 @@
 //!   is an error, not a way out. Checking a path and then using it with the
 //!   standard library would leave that moment open.
 //! - **Nothing the tree hides.** A path is refused when the ignore rules
-//!   hide it — `.git`, dependencies, a gitignored `.env` — as written, and
-//!   when it goes through a link at all, since where a link leads is not what
-//!   it says.
+//!   hide it — `.git`, dependencies, a gitignored `.env` — as written and as
+//!   it is spelled on the disk, which on a Mac need not be the same: `.ENV`
+//!   opens `.env`. And when it goes through a link at all, since where a link
+//!   leads is not what it says.
 //!
 //! Whether the guest may — the session is not read-only — is the caller's to
 //! say (`main.rs`), since it is not a question about the folder.
 
-use std::io::{Read, Write};
+use std::io::Write;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ajar_proto::{
@@ -30,9 +32,10 @@ use ajar_proto::{
     VIEW_MAX_BYTES,
 };
 use cap_std::ambient_authority;
-use cap_std::fs::{Dir, OpenOptions};
+use cap_std::fs::{Dir, Metadata, OpenOptions};
 use sha2::{Digest, Sha256};
 
+use crate::workspace::open::{open_regular, read_up_to};
 use crate::workspace::Filter;
 
 /// As long as a path may be, and each name in it: what every filesystem
@@ -74,8 +77,102 @@ fn io(what: &str, e: std::io::Error) -> String {
 /// character or backslash, not absurdly long. Then the ignore rules, as
 /// written. Then every folder on the way to it: there and a folder, or not
 /// there yet — never a file, and never a link, whose name says nothing of
-/// where it leads.
-fn checked(filter: &Filter, dir: &Dir, rel: &str, is_dir: bool) -> Result<(), String> {
+/// where it leads. And then the ignore rules again, asked about the names as
+/// the disk has them: `.GIT/config` and `.ENV` are `.git/config` and `.env`
+/// to a Mac, and are no ignore rule's.
+///
+/// Returned as the disk spells it, which is the path to use from here on.
+fn checked(filter: &Filter, dir: &Dir, rel: &str, is_dir: bool) -> Result<String, String> {
+    shown_as_written(filter, dir, rel, is_dir)?;
+    let real = on_disk(filter, dir, rel)?;
+    if real != rel && filter.is_ignored(&filter.root().join(&real), is_dir) {
+        return Err(hidden(rel));
+    }
+    Ok(real)
+}
+
+fn hidden(rel: &str) -> String {
+    format!(
+        "{rel} is hidden by the folder's ignore rules, and what the file list hides is not changed from it"
+    )
+}
+
+/// `rel` with each name in it that exists spelled as the disk has it. What
+/// is not there yet keeps the spelling it was asked for in, and is refused
+/// if it would be one of the folders never shown.
+fn on_disk(filter: &Filter, dir: &Dir, rel: &str) -> Result<String, String> {
+    let mut real = String::with_capacity(rel.len());
+    let mut missing = false;
+    for name in rel.split('/') {
+        let above = if real.is_empty() { "." } else { &real };
+        if !missing {
+            match name_on_disk(dir, above, name).map_err(|e| io(rel, e))? {
+                Some(name) => {
+                    if !real.is_empty() {
+                        real.push('/');
+                    }
+                    real.push_str(&name);
+                    continue;
+                }
+                None => missing = true,
+            }
+        }
+        if filter.hides_new(name) {
+            return Err(hidden(rel));
+        }
+        if !real.is_empty() {
+            real.push('/');
+        }
+        real.push_str(name);
+    }
+    Ok(real)
+}
+
+/// How the folder `above` spells the name it has for `name`: that very name
+/// if it is in there, or the one of the same file, on a disk where case or
+/// the form of an accent is no difference. None if it is not there.
+fn name_on_disk(dir: &Dir, above: &str, name: &str) -> std::io::Result<Option<String>> {
+    #[cfg(unix)]
+    let same_file = |a: &Metadata, b: &Metadata| {
+        use cap_std::fs::MetadataExt;
+        (a.dev(), a.ino()) == (b.dev(), b.ino())
+    };
+    let path = format!("{above}/{name}");
+    let meta = match dir.symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut same = None;
+    for entry in dir.read_dir(above)? {
+        let entry = entry?;
+        let there = entry.file_name();
+        if there == name {
+            return Ok(Some(name.to_string()));
+        }
+        // Not returned at once: the name itself may come later, as another
+        // hard link to the same file.
+        #[cfg(unix)]
+        let is_it = same.is_none() && entry.metadata().is_ok_and(|m| same_file(&m, &meta));
+        #[cfg(not(unix))]
+        let is_it = same.is_none()
+            && !meta.is_symlink()
+            && there.to_string_lossy().to_lowercase() == name.to_lowercase();
+        if is_it {
+            same = there.into_string().ok();
+        }
+    }
+    same.map(Some).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "the folder does not list a file by that name",
+        )
+    })
+}
+
+/// The part of `checked` that asks about the path as it is written: all of
+/// it for a path that came from the tree, whose names are the disk's own.
+fn shown_as_written(filter: &Filter, dir: &Dir, rel: &str, is_dir: bool) -> Result<(), String> {
     if rel.is_empty() {
         return Err("a name is needed".into());
     }
@@ -97,9 +194,7 @@ fn checked(filter: &Filter, dir: &Dir, rel: &str, is_dir: bool) -> Result<(), St
         }
     }
     if filter.is_ignored(&filter.root().join(rel), is_dir) {
-        return Err(format!(
-            "{rel} is hidden by the folder's ignore rules, and what the file list hides is not changed from it"
-        ));
+        return Err(hidden(rel));
     }
     let mut at = 0;
     while let Some(slash) = rel[at..].find('/') {
@@ -125,7 +220,8 @@ fn checked(filter: &Filter, dir: &Dir, rel: &str, is_dir: bool) -> Result<(), St
 /// as `mkdir -p` would make them.
 pub fn make(filter: &Filter, rel: &str, is_dir: bool) -> Result<(), String> {
     let dir = folder(filter)?;
-    checked(filter, &dir, rel, is_dir)?;
+    let rel = checked(filter, &dir, rel, is_dir)?;
+    let rel = rel.as_str();
     if dir.symlink_metadata(rel).is_ok() {
         return Err(format!("there is already something called {rel}"));
     }
@@ -151,11 +247,24 @@ pub fn rename(filter: &Filter, from: &str, to: &str, replace: bool) -> Result<()
         .symlink_metadata(from)
         .map_err(|_| format!("{from} is not there any more"))?;
     let moving_dir = meta.is_dir();
-    checked(filter, &dir, from, moving_dir)?;
-    checked(filter, &dir, to, moving_dir)?;
-    if from == to {
+    let from = checked(filter, &dir, from, moving_dir)?;
+    let asked = to;
+    let to = checked(filter, &dir, to, moving_dir)?;
+    if from == asked {
         return Ok(());
     }
+    // The same file by another spelling of its name — `readme.md` to
+    // `README.md` on a Mac — is the change asked for, not something in the
+    // way of it.
+    if from == to {
+        let (above, name) = (parent_of(&to), asked.rsplit('/').next().unwrap_or(asked));
+        if filter.hides_new(name) {
+            return Err(hidden(asked));
+        }
+        let to = above.map_or(name.to_string(), |above| format!("{above}/{name}"));
+        return dir.rename(&from, &dir, &to).map_err(|e| io(&from, e));
+    }
+    let (from, to) = (from.as_str(), to.as_str());
     if moving_dir && to.starts_with(&format!("{from}/")) {
         return Err("a folder cannot go inside itself".into());
     }
@@ -186,7 +295,8 @@ pub fn remove(filter: &Filter, rel: &str) -> Result<bool, String> {
         .symlink_metadata(rel)
         .map_err(|_| format!("{rel} is not there any more"))?;
     let was_dir = meta.is_dir();
-    checked(filter, &dir, rel, was_dir)?;
+    let rel = checked(filter, &dir, rel, was_dir)?;
+    let rel = rel.as_str();
     if was_dir {
         dir.remove_dir_all(rel).map_err(|e| io(rel, e))?;
     } else {
@@ -198,15 +308,19 @@ pub fn remove(filter: &Filter, rel: &str) -> Result<bool, String> {
 
 /// Whether an upload to `rel` would be taken, before any of its bytes are.
 pub fn may_put(filter: &Filter, rel: &str, replace: bool) -> Result<(), String> {
-    let dir = folder(filter)?;
-    checked(filter, &dir, rel, false)?;
-    match dir.symlink_metadata(rel) {
+    may_put_in(filter, &folder(filter)?, rel, replace).map(drop)
+}
+
+/// The same, answered with the path to write: `rel` as the disk spells it.
+fn may_put_in(filter: &Filter, dir: &Dir, rel: &str, replace: bool) -> Result<String, String> {
+    let rel = checked(filter, dir, rel, false)?;
+    match dir.symlink_metadata(&rel) {
         Ok(meta) if meta.is_dir() => Err(format!("{rel} is a folder")),
         Ok(meta) if meta.is_symlink() => Err(format!(
             "{rel} is a link, and nothing is written through one"
         )),
         Ok(_) if !replace => Err(format!("there is already a file called {rel}")),
-        _ => Ok(()),
+        _ => Ok(rel),
     }
 }
 
@@ -215,8 +329,16 @@ static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 /// `bytes` as the whole of `rel`: written beside it under a name of its own
 /// and renamed over it, so nobody reads half of it, and a link put where it
 /// was is replaced rather than followed. An existing file keeps its mode.
-fn write_whole(dir: &Dir, rel: &str, bytes: &[u8]) -> Result<(), String> {
+fn write_whole(dir: &Dir, rel: &str, bytes: &[u8]) -> std::io::Result<()> {
     let permissions = dir.metadata(rel).ok().map(|m| m.permissions());
+    let mut how = OpenOptions::new();
+    how.write(true).create_new(true);
+    // Nobody else's to read until it has the mode of the file it replaces.
+    #[cfg(unix)]
+    if permissions.is_some() {
+        use cap_std::fs::OpenOptionsExt;
+        how.mode(0o600);
+    }
     let parent = parent_of(rel);
     for _ in 0..100 {
         let n = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
@@ -225,10 +347,10 @@ fn write_whole(dir: &Dir, rel: &str, bytes: &[u8]) -> Result<(), String> {
             Some(parent) => format!("{parent}/{name}"),
             None => name,
         };
-        let mut file = match dir.open_with(&temp, OpenOptions::new().write(true).create_new(true)) {
+        let mut file = match dir.open_with(&temp, &how) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(io(rel, e)),
+            Err(e) => return Err(e),
         };
         let mut written = file.write_all(bytes).and_then(|()| file.sync_all());
         if let (Ok(()), Some(permissions)) = (&written, &permissions) {
@@ -239,25 +361,46 @@ fn write_whole(dir: &Dir, rel: &str, bytes: &[u8]) -> Result<(), String> {
         if done.is_err() {
             let _ = dir.remove_file(&temp);
         }
-        return done.map_err(|e| io(rel, e));
+        return done;
     }
-    Err(format!("{rel}: no temporary name was free beside it"))
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "no temporary name was free beside it",
+    ))
+}
+
+/// An open document, written back to the file it came from — the one its
+/// path leads to, when that is a link inside the folder.
+///
+/// Beneath the folder like everything here. It was written with the standard
+/// library until 23 December, each folder's path asked about before and after:
+/// a guest with a shell, swapping the folder for a link out of it between one
+/// question and the next, had a chance to have what they typed written over a
+/// file of the host's of the same name.
+pub fn save(filter: &Filter, rel: &str, bytes: &[u8]) -> std::io::Result<()> {
+    let gone = || std::io::Error::from(std::io::ErrorKind::NotFound);
+    let real = filter.resolve_shared(rel).ok_or_else(gone)?;
+    let root = filter.root().canonicalize()?;
+    let inside = real.strip_prefix(&root).ok().and_then(Path::to_str);
+    let dir = Dir::open_ambient_dir(&root, ambient_authority())?;
+    write_whole(&dir, inside.ok_or_else(gone)?, bytes)
 }
 
 /// An uploaded file, written whole.
 pub fn put(filter: &Filter, rel: &str, bytes: &[u8], replace: bool) -> Result<(), String> {
-    may_put(filter, rel, replace)?;
     let dir = folder(filter)?;
-    if let Some(parent) = parent_of(rel) {
+    let rel = may_put_in(filter, &dir, rel, replace)?;
+    if let Some(parent) = parent_of(&rel) {
         dir.create_dir_all(parent).map_err(|e| io(parent, e))?;
     }
-    write_whole(&dir, rel, bytes)
+    write_whole(&dir, &rel, bytes).map_err(|e| io(&rel, e))
 }
 
 /// A file's bytes, to look at: one the tree shows, up to [`VIEW_MAX_BYTES`].
 pub fn view(filter: &Filter, rel: &str) -> Result<Vec<u8>, String> {
     let dir = folder(filter)?;
-    checked(filter, &dir, rel, false)?;
+    let rel = checked(filter, &dir, rel, false)?;
+    let rel = rel.as_str();
     let meta = dir
         .symlink_metadata(rel)
         .map_err(|_| format!("{rel} is not there"))?;
@@ -275,13 +418,10 @@ pub fn view(filter: &Filter, rel: &str) -> Result<Vec<u8>, String> {
         ));
     }
     // Read to the limit and no further, whatever it has grown to since.
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    dir.open(rel)
-        .map_err(|e| io(rel, e))?
-        .take(VIEW_MAX_BYTES)
-        .read_to_end(&mut bytes)
-        .map_err(|e| io(rel, e))?;
-    Ok(bytes)
+    open_regular(&dir, Path::new(rel))
+        .and_then(|file| read_up_to(file, VIEW_MAX_BYTES as usize))
+        .map(|(bytes, _)| bytes)
+        .map_err(|e| io(rel, e))
 }
 
 // ------------------------------------------------------------------ search
@@ -408,9 +548,9 @@ fn describe(text: &str, found: &[Hit]) -> Vec<FoundMatch> {
         at = hit.start;
         let matched = &text[hit.start..hit.end];
         let matched_units: u64 = matched.chars().map(|c| c.len_utf16() as u64).sum();
-        let line_end = text[hit.end..]
-            .find(['\r', '\n'])
-            .map_or(text.len(), |n| hit.end + n);
+        // No further than is shown: to the line's end each time was the whole
+        // of a minified file for each match in it, five seconds of a search.
+        let after = first_units(&text[hit.end..], 80);
         out.push(FoundMatch {
             start: units,
             end: units + matched_units,
@@ -418,7 +558,7 @@ fn describe(text: &str, found: &[Hit]) -> Vec<FoundMatch> {
             column: (units - line_units) as u32 + 1,
             before: last_units(&text[line_start..hit.start], 80).to_string(),
             hit: first_units(matched, 160).to_string(),
-            after: first_units(&text[hit.end..line_end], 80).to_string(),
+            after: after[..after.find(['\r', '\n']).unwrap_or(after.len())].to_string(),
         });
     }
     out
@@ -432,13 +572,9 @@ fn text_of(dir: &Dir, rel: &str) -> Option<String> {
     if !meta.is_file() || meta.len() as usize > MAX_FILE_BYTES {
         return None;
     }
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    dir.open(rel)
-        .ok()?
-        .take(MAX_FILE_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() > MAX_FILE_BYTES || bytes.iter().take(8192).any(|b| *b == 0) {
+    let file = open_regular(dir, Path::new(rel)).ok()?;
+    let (bytes, more) = read_up_to(file, MAX_FILE_BYTES).ok()?;
+    if more || bytes.iter().take(8192).any(|b| *b == 0) {
         return None;
     }
     String::from_utf8(bytes).ok()
@@ -451,8 +587,9 @@ fn folder_of(filter: &Filter, dir: &Dir, rel: &str) -> Option<Dir> {
         return dir.try_clone().ok();
     }
     // Its shape, the ignore rules, and every folder on the way to it — and
-    // then itself, which `checked` leaves to whoever asked.
-    checked(filter, dir, rel, true).ok()?;
+    // then itself, which this leaves to whoever asked. Not the spelling on
+    // the disk: `rel` is from the tree, which has it from there.
+    shown_as_written(filter, dir, rel, true).ok()?;
     let meta = dir.symlink_metadata(rel).ok()?;
     if meta.is_symlink() || !meta.is_dir() {
         return None;
@@ -554,11 +691,14 @@ pub fn replace(
         }
     };
     for file in files {
-        let rel = file.path.as_str();
-        if let Err(why) = checked(filter, &dir, rel, false) {
-            done.skipped.push(why);
-            continue;
-        }
+        let rel = match checked(filter, &dir, &file.path, false) {
+            Ok(rel) => rel,
+            Err(why) => {
+                done.skipped.push(why);
+                continue;
+            }
+        };
+        let rel = rel.as_str();
         if dir.symlink_metadata(rel).is_ok_and(|m| m.is_symlink()) {
             done.skipped.push(format!("{rel} (a link)"));
             continue;
@@ -581,7 +721,15 @@ pub fn replace(
         if found.is_empty() {
             continue;
         }
-        let mut next = String::with_capacity(text.len());
+        let taken: usize = found.iter().map(|hit| hit.end - hit.start).sum();
+        let size = text.len() - taken + found.len().saturating_mul(replacement.len());
+        if size > MAX_FILE_BYTES {
+            // A line put in place of every letter is gigabytes.
+            done.skipped
+                .push(format!("{rel} (it would be too large to open here)"));
+            continue;
+        }
+        let mut next = String::with_capacity(size);
         let mut at = 0;
         for hit in &found {
             next.push_str(&text[at..hit.start]);
@@ -594,7 +742,7 @@ pub fn replace(
                 done.files += 1;
                 done.replacements += found.len();
             }
-            Err(why) => done.skipped.push(why),
+            Err(e) => done.skipped.push(io(rel, e)),
         }
     }
     done
@@ -742,6 +890,114 @@ mod tests {
             "[core]\n"
         );
         assert!(root.join("shown.txt").exists());
+    }
+
+    #[test]
+    fn a_name_spelled_otherwise_is_held_to_the_same_rules() {
+        // A Mac's disk finds `.env` when asked for `.ENV`, and `café` in
+        // either of its two forms; the ignore rules compare letters. So the
+        // rules are asked about the name on the disk, not the one typed.
+        let root = scratch("spelling");
+        fs::write(root.join(".gitignore"), "secret.env\nPrivate/\ncafé.txt\n").unwrap();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join(".git/config"), "[core]\n").unwrap();
+        fs::create_dir_all(root.join("Private")).unwrap();
+        fs::create_dir_all(root.join("node_modules")).unwrap();
+        for (file, text) in [
+            ("secret.env", "KEY=1\n"),
+            ("Private/key", "KEY=2\n"),
+            ("node_modules/x.js", "x\n"),
+            ("café.txt", "KEY=3\n"),
+            ("shown.txt", "hello\n"),
+        ] {
+            fs::write(root.join(file), text).unwrap();
+        }
+        let f = filter(&root);
+        let folds = root.join("SECRET.ENV").exists();
+        let mut spelled = vec![".GIT/config", ".Git/config", ".g\u{200c}it/config"];
+        if folds {
+            spelled.extend([
+                "SECRET.ENV",
+                "private/key",
+                "NODE_MODULES/x.js",
+                "cafe\u{301}.txt",
+            ]);
+        }
+        for name in spelled {
+            assert!(view(&f, name).is_err(), "{name:?} was sent");
+            for refused in [
+                put(&f, name, b"x", true),
+                may_put(&f, name, true),
+                make(&f, name, false),
+                remove(&f, name).map(drop),
+                rename(&f, name, "taken.txt", true),
+                rename(&f, "shown.txt", name, true),
+            ] {
+                assert!(refused.is_err(), "{name:?}");
+            }
+            let done = replace(
+                &f,
+                &options("KEY"),
+                "LOCK",
+                &[ReplaceFile {
+                    path: name.into(),
+                    sum: String::new(),
+                }],
+            );
+            assert!(done.skipped[0].contains("hidden"), "{:?}", done.skipped);
+        }
+        for (file, text) in [("secret.env", "KEY=1\n"), ("Private/key", "KEY=2\n")] {
+            assert_eq!(fs::read_to_string(root.join(file)).unwrap(), text);
+        }
+        assert_eq!(
+            fs::read_to_string(root.join(".git/config")).unwrap(),
+            "[core]\n"
+        );
+        assert!(root.join("shown.txt").exists());
+        // What is not hidden is still found by another spelling of its name.
+        assert_eq!(view(&f, "SHOWN.txt").is_ok(), folds);
+    }
+
+    #[test]
+    fn a_name_not_there_yet_cannot_become_one_that_is_hidden() {
+        // In a folder that is no repository, `.GIT/config` made here is a
+        // repository's config to git — a program to run, named by a guest.
+        let root = scratch("new-spelling");
+        fs::write(root.join("a.txt"), "a").unwrap();
+        let f = filter(&root);
+        for name in [
+            ".git/config",
+            ".GIT/config",
+            ".g\u{feff}it/hooks/pre-commit",
+        ] {
+            assert!(make(&f, name, false).is_err(), "{name:?}");
+            assert!(put(&f, name, b"[core]\n", true).is_err(), "{name:?}");
+            assert!(rename(&f, "a.txt", name, false).is_err(), "{name:?}");
+        }
+        assert!(make(&f, ".GIT", true).is_err());
+        if cfg!(target_os = "macos") {
+            assert!(make(&f, "NODE_MODULES/x/index.js", false).is_err());
+        }
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1, "nothing was made");
+        make(&f, ".github/workflows/ci.yml", false).unwrap();
+        make(&f, ".gitignore", false).unwrap();
+    }
+
+    #[test]
+    fn a_name_can_change_only_its_case() {
+        let root = scratch("case");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("readme.md"), "r").unwrap();
+        let f = filter(&root);
+        rename(&f, "readme.md", "README.md", false).unwrap();
+        rename(&f, "src", "Src", false).unwrap();
+        let mut names: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["README.md", "Src"]);
+        assert_eq!(fs::read_to_string(root.join("README.md")).unwrap(), "r");
     }
 
     #[cfg(unix)]
@@ -927,6 +1183,36 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(left.len(), 1, "{left:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_document_is_saved_where_its_file_is_and_nowhere_else() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let root = scratch("save");
+        let outside = scratch("save-outside");
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::write(root.join("sub/real.txt"), "before").unwrap();
+        fs::set_permissions(root.join("sub/real.txt"), fs::Permissions::from_mode(0o640)).unwrap();
+        symlink("sub/real.txt", root.join("link")).unwrap();
+        fs::write(outside.join("theirs"), "the host's own").unwrap();
+        symlink(outside.join("theirs"), root.join("out")).unwrap();
+        let f = filter(&root);
+        save(&f, "link", b"after").unwrap();
+        assert!(root.join("link").is_symlink(), "the link was replaced");
+        let real = root.join("sub/real.txt");
+        assert_eq!(fs::read_to_string(&real).unwrap(), "after");
+        assert_eq!(
+            fs::metadata(&real).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        assert!(save(&f, "out", b"overwritten").is_err());
+        assert!(save(&f, "gone.txt", b"x").is_err());
+        assert_eq!(
+            fs::read_to_string(outside.join("theirs")).unwrap(),
+            "the host's own"
+        );
+        assert_eq!(fs::read_dir(root.join("sub")).unwrap().count(), 1);
     }
 
     #[test]
@@ -1160,5 +1446,27 @@ mod tests {
         );
         assert_eq!((done.files, done.replacements), (1, 1));
         assert_eq!(fs::read_to_string(root.join("c.txt")).unwrap(), "\n");
+
+        // Nor does it make a file nobody here could open again.
+        let many = "a".repeat(100_000);
+        fs::write(root.join("d.txt"), &many).unwrap();
+        let file = ReplaceFile {
+            path: "d.txt".into(),
+            sum: sum(&many),
+        };
+        let done = replace(&f, &options("a"), &"b".repeat(2_000), &[file]);
+        assert_eq!((done.files, done.skipped.len()), (0, 1));
+        assert_eq!(fs::read_to_string(root.join("d.txt")).unwrap(), many);
+    }
+
+    #[test]
+    fn a_long_line_is_not_read_to_its_end_for_every_match() {
+        let line = "cat ".repeat(MAX_FILE_BYTES / 4);
+        let found = hits(&line, &options("cat"), 5_000);
+        let began = std::time::Instant::now();
+        assert_eq!(describe(&line, &found).len(), 5_000);
+        // A tenth of a second as it is, in a build with no optimising, and
+        // the better part of a minute the other way.
+        assert!(began.elapsed() < std::time::Duration::from_secs(3));
     }
 }

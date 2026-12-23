@@ -9,8 +9,10 @@
 #     curl -sSf https://ajar.rishwanth.dev/run.sh | sh -s -- --read-only
 #     curl -sSf https://ajar.rishwanth.dev/run.sh | sh -s -- ~/some/project
 #
-# Nothing is written outside the install directory, and nothing is left
-# running: ctrl-c ends the session the same as any other way of starting it.
+# What it leaves: the binary in the install directory, and two folders ajar
+# keeps under your home — ~/.cache/ajar, a guest's own Cargo cache, and
+# ~/.local/state/ajar, empty between sessions. Nothing is left running: ctrl-c
+# ends the session the same as any other way of starting it.
 
 set -eu
 
@@ -54,14 +56,22 @@ AJAR=$(find_ajar)
 if [ -z "$AJAR" ]; then
     # To stderr, so that the only thing on stdout is the session link. That
     # matters the moment someone pipes this into something else.
+    #
+    # Fetched whole and then run: piped, a download that failed was an empty
+    # script, which succeeds, and what was said was "installed".
     if command -v curl >/dev/null 2>&1; then
-        curl -sSf "$RELAY/install.sh" | sh >&2
+        installer=$(curl -sSf "$RELAY/install.sh") || installer=""
     elif command -v wget >/dev/null 2>&1; then
-        wget -qO- "$RELAY/install.sh" | sh >&2
+        installer=$(wget -qO- "$RELAY/install.sh") || installer=""
     else
         echo "ajar: curl or wget is needed to install" >&2
         exit 1
     fi
+    if [ -z "$installer" ]; then
+        echo "ajar: could not fetch the installer from $RELAY/install.sh" >&2
+        exit 1
+    fi
+    printf '%s\n' "$installer" | sh >&2
     AJAR=$(find_ajar)
     [ -n "$AJAR" ] || {
         echo "ajar: installed, but no binary at $BIN_DIR/ajar" >&2

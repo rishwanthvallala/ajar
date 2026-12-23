@@ -3,12 +3,17 @@
 //! A `.env` with production keys sits in the same folder as the code, and
 //! sharing that folder shares it. Cheap to detect, expensive to leak.
 //!
-//! **This is a warning, not a boundary.** Until the sandbox lands, a guest has
-//! a shell — keeping a file out of the tree stops it being opened by accident,
-//! not read on purpose. Saying otherwise would be worse than saying nothing.
+//! **This is a warning, not a boundary.** A guest has a shell, and the sandbox
+//! around it lets it read the folder that is shared — keeping a file out of the
+//! tree stops it being opened by accident, not read on purpose. Saying
+//! otherwise would be worse than saying nothing.
+//!
+//! And the other half of the same question: what the host's environment holds
+//! that a guest's shell should not have ([`withheld_env`]).
 
 use std::path::Path;
 
+use crate::workspace::open::read_up_to;
 use crate::workspace::Filter;
 
 /// Files bigger than this are not scanned. Credentials are small; a large
@@ -133,13 +138,13 @@ pub fn scan(root: &Path, filter: &Filter) -> Vec<Finding> {
             continue;
         }
 
-        let too_big = std::fs::metadata(path)
-            .map(|m| m.len() > MAX_SCAN_BYTES)
-            .unwrap_or(true);
-        if too_big {
+        let Ok(file) = filter.open_shared(&rel) else {
+            continue;
+        };
+        if !file.metadata().is_ok_and(|m| m.len() <= MAX_SCAN_BYTES) {
             continue;
         }
-        if let Ok(bytes) = std::fs::read(path) {
+        if let Ok((bytes, false)) = read_up_to(file, MAX_SCAN_BYTES as usize) {
             if let Some(reason) = by_content(&bytes) {
                 findings.push(Finding { path: rel, reason });
             }
@@ -166,12 +171,62 @@ pub fn withheld_env() -> Vec<String> {
             let name = name.into_string().ok()?;
             withhold(&name, &value.to_string_lossy()).then_some(name)
         })
+        .filter(|name| name != LEFT)
         .collect();
+    if let Ok(left) = std::env::var(LEFT) {
+        names.extend(left.split('=').map(str::to_string));
+    }
     names.sort();
+    names.dedup();
     names
 }
 
+/// Names left behind by [`leave_behind`], for the agent it became.
+pub const LEFT: &str = "AJAR_WITHHELD";
+
+/// Start this process over without the credentials in its environment.
+///
+/// Withheld from the shells, they were still in the agent's own environment,
+/// which the system shows to any process of the same user: on macOS through a
+/// call no sandbox rule refuses. `env_remove` does not take them out of there,
+/// it only forgets them; becoming the same program again, without them, does.
+/// The names go with it, to be told to the host.
+///
+/// What only leads somewhere — `SSH_AUTH_SOCK`, `TMUX` — stays, since the
+/// sandbox is built from it. It returns only when there was nothing to leave,
+/// or when it could not be done.
+#[cfg(unix)]
+pub fn leave_behind() -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    let names: Vec<String> = std::env::vars_os()
+        .filter_map(|(name, value)| {
+            let name = name.into_string().ok()?;
+            // The agent's own setting, which it reads after this.
+            (name != "AJAR_RELAY" && secret(&name, &value.to_string_lossy())).then_some(name)
+        })
+        .collect();
+    if names.is_empty() {
+        return Ok(());
+    }
+    let mut args = std::env::args_os();
+    let mut again = std::process::Command::new(std::env::current_exe()?);
+    if let Some(called) = args.next() {
+        again.arg0(called);
+    }
+    for name in &names {
+        again.env_remove(name);
+    }
+    // No name has a `=` in it.
+    again.env(LEFT, names.join("="));
+    Err(again.args(args).exec())
+}
+
 fn withhold(name: &str, value: &str) -> bool {
+    name == LEFT || leads(name) || secret(name, value)
+}
+
+/// Whether a variable says where something is that a guest is not to use.
+fn leads(name: &str) -> bool {
     /// Agents and the files that authorise them.
     const EXACT: &[&str] = &[
         "SSH_AUTH_SOCK",
@@ -186,7 +241,37 @@ fn withhold(name: &str, value: &str) -> bool {
         "KUBECONFIG",
         "GOOGLE_APPLICATION_CREDENTIALS",
         "NETRC",
+        "CONTAINER_HOST",
+        "SSH_ASKPASS",
+        "GIT_ASKPASS",
+        // A multiplexer's, a terminal's and an editor's way of saying where
+        // they take orders: the sandbox refuses the socket, and this keeps a
+        // guest's own tools from trying it.
+        "TMUX",
+        "TMUX_PANE",
+        "STY",
+        "KITTY_LISTEN_ON",
+        "WEZTERM_PANE",
+        "ZELLIJ",
+        "ZELLIJ_SESSION_NAME",
+        "NVIM",
+        "NVIM_LISTEN_ADDRESS",
+        "INSIDE_EMACS",
+        "EMACS_SOCKET_NAME",
+        "EMACS_SERVER_FILE",
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XAUTHORITY",
     ];
+    let upper = name.to_ascii_uppercase();
+    EXACT.contains(&upper.as_str())
+        || upper.starts_with("VSCODE_")
+        || upper.ends_with("_SOCK")
+        || upper.ends_with("_SOCKET")
+}
+
+/// Whether a variable is, by its name or what is in it, itself a credential.
+fn secret(name: &str, value: &str) -> bool {
     /// Whole families: every AWS variable, not just the two that are keys,
     /// because a profile name is only useful with the files it names.
     const PREFIXES: &[&str] = &[
@@ -211,12 +296,22 @@ fn withhold(name: &str, value: &str) -> bool {
         "PRIVATE_KEY",
         "CREDENTIAL",
     ];
+    /// Ends rather than words: `PASS` is in `BYPASS`, and `PWD` is a folder.
+    const ENDS: &[&str] = &[
+        "_KEY",
+        "_PAT",
+        "_PASS",
+        "_PWD",
+        "_AUTH",
+        "_CREDS",
+        "_DSN",
+        "_WEBHOOK",
+        "_WEBHOOK_URL",
+    ];
     let upper = name.to_ascii_uppercase();
-    EXACT.contains(&upper.as_str())
-        || PREFIXES.iter().any(|p| upper.starts_with(p))
+    PREFIXES.iter().any(|p| upper.starts_with(p))
         || WORDS.iter().any(|w| upper.contains(w))
-        || upper.ends_with("_KEY")
-        || upper.ends_with("_PAT")
+        || ENDS.iter().any(|e| upper.ends_with(e))
         || url_with_password(value)
 }
 
@@ -359,6 +454,17 @@ mod tests {
             ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus"),
             ("DATABASE_URL", "postgres://app:hunter2@db:5432/app"),
             ("REDIS", "redis://:hunter2@localhost:6379/0"),
+            ("DB_PASS", "x"),
+            ("PGPASSWORD", "x"),
+            ("NPM_CONFIG__AUTH", "x"),
+            ("ERRORS_DSN", "x"),
+            ("SLACK_WEBHOOK_URL", "https://hooks.example.com/x"),
+            // Not credentials: where a program of the host's takes orders.
+            ("TMUX", "/tmp/tmux-501/default,1,0"),
+            ("KITTY_LISTEN_ON", "unix:/tmp/kitty-1"),
+            ("VSCODE_IPC_HOOK_CLI", "/tmp/vscode-ipc-1.sock"),
+            ("NVIM", "/tmp/nvim.me/1/nvim.1.0"),
+            ("DISPLAY", ":0"),
         ] {
             assert!(withhold(name, value), "{name}={value} would reach a guest");
         }
@@ -378,12 +484,28 @@ mod tests {
             ("EDITOR", "vim"),
             ("API_URL", "https://api.example.com/v1"),
             ("PROXY", "http://user@proxy:8080"),
+            ("PWD", "/home/x"),
+            ("OLDPWD", "/home/x"),
+            ("COMPASS_VERSION", "1"),
+            ("TMUX_VERSION", "3"),
+            ("TERM_PROGRAM", "vscode"),
         ] {
             assert!(
                 !withhold(name, value),
                 "{name} was withheld, which breaks work"
             );
         }
+    }
+
+    #[test]
+    fn what_only_leads_somewhere_stays_with_the_agent() {
+        // The sandbox is built from these, so they are not left behind when
+        // the agent starts over; a credential is.
+        for name in ["SSH_AUTH_SOCK", "TMUX", "DBUS_SESSION_BUS_ADDRESS"] {
+            assert!(withhold(name, "/tmp/x") && !secret(name, "/tmp/x"));
+        }
+        assert!(secret("GITHUB_TOKEN", "x"));
+        assert!(withhold(LEFT, "GITHUB_TOKEN"));
     }
 
     #[test]

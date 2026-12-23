@@ -4,6 +4,7 @@
 //! knows about the tree came from here.
 
 pub mod filter;
+pub mod open;
 pub mod watch;
 
 use std::collections::BTreeMap;
@@ -11,11 +12,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ajar_proto::{Entry, EntryKind, Fs, MAX_FILE_BYTES};
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use ignore::WalkBuilder;
 use tracing::debug;
 
 pub use filter::Filter;
+use open::read_up_to;
+pub use open::NoFile;
 pub use watch::FsEvent;
 
 /// Past this many entries the tree stops being useful to render and the
@@ -76,7 +79,7 @@ impl Workspace {
                 truncated = true;
                 break;
             }
-            entries.insert(rel.clone(), make_entry(rel, path, is_dir));
+            entries.insert(rel.clone(), make_entry(&self.filter, rel, path, is_dir));
         }
 
         let count = entries.len();
@@ -113,7 +116,7 @@ impl Workspace {
             if self.entries.contains_key(&rel) {
                 continue;
             }
-            let entry = make_entry(rel.clone(), path, is_dir);
+            let entry = make_entry(&self.filter, rel.clone(), path, is_dir);
             self.entries.insert(rel, entry.clone());
             added.push(entry);
         }
@@ -169,13 +172,13 @@ impl Workspace {
             let Some(abs) = self.filter.resolve_unchecked(rel) else {
                 continue;
             };
-            match std::fs::symlink_metadata(&abs) {
+            match std::fs::symlink_metadata(&abs).and_then(|meta| still_named(&abs, meta)) {
                 Ok(meta) => {
                     let is_dir = meta.is_dir();
                     if self.filter.is_ignored(&abs, is_dir) {
                         continue;
                     }
-                    let entry = make_entry(rel.clone(), &abs, is_dir);
+                    let entry = make_entry(&self.filter, rel.clone(), &abs, is_dir);
                     match self.entries.insert(rel.clone(), entry.clone()) {
                         Some(previous) if previous == entry => {} // touched, unchanged
                         Some(_) => changed.push(entry),
@@ -237,30 +240,31 @@ impl Workspace {
     /// line ending per file and drops a byte-order mark, so every offset in a
     /// file with either was off by one per oddity — an edit made after the
     /// mark landed a character early.
-    pub fn editable(&self, rel: &str) -> std::result::Result<String, String> {
-        let path = self
-            .filter
-            .resolve_shared(rel)
-            .ok_or_else(|| "deleted, moved or no longer shared".to_string())?;
-        let meta = std::fs::metadata(&path).map_err(|_| "deleted or moved".to_string())?;
-        if meta.is_dir() {
-            return Err("a directory".into());
+    pub fn editable(&self, rel: &str) -> std::result::Result<String, NotEditable> {
+        let file = self.filter.open_shared(rel).map_err(|why| match why {
+            NoFile::NotShared => "deleted, moved or no longer shared".to_string().into(),
+            NoFile::Failed(e) => NotEditable::JustNow(e),
+            other => NotEditable::from(other.to_string()),
+        })?;
+        let (bytes, more) = read_up_to(file, MAX_FILE_BYTES).map_err(NotEditable::JustNow)?;
+        if more {
+            return Err("too large to edit — over 1 MB".to_string().into());
         }
-        if meta.len() as usize > MAX_FILE_BYTES {
-            return Err("too large to edit — over 1 MB".into());
-        }
-        let bytes = read_prefix(&path, MAX_FILE_BYTES).map_err(|e| e.to_string())?;
         if bytes.iter().take(8192).any(|b| *b == 0) {
-            return Err("binary file".into());
+            return Err("binary file".to_string().into());
         }
         let text = String::from_utf8(bytes).map_err(|_| {
             "not UTF-8 text, so editing would change bytes nobody typed".to_string()
         })?;
         if text.starts_with('\u{feff}') {
-            return Err("starts with a byte-order mark, which the editor would drop".into());
+            return Err("starts with a byte-order mark, which the editor would drop"
+                .to_string()
+                .into());
         }
         if !one_kind_of_line_ending(&text) {
-            return Err("mixed line endings, which the editor would change".into());
+            return Err("mixed line endings, which the editor would change"
+                .to_string()
+                .into());
         }
         Ok(text)
     }
@@ -284,17 +288,12 @@ impl Workspace {
     }
 
     fn try_read(filter: &Filter, rel: &str) -> Result<Fs> {
-        let path = filter
-            .resolve_shared(rel)
-            .with_context(|| format!("{rel} is not shared"))?;
-        let meta = std::fs::metadata(&path).context("reading file")?;
-        if meta.is_dir() {
-            bail!("{rel} is a directory");
-        }
-
-        let size = meta.len() as usize;
-        let want = size.min(MAX_FILE_BYTES);
-        let bytes = read_prefix(&path, want)?;
+        let file = match filter.open_shared(rel) {
+            Ok(file) => file,
+            Err(NoFile::Failed(e)) => bail!("{rel} could not be opened: {e}"),
+            Err(why) => bail!("{rel} is {why}"),
+        };
+        let (bytes, truncated) = read_up_to(file, MAX_FILE_BYTES)?;
 
         // A null byte in the first chunk is the same heuristic git uses, and
         // it is right often enough that nobody notices the exceptions.
@@ -310,7 +309,7 @@ impl Workspace {
         Ok(Fs::Content {
             path: rel.to_string(),
             text: String::from_utf8_lossy(&bytes).into_owned(),
-            truncated: size > MAX_FILE_BYTES,
+            truncated,
             binary: false,
         })
     }
@@ -332,23 +331,55 @@ fn one_kind_of_line_ending(text: &str) -> bool {
     !(crlf && lf)
 }
 
-fn read_prefix(path: &Path, want: usize) -> Result<Vec<u8>> {
-    use std::io::Read;
-    let mut f = std::fs::File::open(path).context("opening file")?;
-    let mut buf = vec![0u8; want];
-    let mut filled = 0;
-    while filled < want {
-        match f.read(&mut buf[filled..]) {
-            Ok(0) => break,
-            Ok(n) => filled += n,
-            Err(e) => return Err(e).context("reading file"),
-        }
-    }
-    buf.truncate(filled);
-    Ok(buf)
+/// Why a file cannot be edited: for good, or only as things are this moment.
+#[derive(Debug)]
+pub enum NotEditable {
+    Never(String),
+    /// It could not be opened or read just now — no descriptors left, a disk
+    /// that stalled — which is no reason to end a document people have open.
+    JustNow(std::io::Error),
 }
 
-fn make_entry(path: String, abs: &Path, is_dir: bool) -> Entry {
+impl From<String> for NotEditable {
+    fn from(why: String) -> Self {
+        NotEditable::Never(why)
+    }
+}
+
+impl std::fmt::Display for NotEditable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NotEditable::Never(why) => f.write_str(why),
+            NotEditable::JustNow(e) => write!(f, "could not be read just now: {e}"),
+        }
+    }
+}
+
+/// `meta`, if `abs` is how the disk spells the name. A Mac's disk answers for
+/// `readme.md` when what is there is `README.md`, so a file whose name
+/// changed only its case stayed in the tree under both.
+fn still_named(abs: &Path, meta: std::fs::Metadata) -> std::io::Result<std::fs::Metadata> {
+    if cfg!(target_os = "macos")
+        && !meta.is_symlink()
+        && abs.canonicalize()?.file_name() != abs.file_name()
+    {
+        return Err(std::io::ErrorKind::NotFound.into());
+    }
+    Ok(meta)
+}
+
+fn make_entry(filter: &Filter, path: String, abs: &Path, is_dir: bool) -> Entry {
+    let size = match std::fs::symlink_metadata(abs) {
+        _ if is_dir => 0,
+        // What a link leads to, if that is something a guest is shown: the
+        // size of a file elsewhere on the machine is nobody's business.
+        Ok(meta) if meta.is_symlink() => filter
+            .resolve_shared(&path)
+            .and_then(|real| std::fs::metadata(real).ok())
+            .map_or(0, |m| m.len()),
+        Ok(meta) => meta.len(),
+        Err(_) => 0,
+    };
     Entry {
         path,
         kind: if is_dir {
@@ -356,11 +387,7 @@ fn make_entry(path: String, abs: &Path, is_dir: bool) -> Entry {
         } else {
             EntryKind::File
         },
-        size: if is_dir {
-            0
-        } else {
-            std::fs::metadata(abs).map(|m| m.len()).unwrap_or(0)
-        },
+        size,
     }
 }
 
@@ -438,6 +465,39 @@ mod tests {
             matches!(ws.read("README.md"), Fs::Content { .. }),
             "an ordinary file stopped being readable"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_out_of_the_folder_does_not_tell_what_it_leads_to() {
+        let root = scratch("link-size");
+        let outside = scratch("link-size-outside");
+        fs::write(outside.join("theirs"), "12345").unwrap();
+        fs::write(root.join("mine"), "123").unwrap();
+        std::os::unix::fs::symlink(outside.join("theirs"), root.join("out")).unwrap();
+        std::os::unix::fs::symlink("mine", root.join("in")).unwrap();
+        let (ws, _) = Workspace::scan(&root, 100).unwrap();
+        let sizes: Vec<(String, u64)> =
+            ws.under("").into_iter().map(|e| (e.path, e.size)).collect();
+        assert_eq!(
+            sizes,
+            [("in".into(), 3), ("mine".into(), 3), ("out".into(), 0)]
+        );
+    }
+
+    #[test]
+    fn a_name_that_changes_only_its_case_is_in_the_tree_once() {
+        let root = scratch("case");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src/a.txt"), "a").unwrap();
+        fs::write(root.join("readme.md"), "r").unwrap();
+        let (mut ws, _) = Workspace::scan(&root, 100).unwrap();
+        fs::rename(root.join("readme.md"), root.join("README.md")).unwrap();
+        fs::rename(root.join("src"), root.join("Src")).unwrap();
+        let touched = ["readme.md", "README.md", "src", "Src"].map(String::from);
+        ws.apply(&touched).unwrap();
+        let listed: Vec<String> = ws.under("").into_iter().map(|e| e.path).collect();
+        assert_eq!(listed, ["README.md", "Src", "Src/a.txt"]);
     }
 
     #[test]

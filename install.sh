@@ -68,7 +68,13 @@ resolve_url() {
 }
 
 fetch() {
-    # $1 source, $2 destination. Why it failed lands in $TMP/why.
+    # $1 source, $2 destination, which is there only when all of it is: a
+    # download cut short leaves what had come. Why it failed lands in $TMP/why.
+    rm -f "$2"
+    fetch_to "$1" "$2.part" && mv "$2.part" "$2"
+}
+
+fetch_to() {
     case "$1" in
         /*|./*|../*) cp "$1" "$2" 2>"$TMP/why" ;;
         *)
@@ -129,7 +135,10 @@ main() {
     URL=$(resolve_url "$TARGET")
 
     TMP=$(mktemp -d)
-    trap 'rm -rf "$TMP"' EXIT INT TERM
+    trap 'rm -rf "$TMP"' EXIT
+    # Without an exit of its own, ctrl-c took the folder away and carried on.
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
 
     say ""
     say "  fetching ajar for $TARGET"
@@ -157,9 +166,10 @@ main() {
     fi
 
     # Checksums are published beside the tarball. A missing one is not fatal
-    # — a wrong one is.
+    # — a wrong one is — but it is said, as is a machine with nothing to
+    # check one with. The hash alone, or as sha256sum writes it.
     if fetch "$URL.sha256" "$TMP/ajar.tar.gz.sha256" 2>/dev/null; then
-        expected=$(tr -d '\r\n ' < "$TMP/ajar.tar.gz.sha256" | cut -d' ' -f1)
+        expected=$(tr -d '\r' < "$TMP/ajar.tar.gz.sha256" | head -n 1 | cut -d' ' -f1)
         if command -v sha256sum >/dev/null 2>&1; then
             actual=$(sha256sum "$TMP/ajar.tar.gz" | cut -d' ' -f1)
         elif command -v shasum >/dev/null 2>&1; then
@@ -172,7 +182,13 @@ main() {
   expected $expected
   got      $actual"
         fi
-        [ -n "$actual" ] && say "  checksum ok"
+        if [ -n "$actual" ]; then
+            say "  checksum ok"
+        else
+            say "  checksum not checked: this machine has neither sha256sum nor shasum"
+        fi
+    else
+        say "  checksum not checked: none could be fetched for this build"
     fi
 
     tar -xzf "$TMP/ajar.tar.gz" -C "$TMP"
@@ -194,6 +210,13 @@ main() {
       https://github.com/$REPO/issues"
     fi
     say "  installed $version to $BIN_DIR/ajar"
+    # An older one found first is the one that would run.
+    first=$(command -v ajar 2>/dev/null || true)
+    if [ -n "$first" ] && [ "$first" != "$BIN_DIR/ajar" ]; then
+        say ""
+        say "  but \`ajar\` still runs $first, which comes first on your PATH"
+        say "  ($("$first" --version 2>/dev/null || echo "and does not run")). Remove that one, or put $BIN_DIR before it."
+    fi
     say ""
 
     case ":$PATH:" in

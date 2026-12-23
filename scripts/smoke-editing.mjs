@@ -7,7 +7,7 @@
 //
 //   node scripts/smoke-editing.mjs
 
-import { appendFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -247,6 +247,32 @@ async function main() {
     fail(`typing and appends on disk did not both survive:\n    disk:   ${JSON.stringify(merged)}\n    editor: ${JSON.stringify(c.text)}`);
   } else {
     ok("typing not yet written and appends made on disk meanwhile both survive, once each");
+  }
+
+  // ---- a branch checked out underneath --------------------------------
+  // Hundreds of files at once are announced as "a lot changed", without which.
+  // The tree was read again and the open files were not: the editor went on
+  // showing the old text, and the next key typed wrote it back.
+  const branch = join(workdir, "branch.txt");
+  await writeFile(branch, "on the old branch\n");
+  const f = new Editor(gc);
+  await f.open("branch.txt");
+  await mkdir(join(workdir, "many"));
+  await Promise.all(
+    Array.from({ length: 1500 }, (_, i) => writeFile(join(workdir, "many", `${i}.txt`), "x\n")),
+  );
+  await writeFile(branch, "on the new branch\n");
+  await Promise.all(
+    Array.from({ length: 1500 }, (_, i) => writeFile(join(workdir, "many", `${i}.txt`), "yy\n")),
+  );
+  await gc.waitUntil(() => f.text === "on the new branch\n", "the new branch's text", 10_000).catch(() => {});
+  f.type(0, "typed ");
+  await sleep(1500);
+  const checkedOut = await readFile(branch, "utf8");
+  if (checkedOut !== "typed on the new branch\n") {
+    fail(`a burst of changes left an open file behind the disk, and typing wrote it back: ${JSON.stringify(checkedOut)}`);
+  } else {
+    ok("an open file follows the disk through a change to thousands");
   }
 
   // ---- an open file deleted underneath ---------------------------------

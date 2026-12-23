@@ -7,6 +7,7 @@
 //
 //   node scripts/smoke-control.mjs
 
+import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -27,6 +28,7 @@ import {
   ok,
   Procs,
   sleep,
+  startAgentInPanel,
   waitForHealth,
 } from "./lib/wire.mjs";
 
@@ -242,6 +244,48 @@ async function main() {
 
     guest.close();
     host.close();
+  }
+
+  // ---- asked to stop other than by ctrl-c -------------------------------
+  // A machine shutting down says it with SIGTERM, a window closed with
+  // SIGHUP. Both ended the agent where it stood: what was typed a moment ago
+  // was not on disk, the terminal was left in the panel's screen without a
+  // cursor, and guests waited out the grace for a host who was not coming.
+  for (const how of ["SIGTERM", "its window closed"]) {
+    const file = join(workdir, "last-words.txt");
+    await writeFile(file, "start\n");
+    const agent = startAgentInPanel(procs, [workdir, "--relay", HTTP]);
+    const { session, key } = await linkOf(agent);
+    const g = new Guest(WS, session, "typist", key);
+    await g.connect();
+    const own = Number(execFileSync("pgrep", ["-P", String(agent.pid)], { encoding: "utf8" }).trim());
+    const doc = await openDoc(g, "last-words.txt");
+    doc.type(0, "typed just before. ");
+    await sleep(50);
+    // The terminal's own end goes away with whatever was holding it.
+    procs.kill(agent, how === "SIGTERM" ? "SIGTERM" : "SIGKILL");
+    const told = await g
+      .waitUntil((x) => x.control.some((m) => m.t === "closed"), "the session to be closed", 8000)
+      .then(() => true, () => false);
+    let gone = false;
+    for (let i = 0; i < 100 && !gone; i++) {
+      try {
+        process.kill(own, 0);
+        await sleep(100);
+      } catch {
+        gone = true;
+      }
+    }
+    const disk = await readFile(file, "utf8");
+    // The panel's screen left, and the cursor shown again.
+    const restored = agent.output.includes("\x1b[?1049l") && agent.output.includes("\x1b[?25h");
+    if (disk !== "typed just before. start\n") fail(`${how}: the last edit was lost: ${JSON.stringify(disk)}`);
+    else if (!told) fail(`${how}: the guests were left waiting for the host to come back`);
+    else if (!gone) fail(`${how}: the agent was still running ten seconds later`);
+    else if (how === "SIGTERM" && !restored) fail(`${how}: the terminal was not handed back`);
+    else ok(`${how} ends a session as ctrl-c does: edits saved, guests told, the terminal handed back`);
+    if (!gone) process.kill(own, "SIGKILL");
+    g.close();
   }
 
   // ---- a socket that never says hello ----------------------------------

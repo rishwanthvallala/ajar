@@ -272,7 +272,7 @@ impl Ui {
         let line = line.into();
         match self {
             Ui::Panel { .. } => state.log(line),
-            Ui::Plain => println!("  {line}"),
+            Ui::Plain => say(&format!("  {}", printable(&line))),
         }
     }
 
@@ -300,6 +300,43 @@ impl Ui {
             let _ = terminal.show_cursor();
         }
     }
+}
+
+/// Print a line, or not: `println!` panics when there is nowhere to print to,
+/// which is exactly when a terminal's window has been closed and the agent has
+/// a session to end properly.
+pub fn say(line: &str) {
+    use std::io::Write;
+    let mut out = io::stdout().lock();
+    let _ = writeln!(out, "{line}").and_then(|()| out.flush());
+}
+
+/// Hand the terminal back without the panel, for a way out that cannot wait
+/// for whoever has it.
+pub fn hand_back() {
+    let _ = disable_raw_mode();
+    if io::stdout().is_terminal() {
+        let _ = execute!(io::stdout(), LeaveAlternateScreen, crossterm::cursor::Show);
+    }
+}
+
+/// Text that is not the agent's own — a guest's name, a file a guest's shell
+/// made — with what a terminal would act on, or what turns the line around,
+/// spelled out instead. In the panel ratatui leaves these out; printed as
+/// they were, a name could set the window's title, put something on the
+/// clipboard, or write a line of its own under the last one.
+pub fn printable(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let turns = matches!(c as u32,
+            0x200E..=0x200F | 0x2028..=0x202E | 0x2066..=0x2069);
+        if c.is_control() || turns {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 impl Drop for Ui {

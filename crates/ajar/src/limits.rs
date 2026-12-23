@@ -64,24 +64,44 @@ impl Default for Limits {
     }
 }
 
-/// Ask a shell to set the limit and read it back. Claiming the cap on the
-/// strength of a zero exit status would prove nothing — the failure this
-/// exists to catch writes to stderr and exits 0.
-fn applies(shell: &str, processes: u32) -> bool {
-    let script = format!("ulimit -u {processes} 2>/dev/null; ulimit -u 2>/dev/null");
-    std::process::Command::new(shell)
+/// Ask a shell to set the limit and read it back: the cap it can keep, if it
+/// can keep one. Claiming it on the strength of a zero exit status would prove
+/// nothing — the failure this exists to catch writes to stderr and exits 0.
+///
+/// More than the hard limit cannot be set, and the hard limit is then the cap,
+/// as [`Limits::wrap`] has it. Until 23 December a `--max-processes` past it
+/// was taken for a shell that can set nothing, and there was no cap at all.
+fn applies(shell: &str, processes: u32) -> Option<u32> {
+    let script = format!(
+        "{}; ulimit -u 2>/dev/null; ulimit -Hu 2>/dev/null",
+        set(processes)
+    );
+    let out = std::process::Command::new(shell)
         .arg("-c")
         .arg(script)
         .output()
-        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() == processes.to_string())
+        .ok()?;
+    let said = String::from_utf8_lossy(&out.stdout);
+    let mut said = said.lines().map(|l| l.trim().parse::<u32>().ok());
+    let (now, hard) = (said.next()??, said.next().flatten());
+    (now == processes || Some(now) == hard).then_some(now.min(processes))
+}
+
+/// The limit, or the most this user may have when that is less.
+fn set(processes: u32) -> String {
+    format!("ulimit -u {processes} 2>/dev/null || ulimit -u \"$(ulimit -Hu)\" 2>/dev/null")
 }
 
 impl Limits {
     pub fn new(terminals: usize, processes: u32) -> Self {
+        let found = ENFORCERS
+            .iter()
+            .find_map(|sh| Some((*sh, applies(sh, processes)?)));
         Self {
             terminals,
-            processes,
-            enforcer: ENFORCERS.iter().copied().find(|sh| applies(sh, processes)),
+            // What is kept, which is what the panel then says.
+            processes: found.map_or(processes, |(_, kept)| kept),
+            enforcer: found.map(|(shell, _)| shell),
         }
     }
 
@@ -114,9 +134,7 @@ impl Limits {
             return (program, args);
         };
         let cap = self.processes.saturating_add(in_use.unwrap_or(0));
-        let script = format!(
-            "ulimit -u {cap} 2>/dev/null || ulimit -u \"$(ulimit -Hu)\" 2>/dev/null; exec \"$@\""
-        );
+        let script = format!("{}; exec \"$@\"", set(cap));
         let mut out = vec![
             "-c".to_string(),
             script,
@@ -332,6 +350,26 @@ mod tests {
             (64 + used).to_string(),
             "the limit did not reach the command"
         );
+    }
+
+    #[test]
+    fn a_cap_above_the_hard_limit_is_the_hard_limit() {
+        // It was no limit at all, and a panel saying that no shell here can
+        // cap processes.
+        let _serial = serial();
+        let Some(shell) = Limits::default().enforcer else {
+            return;
+        };
+        let limits = Limits::new(DEFAULT_TERMINALS, 4_000_000_000);
+        assert_eq!(limits.enforcer, Some(shell));
+        let (p, a) = limits.wrap(
+            shell.to_string(),
+            vec!["-c".into(), "ulimit -u".into()],
+            None,
+        );
+        // Read back rather than worked out: macOS has a limit for each user
+        // under the hard one, and root, in a container, has none.
+        assert_eq!(run(&p, a), limits.processes.to_string());
     }
 
     #[test]

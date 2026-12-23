@@ -46,6 +46,62 @@ here() {
             "$shell: a new terminal finds ajar after doing what install.sh said" "${line:-no advice printed}"
         rm -rf "$home"
     done
+    goes_wrong "$dist"
+}
+
+# What goes wrong on the way, and what is then said.
+goes_wrong() {
+    home=$(mktemp -d)
+    mkdir -p "$home/stubs" "$home/dist" "$home/old"
+    tarball=$(ls "$1"/ajar-*.tar.gz | head -1)
+    install_here() {
+        env -i HOME="$home" PATH="$home/old:$home/stubs:/usr/bin:/bin" SHELL=/bin/sh "$@" sh install.sh 2>&1 || true
+    }
+
+    # As sha256sum writes one: the hash, two spaces and the file.
+    for built in "$1"/ajar-*.tar.gz; do
+        cp "$built" "$home/dist/"
+        printf '%s  %s\n' "$(cut -d' ' -f1 "$built.sha256")" "$(basename "$built")" \
+            > "$home/dist/$(basename "$built").sha256"
+    done
+    out=$(install_here AJAR_DIST="$home/dist")
+    check "$(printf '%s' "$out" | grep -q 'checksum ok' && echo yes)" \
+        "install.sh takes a checksum written as sha256sum writes it" "$out"
+
+    # One already there, found first.
+    printf '#!/bin/sh\necho ajar 0.0.1\n' > "$home/old/ajar" && chmod 755 "$home/old/ajar"
+    out=$(install_here AJAR_DIST="$home/dist")
+    check "$(printf '%s' "$out" | grep -q "still runs $home/old/ajar" && echo yes)" \
+        "install.sh says when an older ajar comes first on the PATH" "$out"
+    rm "$home/old/ajar"
+
+    rm "$home"/dist/*.sha256
+    out=$(install_here AJAR_DIST="$home/dist")
+    check "$(printf '%s' "$out" | grep -q 'checksum not checked' && echo yes)" \
+        "install.sh says when there was no checksum to check" "$out"
+
+    # A download cut short: part of the file, and a curl that says so. The
+    # part is the whole here, so that only the failing is what stops it.
+    cat > "$home/stubs/curl" <<EOF
+#!/bin/sh
+while [ \$# -gt 0 ]; do [ "\$1" = -o ] && cp "$tarball" "\$2"; shift; done
+echo "curl: (18) transfer closed with outstanding read data remaining" >&2
+exit 18
+EOF
+    chmod 755 "$home/stubs/curl"
+    rm -f "$home/.local/bin/ajar"
+    out=$(install_here)
+    check "$([ ! -e "$home/.local/bin/ajar" ] && printf '%s' "$out" | grep -q 'could not download' && echo yes)" \
+        "install.sh does not install a download that was cut short" "$out"
+
+    # With no ajar to find, and a relay that is not there: this must not be
+    # able to open a session anywhere, whatever run.sh does.
+    rm -f "$home/.local/bin/ajar"
+    out=$(cd "$home/dist" && env -i HOME="$home" PATH="$home/stubs:/usr/bin:/bin" \
+        AJAR_RELAY=http://127.0.0.1:9 sh "$OLDPWD/run.sh" 2>&1) || true
+    check "$(printf '%s' "$out" | grep -q 'could not fetch the installer' && echo yes)" \
+        "run.sh says the installer could not be fetched, not that it installed one" "$out"
+    rm -rf "$home"
 }
 
 containers() {
