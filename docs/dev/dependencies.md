@@ -24,23 +24,27 @@ node scripts/check-deps.mjs            # after `npm run build`: what the depende
 | The egress server's packages: `wisp-js`, `ws` | on the box, facing the internet through nginx | `deploy/wisp/package-lock.json`, since 28 November | `relock.mjs` for the root lockfile, the same versions in that one, a deploy |
 | Node, nginx and its modules, OpenSSL, certbot, the kernel | on the box | Ubuntu 24.04's archive, and whatever applies its updates | **the box itself — nothing in this repository** ([below](#the-boxs-own-packages)) |
 | The Rust toolchain | CI | `stable` on the day of the run | every run |
-| The actions CI runs, the deploy among them | GitHub | a tag: `@v4`, `@stable` | they float; none is pinned to a commit |
+| The actions CI runs, the deploy among them | GitHub | a commit, with the tag it was in a comment | by hand ([below](#the-actions)) |
+| The AWS CLI and the Session Manager plugin, in the job that deploys | GitHub | a version and a SHA-256 in `ci.yml` | the same |
 | The sandbox's packages: Python, bash, `ajar/java`, `ajar/cxx` | in a visitor's own tab | `pad/src/runtime.ts`, the mirror | `fetch-packages.mjs`. A flaw in one reaches the code its own visitor chose to run, in their tab |
 | Caddy and its plugin (`deploy/caddy/go.mod`) | nowhere since 14 November | — | before going back to it; not audited |
 
 ## Two questions, two scripts
 
 **Does a version in use have a published flaw?** `scripts/audit.mjs` reads
-the three lockfiles and asks [OSV.dev](https://osv.dev), which holds
+the four lockfiles and asks [OSV.dev](https://osv.dev), which holds
 RustSec's, GitHub's and npm's advisories together. It prints each, with the
 version that fixes it, and exits 1 — unless the advisory is listed in the
-script under `KNOWN`, with why it stays. Three are:
+script under `KNOWN`, with why it stays. Four are:
 
 - `smallstr`: a notice that it has no maintainer, not a flaw. `yrs`, the
   agent's CRDT, depends on it up to its newest release.
 - Two copies of DOMPurify that Monaco's `package.json` names, 3.2.7 and
-  3.4.8, with 21 and 8 advisories. npm installs them; no page is built with
+  3.4.8, with 23 and 10 advisories. npm installs them; no page is built with
   them ([below](#one-dompurify-in-a-page)).
+- `memmap2` 0.6 in `pad/scripts/webc-trim`, which `webc` names: about three
+  calls nothing there makes, in a tool that runs where the packages are
+  mirrored.
 
 It is not in the gate. It needs the network, and an advisory published
 tomorrow says nothing about the commit being checked today: a red CI run
@@ -103,6 +107,23 @@ which checks each package's bytes against the hash locked, installed them.
 And it does not touch `deploy/wisp/package-lock.json`, which has no
 platform packages: `npm install --package-lock-only --before=…` in a copy
 of that folder.
+
+## The actions
+
+Every action in `.github/workflows/` is named by commit since 23 December,
+with the tag it was in a comment. A tag is moved by whoever has the action's
+repository — in March 2025 one that some 23,000 repositories used was moved to
+a commit that printed their secrets — and the deploy's job holds a role that
+opens SSH to the box. To move one, the commit its tag names now:
+
+```sh
+git ls-remote https://github.com/actions/checkout 'refs/tags/v4*'     # the line ending ^{} is the commit, where there is one
+```
+
+`dtolnay/rust-toolchain` has a branch for each toolchain, so named by commit it
+is told which: `toolchain: stable`, which floats, as before. The two programs
+the deploy installs as root are downloaded by version and held to a hash in
+the workflow.
 
 ## One DOMPurify in a page
 
@@ -168,6 +189,12 @@ Node 20; nothing here loads it), the server started on them as the `ajar`
 user, and `wisp-check.mjs` passed through it — DNS, TLS end to end, a host
 and a port off the allowlist refused, `pip install six`. The step's own
 lines that swap the folders were read and syntax-checked, not run.
+
+`ws` is asked for by name since 23 December, at the version `wisp-js` brought:
+`deploy/wisp-server.mjs` makes its own `WebSocketServer`, where `wisp-js`'s had
+no limit of ours on a message. And `wisp-js` is AGPL-3.0, the one package here
+that is — both halves of it, the client being served with the pad. It is used
+as published; read the licence before changing it.
 
 ## The box's own packages
 
@@ -275,3 +302,27 @@ has it asleep from 21:41, mid-run). The same check against this tree's
 build, awake, passes all 62. It was not run at production a second time:
 that is the maintainer's
 (`PAD_ORIGIN=https://code.rishwanth.dev node pad/scripts/app-check.mjs`).
+
+## 23 December 2026: four advisories, and what they reach
+
+`audit.mjs` listed `serde_json` 1.0.154 and DOMPurify 3.4.18. Both taken,
+each to its newest release a week old: 1.0.157 and 3.5.1.
+
+- **`serde_json`, three.** All need its `raw_value` feature, and the relay has
+  it: `axum` turns it on (`cargo tree -e features -i serde_json`). The agent
+  does not. The one that matters is a JSON text that nests past the parser's
+  limit by naming the feature's private key, and ends the process with its
+  stack overflowed. It works on a parse into a `serde_json::Value`, and the
+  relay does that in three places: what Google, GitHub and Razorpay answer,
+  and Razorpay's webhook once its signature holds. A stranger's body is parsed
+  into types of ours, which do not go that way. So nobody could reach it; one
+  `Json<Value>` in a new route and anybody could have.
+- **DOMPurify, one**: a way round `SAFE_FOR_TEMPLATES`, which nothing here
+  sets. 3.5 types what it returns as possibly null, for XHTML that does not
+  parse; `markdown.ts` gives it HTML.
+
+`audit.mjs` reads the trimmer's lockfile too now
+(`pad/scripts/webc-trim/Cargo.lock`), and asks for the rest of an answer that
+comes in pages. That found `url` 2.5.8 there, taken to 2.5.9, and the same
+`serde_json`; the Python package trimmed with the old and the new is the same
+bytes.

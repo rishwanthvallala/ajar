@@ -38,6 +38,7 @@ guest of it. So each thing the pad does is one of four:
 | Delete a file or a folder | **host** |
 | Upload: files of any kind, picked or dragged onto the page, and a folder dragged in whole | **host** — files, as they are: a zip stays a zip, for the host's own `unzip` in the terminal. On 3 December it was the pad that caught up: it took a zip and nothing else until then. What both pages share is the part before either does its own thing with a file — the picker with no filter, and a dropped folder gone into (`workspace-ui/uploads.ts`) — and with it a folder dragged onto a session's tree goes to the host whole, where it had been "Not uploaded" |
 | Format, Shift-Alt-F, Format Document in the menu | **page** |
+| Undo that takes back this person's own typing and nobody else's | **page** — both had Monaco's until 23 December, which took out whatever stood where the typing had been |
 | The editor's own: Ctrl-F, its right-click menu, comment toggling, folding | **page** — the session's Monaco did not load them (below) |
 | Spaces: 4 or 2 | **page** |
 | A starter for an empty file | **page** |
@@ -48,10 +49,11 @@ guest of it. So each thing the pad does is one of four:
 | A phone's missing keys under the terminal's header | **page** |
 | Screen reader, for the terminals | **page** |
 | F6 and Shift-F6 between the parts of the page | **page** (it left the terminal only) |
+| A connection gone quiet noticed, and dialled again | **page**, and the relay, which sent its beat to pads alone until 23 December |
 | A terminal's tab closes it | **page** — the protocol always could |
 | A phone on its side: editor and terminal side by side | **page** |
 | Toasts that say whether it worked; a dialog that asks first | **page** |
-| The guide at `/help` | **page** |
+| The guide at `/help`, and a link to it in the header — under the files on a phone | **page** (the link, both on 23 December) |
 | Run and Stop, the languages, `pip`, requirements, the last run kept, errors marked in the editor | not ajar's: the host's own toolchain runs in the host's own terminal |
 | The server Preview, `curl` through the browser | not ajar's: there is no sandbox to look into |
 | History and Restore | not ajar's: the host's git is the history, and `ajar` says how to go back when it closes |

@@ -81,7 +81,7 @@ the way it is. Start with [architecture](docs/dev/architecture.md).
 | `pad` | The browser tier — same stack, plus a WASIX runtime |
 | `packages/workspace-ui` | The workspace shell and theme both clients build their layout from |
 | `scripts/` | The gate: end-to-end suites and acceptance |
-| `deploy/` | Caddyfile and the Caddy it needs, systemd units, the deploy script CI runs once `main` is green, and the egress endpoint the pad installs through |
+| `deploy/` | nginx's config, and the Caddyfile it replaced, systemd units, the deploy script CI runs once `main` is green, and the egress endpoint the pad installs through |
 | `docs/use/` | Product documentation |
 | `docs/dev/` | Why everything is the way it is |
 | `docs/history/` | Design records, kept because the reasoning outlived the decision |

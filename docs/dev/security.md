@@ -13,11 +13,12 @@ restricted rather than the environment replaced.
 
 | | |
 |---|---|
-| Writes | Confined to the shared folder, temp, and build caches — truncation included, from Linux 6.2 |
-| Credentials | `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, keychains, browser profiles and shell and REPL history unreadable |
-| Environment | Variables that look like credentials, and the ones naming key agents, are withheld from a guest's shell. The host is told which, by name |
-| Key-holding sockets | ssh and gpg agents and Docker: **refused** on macOS since 2 October. On Linux, and for the session bus, **measured**, and the host warned about each one a guest can reach — see below |
-| Other processes | A guest cannot signal anything outside its own terminal, the agent included — from Linux 6.12 |
+| Writes | Confined to the shared folder, temp, and build caches — truncation included, from Linux 6.2. On macOS not to the programs kept among those caches (`~/.rustup/toolchains`, `~/.bun/bin`, `~/.deno/bin`) nor to what tells Gradle and Maven what to run; on Linux those are writable, below |
+| Credentials | On macOS a list: ssh, the cloud tools, `~/.gnupg`, `~/.kube`, keychains, browser profiles, the files other tools sign in with, and shell and REPL history (`SECRET_DIRS` and `SECRET_FILES`, `sandbox.rs`), by the name and by where a link of that name leads. On Linux the whole home folder but what is named |
+| Environment | Variables that look like credentials, and the ones that lead to key agents and to the host's other programs, are withheld from a guest's shell. The host is told which, by name. What other programs were started with: macOS shows it, Linux does not — below |
+| Terminals | A guest's shell has its own, and none of the host's other windows |
+| Sockets | On macOS **refused**, but for the guest's own, a database's, and the few the system needs. On Linux **measured**, and the host warned about each one known to be a way out that a guest can reach — see below |
+| Other processes | A guest cannot signal anything outside its own terminal, the agent included — on macOS since 23 December, on Linux from 6.12. On macOS nor have one do something for it: `open`, Apple events and the clipboard are refused |
 | Everything else | Readable, so compilers and language servers still work |
 | Network | Allowed by default. `--no-network` cuts it — Seatbelt on macOS, Landlock `ConnectTcp` on Linux. On a kernel older than 6.7 it **refuses to start** rather than pretend |
 
@@ -25,6 +26,15 @@ Confining writes to the project *alone* was the obvious first design and it is
 wrong: it breaks `cargo`, `npm` and everything else that keeps a per-user
 cache. A sandbox people switch off protects nobody, so the caches stay
 writable and the summary says so rather than leaving it to be discovered.
+
+What that costs is worth being plain about. **A cache is what the host's next
+build reads.** A guest who means to can leave something in one — a changed
+dependency in `~/.npm`, a compiled object — that the host's own build then
+uses, outside any sandbox. On macOS the programs in those folders are out of
+reach since 23 December: another `rustc` in `~/.rustup/toolchains` was run by
+the host at their next `cargo build`. On Linux they are not, since Landlock
+cannot say "all of this folder but that one". Somebody you would not let near
+your caches needs a virtual machine, not this.
 
 **It is a sandbox, not a virtual machine.** It stops the ordinary case. It
 does not stop someone determined with a kernel bug, and the wording everywhere
@@ -102,6 +112,51 @@ reach anything, and a kernel with Landlock switched off reported a sandbox and
 then failed to start every terminal. The probes now set
 `CompatLevel::HardRequirement`; the launcher itself stays best effort.
 
+### The host's other programs, on macOS (23 December)
+
+Seatbelt's profile begins by allowing everything, and until 23 December it
+then denied writes, credentials and two kinds of socket. Everything else a Mac
+has for one program to reach another was left as it was, and each was a way
+out of the folder for a guest with a shell:
+
+| What a guest could do | What refuses it now |
+|---|---|
+| Read what the host types in another window, and print what looks like it came from there | Every `/dev/tty…` is refused but the shell's own, whose name is passed to the profile as each terminal starts (`Sandbox::for_tty`) |
+| Have a tmux, a kitty, an editor or a podman machine of the host's run a command, outside the sandbox, through its socket | Sockets are refused but for those in the shared folder and in temp; in temp, the ones known by their names, and every one that was there when the session began, a database's aside |
+| Stop any program of the host's, the agent included | `signal`, but within the sandbox |
+| `open` a file, send an Apple event, read and set the clipboard | `lsopen`, `appleevent-send`, and the pasteboard's name |
+| Move the shared folder away and leave a link in its place, which the agent, in no sandbox, then followed | The folder itself, and each cache's, cannot be moved or replaced; what is in it can |
+| Read the environment of the host's other programs, where a token exported in a shell is | **Nothing does.** See below |
+
+**On macOS any program can read the environment another was started with, and no
+profile found stops it.** `KERN_PROCARGS2` gives any process of the same user the arguments and the
+environment of another. Tried on 23 December, against macOS 26: `(deny
+sysctl-read)`, whole and by name, `(deny process-info*)`, and a profile that
+begins by denying everything and allows files and processes back. Each time the
+environment came. The system does keep its own programs from it — a `/bin/zsh`
+shows nothing — so what is exposed is what the host started from a shell with
+a secret exported: a dev server, an editor. The panel says so before the link.
+
+What ajar can do is not to be one of those programs. Withheld from the shells, the secrets
+were still in the agent's own environment; it now starts itself over without
+them before anything else (`secrets::leave_behind`), on both systems.
+
+**What this costs a guest.** A program that makes terminals of its own — tmux,
+`script`, `expect` — cannot open the one it makes, on either system: the
+sandbox is built before that terminal has a name. On macOS it could not before
+either, for want of `/dev/ptmx`. And a socket the host's own program opens in
+temp after the session began, under a name not in the list, is not refused.
+
+**Linux** had two of these and not the rest. `/dev/pts` was granted whole, and
+`/dev` readable: a shell now has its own terminal and seven devices. `/run/user`,
+where a desktop keeps podman's sign-in and the X server's cookie, was readable
+and is not. Landlock already refuses to show a process outside the sandbox,
+its environment among it. Sockets with a path it cannot refuse; next.
+
+Checked by the tests in `sandbox.rs` on a Mac, but for `open`, Apple events and
+the clipboard, where the system was asked whether it would allow them and none
+was done; and by `linux-sandbox.sh`.
+
 ### The environment, and the sockets it points at
 
 The agent runs in the host's own shell, and every pty used to inherit all of
@@ -119,6 +174,8 @@ well-known paths. On macOS they are refused, since 2 October: the profile denies
 withheld `SSH_AUTH_SOCK` cannot hide one, and the Docker and gpg sockets by
 name — with the network on as well. Verified on a Mac with a real listener at
 a launchd-shaped path, against a control socket that must still connect.
+Since 23 December the rest are too, as above, and on Linux the agent looks for
+the multiplexers', terminals' and editors' as well, and the X server's.
 Refusing them on Linux needs Landlock ABI 9 (Linux 7.1). So the agent
 **measures** as well as refusing: for each socket that exists it runs
 itself through the real sandbox (`__reach`) and tries to connect, and warns
@@ -165,7 +222,9 @@ left guests unable to start a single command, while every test passed on CI
 machines running almost nothing. The cap is now set at each terminal's open to
 what the host is running (`limits::in_use`, which leaves out the guests' own
 process trees so they cannot raise their own ceiling) plus 512. Above the
-user's hard limit it falls back to the hard limit, never to no limit.
+user's hard limit it falls back to the hard limit, never to no limit — which
+was true of the 512 and not of `--max-processes`: a number past the hard limit
+was taken, until 23 December, for a shell that can set none.
 
 That last row is deliberate. `RLIMIT_CPU` kills a long build, `RLIMIT_AS`
 breaks anything that maps aggressively including `rustc`, and disk is hard to
@@ -250,6 +309,26 @@ remembering all of them costs tens of megabytes an hour on the host and in
 every guest's tab. The trade is explicit: a frame replayed after another 4,096
 have arrived is accepted, the same bargain DTLS and IPsec make.
 
+**What the relay could still do, if it meant to**, since it carries every
+frame and chooses which arrive:
+
+- **Replay to a page just opened.** The window is each receiver's own and
+  starts empty, so a page that has just loaded, or an agent just started, takes
+  anything sealed earlier in the session for everyone, or for the number it has
+  now been given. The key is made with the agent, so nothing from another
+  session opens.
+- **Drop.** Nothing counts frames, so one that never comes is not missed: a
+  terminal with a line gone looks like one without it.
+- **Keep an old copy.** The folder's copy, read while the host is away, is
+  whichever the relay chooses to give of those the agent sent. The page says it
+  is a saved copy, and not when from.
+
+None of it lets the relay read or write anything of its own, and the edits of
+a document converge again when the host's state is next sent whole. Noticing it
+would take a count inside what is sealed, for each sender, which every agent and
+page would have to know: the wire's version would change. Written down rather
+than built.
+
 Counter nonces would remove the window and are the **wrong answer here**: the
 session key is shared by the host and every guest, so independent counters
 would collide, and a repeated nonce under GCM gives up the authentication key.
@@ -308,6 +387,18 @@ locked session. Leaving is not being kicked: someone whose connection drops,
 or who reloads, keeps their place. Someone who has the link but was never let
 in is refused, as before.
 
+**A kick is of one connection and the one secret it came with.** A guest in two
+tabs is two guests to the relay and on the host's panel, each with a number and
+a secret of its own: kick both, or the second stays, in a locked session too.
+Until 23 December a guest could give one tab a spare, by telling the agent a
+second secret in another `iam`: the agent vouched for both and a kick took back
+only the last, so the next time the agent reconnected they were let into the
+locked session with the other. The first secret a number says is now its only
+one, and a number the relay gives again, after a restart or a session let go, is
+known for somebody else from the moment they arrive. Somebody determined can
+still open tabs before they are kicked. What puts everyone out is starting
+`ajar` again, which makes a new link.
+
 ## What a guest can read
 
 Only what the tree shows. The tree leaves out `.git`, dependencies and
@@ -321,8 +412,24 @@ go through `Filter::resolve_shared`, which also refuses a path the tree hides
 read what the sandbox lets the shell read; that is the terminal's boundary,
 not the tree's.
 
+**A path is checked, and then what was checked is opened** (`workspace/open.rs`,
+since 23 December). Checked and then opened by name, there is a moment between
+the two in which a guest's shell can put a link to anywhere where the file was;
+swapped as fast as a shell can, one read in seven was of the file outside. The
+file is opened beneath the folder a component at a time, no link followed on
+the way, and read from what was opened. It has to be a file: a named pipe,
+opened as a file is, waits for someone to write to it, and one read of one — by
+a guest, or by the scan before the link — stopped the agent for good.
+
+**A name is what the disk calls it.** On a Mac `.ENV` is `.env` and `.GIT` is
+`.git`, and until 23 December a check of the name as typed let a guest read,
+write and remove what the tree hides by typing it otherwise. Now the name is
+looked up as the disk spells it before it is held to the rules, for the path
+and for each folder above it; and a name that is not there yet is refused when
+it would become one that is hidden, `.git` in any spelling git itself takes.
+
 Downloads go through the same door. What goes in is the tree's own list, each
-file read through `resolve_shared` like any other read, so a download cannot
+file read as any other read is, so a download cannot
 reach what a read cannot. A read-only guest may download — it is reading — up
 to 100 MB or 20,000 files at a time, which is the whole workspace for most
 projects: read-only stops changes, not copies.
@@ -396,6 +503,31 @@ Checked by `fileops`' unit tests (each gate taken out fails them),
 `scripts/smoke-files.mjs` against a real agent — seven spellings of a path
 out of the folder or into what is hidden, for each operation, and read-only
 — and `scripts/check-guest-tools.mjs` in a browser.
+
+## What git is told
+
+The agent runs git: once to make the checkpoint, and once on the way out to say
+what changed. A repository's `.git/config` can name programs for git to run —
+a filesystem monitor, a filter, a hook's folder — and a guest's shell can write
+it. So until 23 December a guest who set `core.fsmonitor` had the *agent* run a
+program of theirs, outside the sandbox, as the host closed the session.
+
+Git is now run on a folder of the agent's own (`checkpoint.rs`): its objects are
+the repository's, and its config, index and attributes are not. No system or
+global file is read, no hook, no monitor, no filter, and nothing that looks into
+a submodule, which has a config of its own. What the host's config says that
+matters here — `core.excludesFile` — is read once, before a guest exists. The
+folder is under `~/.local/state/ajar`, or `$XDG_STATE_HOME`, and not in temp,
+where it was: a guest's shell is the same user, so in temp no permission keeps
+it out, and a link planted at the index's name had the agent write over any file
+of the host's. Every run has a limit of a minute.
+
+**Guests can still write `.git/config`, and the host still runs git.** That is
+not closed. On the way out the agent names what changed of the files git takes
+orders from, before it prints a git command to run, and the command itself turns
+off the two that a restore would obey. It cannot do that for the next `git
+status`, or for a prompt that shows the branch. Whether a guest should be able
+to write there at all is in [open-points.md](../open-points.md).
 
 ## The credential scan is a warning, not a boundary
 
@@ -506,23 +638,40 @@ Built 4 October 2026; the design is [accounts](accounts.md). What holds:
 - **An owned pad's name cannot be taken by a hosted session.** The relay
   refuses a host or guest hello for any name with an accounts row; before,
   anyone who knew the name could open an ajar session under it and keep the
-  pad's room shut (its people refused as the wrong shape).
+  pad's room shut (its people refused as the wrong shape). Nor the other way
+  round, since 23 December: a name a session is open under cannot be taken
+  for a pad until it closes.
 - **A setting changes alone.** The dashboard sends only the setting that
   changed, and the relay leaves the other as stored. Sending both let a
   dialog holding an old copy re-open editing an owner had just locked.
 - **What a viewer can pass on is what their link grants.** The store reports
-  the role of the link presented (`access.link`), so an edit link opened while
+  the role of the link presented (`Access::link_role`), so an edit link opened while
   editing is locked — a viewer for now — is never offered as the viewer's
   "link" to share.
-- **Quotas bound an account**, not just an address: 20 pads and 250 MB across
-  them, charged to the owner whoever writes. An edit link cannot be used to
+- **Quotas bound an account**, not just an address: so many pads and so much
+  across them, by its plan ([the table](operations.md#the-storage-limits)),
+  charged to the owner whoever writes. An edit link cannot be used to
   fill the owner's disk past that. Writes to one account's pads take turns,
   so the room left is read and spent as one step — parallel writes each saw
   the same room and together went past it, until review found it.
+- **What was already on its way is asked about again** (23 December). A save
+  asked who may write, waited for its account's turn, and wrote: one that
+  waited while the pad was deleted went in after it, and its files — of a
+  deleted account too — stayed in the store under a name nobody could open.
+  It asks again once it has the turn, and deleting a pad, changing its access
+  and ending a link hold at once and are answered when no save can follow
+  them. In the same way a socket is asked about again once its room knows it;
+  somebody in a room by a link revoked at that
+  moment used to stay an editor. And whoever is at an address when an account
+  takes it for a pad comes in again as what they are there.
+- **Names cannot be used up.** A name is never reused, so an account may
+  choose only five times its plan's named pads in 30 days, deleted ones
+  counted (`NAMINGS_PER_PLACE`).
 
 - **The admin figures are the operator's alone.** `/api/admin/stats` answers
   404 to anyone not in `AJAR_ADMINS` — signed out, or signed in as anyone
-  else — so even its existence is not given away. An admin is matched by
+  else — in the words a path that names nothing gets. That the route is there
+  is no secret, the code being public; what it says is. An admin is matched by
   `provider:id`, or by an email the provider gives: Google's is dropped when
   Google says the address is unverified, since that one could be anyone's.
   An answer that does not say either way keeps it — Google's userinfo always
@@ -554,21 +703,27 @@ meets it.
 | Sessions opened per address | 8 at once, 20/min | `quota.rs` `MAX_OPEN_PER_IP` |
 | Sessions **joined** per address | 96 at once, 240/min | `quota.rs` `MAX_JOINS_PER_IP` |
 | Every pad together | 4 GB, `--max-store-bytes` | `pad.rs` `MAX_STORE_BYTES` |
-| What one address may add to the store | 512 MiB a day, growth only; `--pad-growth-per-address` | `quota.rs` `MAX_PAD_GROWTH_PER_IP` |
+| What one address may add to the store | 256 MiB a day on the free plan, 1 GiB on the paid one, growth only ([the table](operations.md#the-storage-limits)) | `quota.rs` `Growth` |
 | One pad write, off the wire | 33 MiB; a browser sends a larger write in parts of 24 | `main.rs` `MAX_PAD_HTTP_BODY` |
 | Memory one pad save costs | Its request; the files it changes are streamed to disk, an edit from one blob to the next | `pad.rs` `write_within`, `pad/splice.rs` |
 | Request bodies being read at once | 66 MiB between them, taken as bytes arrive; 408 after 20 s with nothing, or 10 minutes in all; a 20 s wait for room, then 503 | `main.rs` `PAD_BODY_BUDGET`, `BODY_IDLE`, `BODY_LONGEST` |
 | Pad writes parsed and stored at once | 66 MiB of bodies in 1 MiB units — two of the largest, or 66 small — taken once the body is in; a 20 s wait, then 503 | `main.rs` `WRITE_PERMITS`, `PAD_WRITE_WAIT` |
 | Changes in one write | 2,000, 1,000 edits in one change and 10,000 in all; 413 | `pad.rs` `MAX_WRITES`, `MAX_EDITS`, `MAX_EDITS_PER_REQUEST` |
+| One address's part of those permits | Half, 33: whatever comes from one address, the rest of the box can still save | `main.rs` `ADDRESS_WRITE_PERMITS` |
+| Names of pads that do not exist, asked after | 240 different ones a minute per address | `quota.rs` `MAX_ABSENT_PER_WINDOW` |
 | A kept run's body | 256 KiB | `main.rs` `MAX_RUN_HTTP_BODY` |
 | Memory one pad read costs | A chunk buffer — streamed from the file | `pad.rs` `open_for_read` |
 | Pad reads in flight, a version's included | 64 total, 32 per address, no rate limit; a 10 s wait, then 503 | `main.rs` `MAX_CONCURRENT_PAD_READS`, `quota.rs` `MAX_READS_PER_IP` |
 | A socket's first frame | 256 KiB, refused unread; no hello in 10 s and it is closed | `ws.rs` `MAX_HELLO_BYTES`, `HELLO_TIMEOUT` |
 | A peer that stops reading | Closed by the kernel after 60 s of sent data going unacknowledged (`TCP_USER_TIMEOUT`, Linux), which ends the stream and frees its read slots | `main.rs` `STALLED_PEER` |
-| Egress tunnels | 64 total, 8 per address | `wisp-server.mjs` `MAX_TUNNELS` |
+| Egress tunnels | 64 total, 8 per address, 32 connections in each; closed after a minute with none | `wisp-server.mjs` `MAX_TUNNELS`, `MAX_STREAMS`, `IDLE_MS` |
+| What an egress tunnel may have the box hold | A 1 MiB message; 2 MiB not yet passed on, past which it is closed | `wisp-server.mjs` `maxPayload`, `MAX_UNSENT` |
 | Egress tunnels opened | 30 at once per address, then one every two seconds | `deploy/nginx/nginx.conf` `pad_wisp` |
 | `/dns-query` | GET/POST only, 4 KB body, 120 at once per address, then two a second | `deploy/nginx/nginx.conf` `pad_dns` |
-| Each file of the pad's runtime | 100 fetches at once per address, then two a minute | `deploy/nginx/nginx.conf` `pad_files` |
+| Each package of the runtime | 100 fetches at once per address, then one a minute | `deploy/nginx/nginx.conf` `pad_packages` |
+| The seven biggest packages, together | 150 at once per address, then one a minute | `deploy/nginx/nginx.conf` `pad_big` |
+| Each other file of the page | 100 at once per address, then two a minute; the lists of packages, 300 and ten | `deploy/nginx/nginx.conf` `pad_files`, `pad_lists` |
+| Signing in (`/auth/`) | 300 requests at once per address, then one a second | `deploy/nginx/nginx.conf` `pad_auth` |
 
 Three of these need their reasoning kept, because the obvious version is wrong:
 
@@ -601,13 +756,14 @@ Until 18 October the permit for a pad write was taken in an extractor, before
 the body was pulled off the wire, and held while it arrived — so two uploads
 that stopped part-way held up every save (B04, below). Now the body is read
 first (`receive` in `main.rs`), taking room in `PAD_BODY_BUDGET` as its bytes
-arrive, and the permit is taken once it is in, for parsing and storing only.
+arrive, and the permit is taken once it is in, for storing only.
 What bounds the bodies' memory is the budget, not the permits.
 
 **The store allowance counts bytes added, not pads created.** A cap on
 creations does not protect a disk: sixty pads an hour at 100 MiB each fills the
-ceiling before breakfast. So each address may add 512 MiB a day — two and a half
-full pads since a pad went to 200 MiB on 29 October, or tens of thousands of ordinary ones — and only growth is charged, so an edit in
+ceiling before breakfast. So each address may add 256 MiB a day — five full
+pads of the free plan, or tens of thousands of ordinary ones; 1 GiB for an
+account that pays — and only growth is charged, so an edit in
 place is always free and an address at its limit can still make room. It is
 what made a 90-day lease affordable: without it, one address could fill the
 store in minutes and keep it full for a season.
@@ -649,69 +805,112 @@ read's own slot and permit.
 
 ### At the edge
 
-(nginx since 14 November, in place of Caddy, with the same three limits as
-buckets that refill — the same allowance at once, then a trickle — rather
-than events in a sliding window: `deploy/nginx/nginx.conf`, checked by
-`deploy/nginx/check.sh`. What follows was written of Caddy, and holds.)
+The pad's runtime is served by nginx off disk, so the relay never sees the
+requests and nothing in it can limit them. Until 25 September nothing did, and
+one address could pull files as fast as the instance's network allowed. The
+limits are nginx's (`deploy/nginx/nginx.conf`), buckets that refill: so many at
+once, then a trickle. The Caddyfile kept for going back has the first three as
+they were in November.
 
-The pad's runtime — 161 files, about 19 MB as a browser receives it — is served by
-Caddy off disk, so the relay never sees the requests and nothing in it can
-limit them. Until 25 September nothing did: one address could pull files as
-fast as the instance's network allowed. Caddy now carries
-[`caddy-ratelimit`](operations.md#caddy-built-with-the-rate-limit-plugin), and
-three zones in the Caddyfile.
+**What is limited is bytes, and a count of requests is only a stand-in for
+them.** The limit was one until 23 December: 100 fetches of each file at once,
+two a minute after. It was right for the 161 files and 80 MB of 25 September.
+Then the languages were mirrored, and the same count was of 826 MB of
+packages, one of them 286 MB; a client that did not ask for compression got
+them raw; and each package's `.br`, `.gz` and `.zst` copy was a file of its
+own with an allowance of its own. One address could draw 182 GB in its first
+hour, 310 with the copies, and 99 (170) in every hour after — as much as the
+box's network carries, and the account's credits in about fourteen hours.
+The session page's own files, which the relay sends, had no limit at all.
+Four things, each of which alone left it far too high:
+
+- **A package goes out compressed to everybody** (`gzip_static always`), as
+  brotli to who asks for it and as gzip to who asks for nothing: 243 MB in
+  place of 826. A browser always asks. A script that does not say so gets
+  bytes it has to unpack.
+- **The copies are not addresses.** `.br`, `.gz` and `.zst` answer 404.
+- **The seven biggest are counted together** (`pad_big`): Go, clang, C++, PHP,
+  Node, Java and the suggestion model are 216 MB of the 243, and one visitor
+  uses one or two of them. `deploy.sh` stops if a package over 15 MB is not
+  named there.
+- **The session page's files are limited in front of the relay**, as the pad's
+  page's are, and the relay is asked for a compressed copy whoever asks.
+
+**What an address needs.** Sixty people behind one, opening a pad in the same
+minute and each going on to one more language: 60 of each of the runtime's own
+packages and of the page's files, where 100 are allowed, and 120 of the big
+ones, where 150 are — the model is one, fetched once somebody types code, and
+the language the other. A browser that has been before asks for nothing of
+these but the lists of packages, which it checks each time and which have an
+allowance of their own (300, then ten a minute). `deploy/nginx/check.sh` has
+those sixty, and three hundred returning. A second class in the same hour,
+from the same address, finds 60 to 90 of the big ones left; past that a
+package comes from Wasmer's CDN instead, slower, except the three that are
+only here (Java, C++, the model), which wait.
+
+**What the worst caller gets**, from the files as built on 23 December, all of
+it the gzip copy:
+
+| | The first hour | Each hour after |
+|---|---:|---:|
+| The big seven: 100 of Go (67.9 MB) and 50 of clang (33.8), then 58 of Go | 12.4 GB | 3.9 GB |
+| The other packages, 26.3 MB: 100 of each, then 58 | 4.1 GB | 1.5 GB |
+| The page's own files, 8.2 MB: 100 of each, then 115 | 1.8 GB | 0.9 GB |
+| The lists, 0.15 MB: 300 of each, then 600 | 0.1 GB | 0.1 GB |
+| The session site's page, 5.8 MB: 100 of each, then 115 | 1.3 GB | 0.7 GB |
+| **Together** | **19.7 GB** | **7.1 GB** |
+
+(A rate of one a minute is 58 an hour to nginx, which counts in thousandths of
+a request a second.) So a ninth of what it was at first, and a fourteenth
+after; a day of it is 184 GB, about $20 past the free 100 GB. The first hour
+is the class of sixty and cannot go lower without turning somebody in it away.
+Every allowance is for one address.
+
+**It is not a ceiling on what the box can send.** Many addresses have many
+allowances. And two things an address may ask for are not metered in bytes at
+all: reads of pads, on purpose (above), and what the egress tunnels carry from
+PyPI. What would bound the bill is outside the box — a budget alarm, or a CDN
+in front — and is the maintainer's to decide
+([open-points.md](../open-points.md), "Waiting on a decision").
 
 **Files are limited per address *and per file*.** A first visit fetches each
-file once — measured in Caddy's own log, service worker included — and a
+file once — measured in the front's own log, service worker included — and a
 returning visit fetches none, because they are immutable and cached for a year.
-So 100 fetches an hour of each file is 100 first visits an hour from one
-address — a workshop on one network, all at once if it likes. It was 30 until
-2 October, which turned away the thirty-first person behind one address. Keyed on the address alone, the same allowance
-could all be spent on one file, and one file is 61.7 MB raw. A key needs a file
-that exists, so a made-up path cannot mint one, and it is the file's cleaned
-path, so `//` or `/./` in a URL is the same file.
-
-**Measured against a week of real traffic** — 99 addresses, 18 to 25 September —
-the most any address fetched one file in an hour was 5, looked up names 4 times
-in a minute, and opened 1 egress tunnel in a minute. Every allowance is at
-least six times that; the files' is twenty.
-
-**What the worst caller still gets.** A visit is 161 files: 80 MB raw, 19 MB
-the way a browser asks. A script asking for every file uncompressed, 100 times
-an hour, draws 8.0 GB an hour from one address; asking the way a browser does,
-1.9 GB. Before any limit, the ceiling was the instance's network. Lowering
-`events` in the `pad_files` zone lowers it in proportion.
-
-**Why an hour and not a minute.** 30 a minute was considered: it is 1,800 an
-hour, more than any group on one network, and 144 GB an hour for one script —
-86 GB of it from the Python package alone. The account runs on credits, and
-spent, they close it ([operations](operations.md#the-aws-account-and-what-it-can-cost)).
-The window is also memory: the plugin holds a ring of `events` timestamps, 24
-bytes each, for every address and file it has seen within the window — about
-250 KB for each address that visits, at 100 for an hour.
+Keyed on the address alone, the same allowance could all be spent on the
+largest file. A key needs a file that exists, so a made-up path cannot mint
+one, and it is the file's cleaned path, so `//` or `/./` in a URL is the same
+file. An IPv6 address counts by its /64 everywhere.
 
 **A refusal is `no-store`.** The runtime's files carry `immutable` and a
-year's `max-age`, set before the limiter runs, so a refusal left with those
-headers would tell the browser to keep the refusal for a year. `handle_errors
-429` replaces them.
+year's `max-age`, and a refusal left with those headers would tell the browser
+to keep the refusal for a year.
 
-**The plugin's metrics are off.** It labels them by key and never removes a
-label, so with them on, every address that ever visited stays in memory —
-measured at 26 series for one visit. The limiter's own state is a ring of
-`events` timestamps per key, dropped once a key has been idle for its window.
+**Cookies too big to read are cleared, not refused** (23 December). A page
+somebody runs in a preview is on `preview.rishwanth.dev` and can set cookies
+for the whole of `rishwanth.dev`, for a year; past nginx's 32 KB of headers
+every site then answered nothing, over HTTP/2 not even an error, until the
+visitor found out how to clear them. nginx reads 192 KB now, and past 32 KB of
+cookies answers with `Clear-Site-Data: "cookies"` and a line that says to
+reload, on all three sites. That heals about forty of the largest cookies; a
+browser keeps up to 180 a domain, and a page that sets those still shuts the
+sites to that one visitor. What ends it is a preview on a registrable domain
+of its own.
 
-`deploy/caddy/check.sh` drives all of this against a real Caddy and the
-Caddyfile that ships, and CI runs it on every push.
+**The DNS proxy checks who it is talking to.** nginx does not verify an
+upstream's certificate unless it is told to, and was not: `/dns-query` spoke
+TLS to whatever answered at the address. It is told since 23 December.
+
+`deploy/nginx/check.sh` drives all of this against a real nginx and the config
+that ships, and CI runs it on every push.
 
 ### Still unbounded
 
 - **Many addresses.** Every limit here is per address. A caller with a
   thousand addresses has a thousand allowances, and nothing at this layer can
   tell them apart from a thousand visitors.
-- **IPv6 /64s, if the server ever gets an AAAA record.** The DNS and egress
-  zones group an IPv6 /64 as one caller; the file zone cannot, because its key
-  is an address and a path, and the plugin only groups a key that is a bare
-  address. It has no IPv6 today, so this is a note for the day it does.
+- **Bytes of a pad read, and of an egress tunnel.** Each is bounded in how
+  many run at once and in the memory it costs, and neither in what it sends
+  over a day.
 
 ## Closed on 18 October, from the audit and the review of 17 October
 
@@ -730,7 +929,9 @@ the code.
   in a private room. A cookie now counts only with no `Origin`, our `Origin`
   (`AJAR_PUBLIC_ORIGIN`, `AJAR_TRUSTED_ORIGINS`), or `Sec-Fetch-Site:
   same-origin`, which a page cannot forge; anything else is answered as
-  nobody, which is still whatever the pad lets anyone do.
+  nobody, which is still whatever the pad lets anyone do. An image or a script
+  tag sends no `Origin`, wherever it is, and was believed until 23 December;
+  the browser's `Sec-Fetch-Site: same-site` or `cross-site` now says no.
 - **No CORS at all.** `CorsLayer::permissive` told every origin it could call
   the API; nothing of ours calls it from another origin, so the layer is gone.
 - **An `/api/` path that names nothing is a 404**, not the ajar app's page with
@@ -817,6 +1018,8 @@ the code.
   tables every request reads, `ready` or 503 with why. The deploy waits for
   that one. *Still open:* the rest of B12 — the deploy rsyncs into the live
   asset directories rather than swapping a release in, and has no rollback.
+  Since 23 December it does so in an order that a page being loaded survives:
+  the scripts first, then the pages that name them, then what is gone.
 - **A save that was answered outlasts a power cut** (B07). The store's
   database was `synchronous = NORMAL`, which in WAL mode can lose the last
   commits to a crash of the machine, and nothing synced a blob, or the
@@ -846,6 +1049,11 @@ the code.
   log.
 
   These two are checked in `preview-check.mjs` rather than `serving_tests.rs`.
+  What they do not cover is the browser's own storage: every pad's preview is
+  on one origin, so a page in one can read the `localStorage` another left
+  there ([networking.md](networking.md#a-small-browser), "What it does not
+  do"). `docs/use/pad.md` tells people so, and the fix is a
+  [decision](../open-points.md#a-preview-host-for-each-pad).
   A second pad's control page and server stand beside the first, and a page
   in the preview tries the instructions itself.
 
@@ -876,7 +1084,9 @@ Monaco) before any of it is a node in the page:
   a relative image is the pad's own file as a `data:` URL. Links to other
   sites open in a new tab with `noopener noreferrer`; links to pad files are
   followed by the page, never the browser, which would open a pad of that
-  name.
+  name. No `<map>`, `<area>` or `usemap`, since 23 December: every rule here
+  about links looks at `<a>`, and a picture with a map on it took the tab to
+  whatever site it named.
 
 user-check's Markdown section keeps all of this: a file with a script, an
 `onerror`, a styled `.modal-backdrop` `id="run"`, a `javascript:` link and a
@@ -896,7 +1106,9 @@ script, and no more:
 - **No credentials.** `credentials: "omit"`, so no cookie, no HTTP auth the
   browser remembers, no client certificate goes with a request. A program can
   send a token it was given; it cannot spend one the visitor holds.
-- **Never this site, or the preview's.** Without the cookie a request to our
+- **Never this site, or the preview's.** Nor `ajar.rishwanth.dev`, which is the
+  same relay, nor any of them written with a dot at the end, both of which got
+  through until 23 December. Without the cookie a request to our
   API would be anonymous anyway, but there is no reason to let a shared
   program ask it anything from inside somebody's tab. Refused before fetch is
   called (`vet` in `fetch-bridge.ts`), and checked in `check.ts`.
@@ -906,7 +1118,8 @@ script, and no more:
 - **https only** from the deployed page; plain http is mixed content there
   and refused.
 - **localhost is the sandbox.** Since 16 October `localhost`, `127.0.0.1`,
-  `0.0.0.0` and `[::1]` are never fetched at all. They go through the preview's
+  `0.0.0.0` and `[::1]`, and every other name for the machine the browser is
+  on (`isLocal`), are never fetched at all. They go through the preview's
   worker to the folder's own servers, in the same visitor's sandbox
   ([networking.md](networking.md#localhost-is-the-folders-servers)). So a
   program cannot reach the visitor's machine through its loopback, which on a
@@ -960,11 +1173,27 @@ the endpoint relays ciphertext, so it sees hostnames and byte counts and never
 content. That is a privacy property and also a limit: it cannot inspect what is
 being downloaded, so the allowlist is the only control.
 
-**What bounds it.** 32 streams inside a tunnel, 8 tunnels open per address and
-64 in all, in `wisp-server.mjs`; 30 tunnels opened a minute per address, in the
-Caddyfile. What it does not have is a limit on bytes: a tunnel carries no pad
-and no account, so there is nothing to attribute a download to beyond its
-address.
+**What bounds it** (`wisp-server.mjs`, and `scripts/check-egress.mjs` holds
+each). 32 connections in a tunnel, 8 tunnels open per address and 64 in all; 30
+tunnels opened a minute per address, in nginx's config. A message is at most
+1 MiB, a tunnel that has sent 2 MiB more than its far side has taken is
+closed, and a far side is not read from while the browser is not reading.
+Every connection is closed with its tunnel, and a tunnel with none in it is
+closed after a minute: the SDK keeps its one open for as long as the page is,
+which was 8 idle tabs to an address and 64 to the world, and it opens another
+when a program next connects.
+
+Those are this server's own since 23 December. wisp-js counted the streams it
+had a record of, and a stream opened under an id already in use, or closed at
+once, left the record and kept its socket: 500 of them on one tunnel stayed
+open after the tunnel had gone, and it took messages of any size into memory.
+It ran as the relay's user besides, and was stopped for good by five crashes
+in a minute. It has a user of its own now, made when it starts, that cannot
+see the pads, the accounts or the relay's environment, and it is started again
+however often it dies (`deploy/ajar-wisp.service`).
+
+What it does not have is a limit on bytes: a tunnel carries no pad and no
+account, so there is nothing to attribute a download to beyond its address.
 
 **The DNS proxy is a smaller version of the same thing.** `/dns-query` forwards
 to Cloudflare so the sandbox's DoH lookups are same-origin, which keeps them

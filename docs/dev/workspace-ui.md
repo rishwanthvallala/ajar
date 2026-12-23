@@ -22,7 +22,6 @@ generated browser artifacts).
 Baseline verification:
 
 - `npm run build` passed for Ajar and Pad.
-- `npm run test:review` passed all eight focused regressions.
 - `scripts/check-workspace-layout.cjs` passed against a fresh Ajar development
   server on port 5193: lifecycle, pointer/keyboard resize, four viewports,
   drawer focus, preferences, preview isolation, lazy loading, and disposal.
@@ -114,14 +113,17 @@ lives here, and both import it:
 | Module | What |
 |---|---|
 | `kit.ts`, `kit.css` | Elements, buttons, toasts, the modal, the confirm dialog. Out of `pad/src/ui.ts`, which keeps the pad's brand, sign-in buttons and name dialog and passes the rest on |
+| `index.ts` | The shell; since 23 December also Help (`addHelp`), in the header or, on a phone, under the files, and a phone's header with the name over the status (`workspace.css`) |
 | `icons.ts`, `tree-icons.ts` | The inline SVG both draw |
 | `names.ts` | What a name typed into a file tree may be, and where a dragged row may land |
+| `socket.ts` | When a page's socket to the relay has gone without saying so (`Pulse`), and how long to wait before dialling again (`spread`) |
 | `search.ts`, `search-match.ts`, `search-keys.ts`, `search-worker.ts` | The sidebar's search. Drawn on a `SearchSurface` either product's workspace is; its words ("this pad", "this folder") and, for contents, where it searches — in its worker, or wherever the product says (`find`: the host of a session) — are the product's |
 | `markdown.ts` | A Markdown file formatted and sanitised |
 | `format.ts` | The formatters, each fetched when first used |
 | `starters.ts` | What an empty file can start as |
 | `problems.ts` | Where a program's output points into the folder |
 | `images.ts` | Which files are pictures |
+| `undo.ts` | Undo in a file other people are in too: a model's undo and redo handed to its Yjs document while the two are bound, and a change from outside put in without leaving Monaco's own steps pointing at the wrong text |
 | `suggest.ts` | The Suggest switch over `@ajar/complete`, told by each product whether there is a model to load |
 | `tools.css` | The styles of all of the above that are drawn in the shell — the search panel, the editor's tools, a formatted file, an image, a terminal's keys and tab, a phone on its side — scoped to `.shell`, which both are in |
 
@@ -222,7 +224,6 @@ Validation completed on Windows:
 - `npm run typecheck` passed all three workspaces.
 - `npm run build` passed Ajar and Pad.
 - `npm run test:ui` passed both layout suites and both production boot checks.
-- `npm run test:review` passed all eight focused code-review regressions.
 - `node --check` passed the changed browser harnesses.
 - `git diff --check` passed.
 

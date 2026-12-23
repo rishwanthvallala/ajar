@@ -73,8 +73,9 @@ since 20 October it is The One True Awk, built for the sandbox (see
 `sort` and `tail` are a file each, being large. The rest of these live in
 `src/tools/box.py`, those of 22 December in `more.py`, and `run.py` picks by the
 name it was called by. It imports them rather than running them, so Python
-compiles box.py's 290 KB once a shell. A command costs a python start, about 100
-ms in headless Chromium on the work Mac.
+compiles box.py's 360 KB once a shell. A command costs a python start, about 100
+ms in headless Chromium on the work Mac. `run.py` answers `--help` too, for each
+that does not itself, from the docstring of the function it is.
 
 **They were aliases until 22 December**, and an alias is only there on a line
 somebody types: `./commands.sh` said `aws: command not found`, and so did every
@@ -108,12 +109,11 @@ by `shell-check.mjs`:
 - **The runtime passes arguments and the environment as lines.** An argument
   with a line break in it arrived as two — any `python -c` or `awk` program laid
   out over several — and an exported variable with one stopped every later
-  program from starting, with exit 28 and no message. `FUNCTIONS` (commands.ts),
-  read by the shell and by each script through `BASH_ENV`, puts such a program in
-  a file; `__pad_after` (shell.ts) unexports such a variable and says so, and
-  gives an `export -f` to scripts by a file. A program started by something
-  other than bash still gets its arguments split, and `export -f` with the
-  program that needs it on the same line, or in a script, still ends in 28.
+  program from starting, with exit 28 and no message. `__pad_after` (shell.ts)
+  unexports such a variable and says so, and gives an `export -f` to scripts by
+  a file; `export -f` with the program that needs it on the same line, or in a
+  script, still ends in 28. The arguments are
+  [below](#an-argument-with-a-line-break-in-it).
 - **The terminal's line is 4,096 bytes**; a longer command hung. It goes by a
   file now (`Shell.run`).
 - **`cp -r`, `rm -r`, `mv` out of the folder and `tar czf`** failed or did half,
@@ -158,6 +158,39 @@ so does `sort sort file` — the name is simply not among the functions built in
 newer-package move that fixed bash does nothing here, and `kilyanni/coreutils`
 (GNU 9.11) cannot be installed.
 
+### An argument with a line break in it
+
+There are commands that are given one all the time: a program of several lines
+for `awk`, `sed`, `jq`, `bash -c`, `python -c`, `node -e` or `php -r`, a JSON
+body for `curl -d`, a message for `jq --arg`. `FUNCTIONS` (commands.ts), read by
+the terminal's shell and by each script through `BASH_ENV`, has a function for
+each of these names, and for a few that turn up with one (`tr $'\n' ' '`, `grep`
+of two patterns, `env`, `sudo`). When an argument has a line break they read
+`tools/lines.sh`, which finds the way in that the program has: the program goes
+in a file (`-f`), a value for jq in another (`--rawfile`), for awk and `tr` it
+is written `\n`, which they read; a bash script's arguments are given by a `set`
+in front of it, node's and PHP's by a file each reads before the program, and
+what Python runs reads all of its own from one (`PAD_ARGS`,
+`sitecustomize.py`).
+
+**What has no such way is refused**, with the reason and status 126, which the
+runtime makes 79: `cut`, `java`, a file's name with a line break in it. Until 23 December the first
+argument with a line break was taken for the program wherever it stood, and the
+ones after it had a space for each: `bash s.sh "$message"` gave the script
+`source /tmp/.pad/program.…` for its `$1`, and `jq --arg body "$message"` made
+`body` the text `-f`. Both exited 0.
+
+The other way round, a program that Python starts is given its arguments through
+the same functions when one has a line break (`_lines_kept_together`): of a
+command of several lines in `subprocess.run(…, shell=True)` or `os.system` only
+the first was run, and the same under `xargs`, `find -exec` and `timeout`.
+
+Still split, with nothing said: an argument to a script run by its own name
+(`./s.sh "$message"`, where `bash s.sh "$message"` is right) or to a native
+command that is not one of these, and what node, PHP or a C program starts.
+
+### Held to the real ones
+
 Each shim is checked against the real tool before being trusted — awk on thirty
 programs (while it was a shim), sort on fifteen cases, tail on twelve, the boxed set on twenty-three —
 and then again inside the runtime. Each refuses what it does not implement
@@ -173,8 +206,28 @@ last of several `-k` keys, among them. Since 20 October **sort is GNU sort
 tail without following**: bytes throughout, GNU's counts and suffixes and its
 old `+N` form, a file read back from its end only as far as needed. Both pass
 the harness's 51 and 27 cases, and some thousands of random inputs, against
-coreutils 9.4 in the C locale; what they refuse (`sort --debug`, `tail -f`)
-they refuse by name. `check.ts` sorts by two keys inside the runtime.
+coreutils 9.4 in the C locale; what they refuse (`sort --debug`) they refuse by
+name. `check.ts` sorts by two keys inside the runtime.
+
+`tail -f` and `-F` are here since 23 December. They were refused because
+nothing else wrote to a file: a server in the background does, and another
+terminal, and other people in the pad. Nothing tells a program that a file
+changed, so they look once a second, or every `-s`; Ctrl-C ends them. They go by
+what a read gives and not by what the runtime says of the file: to an open file
+that another terminal writes to, its size stays what it was, and a new file by
+an old one's name has the old one's inode number.
+
+A second harness, on 23 December, ran a thousand lines through the pad's
+commands and the ones in Debian 13, and 478 of them differed. Many were an option
+nobody had written, refused by name; these were silent, and wrong: `cp -r src/.
+dst` made `dst/src`, `curl -f -o data.json` emptied the file at a 404,
+`dos2unix *` broke every picture in the folder, `tar` packed `../x` under a name
+it would not unpack, `gunzip` of an error page gave the page and exit 0, `bc` was
+wrong past fifteen digits, and `sqlite3 -csv` did not quote. They are now a
+check, `pad/scripts/tools-check.py`: a line a person might type is run in a
+folder of its own, and what it prints, its status and what it leaves there are
+held to what the real tool did, which is recorded beside it. It takes some
+seconds and needs no browser, so **a line that goes wrong goes there first**.
 
 The cost is one python start per invocation: **214 ms against 39 ms** for a
 native command. Worth paying for a command that otherwise does not exist, and
@@ -188,7 +241,9 @@ limitation of the runtime: python's `os.system`, `subprocess.run` and
 `os.popen` all work here, though `os.fork` does not. It was the shipped
 findutils binary that could not spawn, which is why `find` is a shim too.
 
-`patch` applies context-matched hunks with no fuzz. A hunk whose context does
+`patch` applies context-matched hunks with no fuzz. It writes only inside the
+folder it is in: a name that is absolute or goes up with `..` is passed over, as
+GNU's does, and a file that is a link is not followed (23 December). A hunk whose context does
 not match is refused rather than guessed at, because patch guessing wrong is
 how a file silently becomes something nobody wrote. Since 20 October it is
 GNU patch 2.7.6 otherwise, ported from its source: unified, context and
@@ -215,7 +270,12 @@ lines, with its exit statuses, running `-P N`'s commands one at a time; and
 `find` has GNU's grammar and errors, `-depth`, a `-delete` that removes a tree
 from its leaves up, and most of its tests and actions — listing a directory's
 entries sorted, where GNU takes the filesystem's order. What none of them can
-do here they refuse by name (`find -fstype`, `patch -D`, `diff -D`).
+do here they refuse by name (`find -fstype`, `patch -D`, `diff -l`).
+
+`diff` stops looking for the shortest answer sooner than GNU's does
+(`TOO_EXPENSIVE`): two files of 20,000 lines with nothing in common took it 47
+seconds, and now 3 (`-d` still insists). Files that have more in common come out
+the same.
 
 `du` reports **apparent** size, which GNU calls `--apparent-size` and not its
 default. Real `du` counts allocated blocks and this filesystem has none to
@@ -256,8 +316,15 @@ Some of what they now do differently from before:
   alone and so does the wrong thing quietly: it says to write `-r -p`.
 - **`bzip2` and `xz`** write the same bytes as the real ones, at every level.
 
-`watch` is deliberately absent. It ends only when interrupted, and ctrl-c here
-ends the shell rather than the command, so it would trap whoever ran it.
+`watch` was left out until 22 December, when ctrl-c here still ended the shell
+rather than the command. It is in `more.py`, drawing over itself until ctrl-c.
+
+`bc` is a calculator and not the language: exact at any length, `scale`,
+`ibase`, `obase`, `-l`, variables and arrays, answered a line at a time, so it
+can be talked to; `if`, `while` and `define` are refused by name. `sqlite3` is
+Python's own engine behind the shell's options, modes and dot commands —
+`.import`, `.dump`, `.schema`, `.mode` and the rest that people use — printing
+what sqlite3 3.46 prints.
 
 ## What else the registry has
 
@@ -364,6 +431,12 @@ underneath it is present: `os.get_terminal_size()` reports the real size,
 cursor escapes reach the terminal. `src/tools/edit.py` is an editor written
 straight against ANSI on that basis, as `nano`, `pico` and `edit`.
 
+What it writes is what nano writes (23 December): ^O and `y` ask for the name
+with the present one in it, ^X takes only y, n or ^C for an answer, ^K after ^K
+is one thing to paste, Tab is a tab, a CRLF file stays one and an empty one
+stays empty. Until then ctrl-→ left the editor reading for a `~` that never
+came, and any key but y at ^X — Enter among them — left without saving.
+
 It binds nothing to ctrl-c, which reaches it as a key: while the alternate
 buffer is up, the page passes ctrl-c through instead of stopping the program.
 ctrl-x is the way out, which is nano's key anyway, and Stop ends it.
@@ -381,6 +454,20 @@ again: if it was only the line that was abandoned it answers, and the shell is
 as it was. If nothing has after 1.5 s — a `sleep` in a loop takes the signal in
 bash's place, and the loop goes on — the shell is ended, and the next one takes
 up its state (`Shell.takeOver`).
+
+**A line that is stopped before it has begun does not begin.** Between Enter
+and the shell having the line there can be seconds: the runtime starting, a
+language on its way, `requirements.txt` being installed. Ctrl-C printed `^C`
+then, and the line ran all the same when they were done, `rm -rf build` as
+readily as any; Run stayed a greyed-out button for the whole of Go's 273 MB; a
+terminal closed meanwhile ran its line with nothing to stop it from; and what
+was typed was lost. Since 23 December each line, and each Run, has an
+`AbortController` (`Console.turn`), aborted by ctrl-c, Stop and closing the
+terminal, and looked at before each step and before the shell is given
+anything. A download goes on, since the runtime cannot be told to stop one, and
+the next line that needs it gets it. Run's button is Stop from the press on
+(`Console.hold`), and keys are kept for the program until it has the terminal
+(`handOver`).
 
 **No threads.** The first `Thread.start()` traps in the engine ("table index
 is out of bounds") and the program hangs with no output. This is the registry's
@@ -436,8 +523,11 @@ program with a real child is still unreachable; only a reload ends it.
 tool that kept something under it — pip's cache, for one — made a directory
 called `~` in the folder. pip's went into every pad that installed anything,
 fifty files for Flask, saved for everyone, until 16 October: the shell sets
-`PIP_NO_CACHE_DIR=1`, and `~/` is ignored by the sync like `__pycache__`, which
-also deletes what a pad had stored there at its next command. Since 18
+`PIP_NO_CACHE_DIR=1`, and `~/` is ignored by the sync like `__pycache__`. That
+also deleted what a pad had stored there at its next command, until 23
+December: `diff` now leaves alone whatever it ignores, since what it cannot see
+in the sandbox it cannot call deleted, and a file a program had put under
+`node_modules` went the first time anybody ran anything. Since 18
 October the shell exports a `HOME`, so what a tool keeps there is the sandbox's
 and never the pad's: `/tmp/home` at first, and `/workspace/.ajar/home` since 22
 December, because each shell has a `/tmp` of its own and what `aws configure`
@@ -644,7 +734,9 @@ After each command bash says what it then is — `declare -p`, `declare -f`,
 `alias`, the directory — on its way to the marker, which the page keeps and
 gives the next shell; since 22 December, and for a shell that ctrl-c or ctrl-d
 ended too. The scripts a line runs are read for languages as well
-(`scriptsIn`, toolchains.ts).
+(`scriptsIn`, toolchains.ts) — those it runs, not every path on it: until 23
+December `cat ./README.md` fetched Go for the `go run` in the text, and
+`python ./list.py` Node for a variable called `node`.
 
 **Go cannot open a relative path, or learn its working directory.** `go run
 main.go` answers `stat main.go: Bad file number`; in a module, `getwd: File name
@@ -908,6 +1000,19 @@ As a *second* line it gets eaten by anything reading stdin — which is how
 anywhere rather than at position 0, and `watchForExit()` uses `proc.wait()`
 because the output stream stays open after bash dies.
 
+**What is typed while a command runs, and not read by it,** stays in the
+terminal, as in any. Two things went wrong with it until 23 December. A whole
+line was bash's next, and it ran after the sentinel had said the command was
+over: with the prompt already back, out of reach of Stop, and what it made was
+not saved until some later command was. So when a line was typed, a command is
+over once bash is back at its prompt and stays there, told by what its line
+editor draws on stderr (`caughtUp`); not by a second sentinel, which a `cat`
+typed ahead read and printed. And half a line, with no Enter, was in front of
+the next command the page wrote — `ls__pad_c='echo hi'; …` — which then ran
+nothing and said nothing, or a moment later in front of whatever was typed
+next. Now bash is asked to read it (`leftOver`) and it goes on the prompt, where
+a terminal would have it. Both cost nothing when nothing was typed.
+
 ## How a change travels
 
 **Text in an open file** is a CRDT, straight between browsers on the doc
@@ -1119,6 +1224,14 @@ the diff, which puts the command's change on the document; the document then
 goes back into the sandbox. `pair-check.mjs` makes the window certain with a
 command that sleeps after its change.
 
+Run wrote over the same rule until 23 December: it put every file back into
+the sandbox as the page had it, so a log another terminal's command was
+appending to lost its lines at each press. It goes through `intoSandbox` now
+too. And what a command made while the relay was away was reported as not
+saved and never offered again: a publish that fails for the connection is
+owed (`App.owed`), tried again as a save is, and asked about on leaving.
+`keep-check.mjs` plays both.
+
 And the change was measured from the wrong text, until 16 October. A
 collaborator's keystrokes still go into the sandbox while a command runs, as
 long as the command has not changed the file, so the file a command reads is
@@ -1170,7 +1283,7 @@ socket for minutes with nothing arriving, and the page went on saying
 reach a page, so the relay sends a pad page a small frame of its own, a beat,
 with each ping, every 20 s (`ws.rs`, `BEAT`); a page that has heard beats and
 then nothing for `SILENT_MS`, 50 s, drops the socket and dials again
-(`Peers`'s watchdog). One talking to a relay that sends no beats never takes
+(`Pulse` in `workspace-ui/src/socket.ts`, a guest's page's as well). One talking to a relay that sends no beats never takes
 it for silent. `pair-check.mjs` blocks one page's socket and silences
 another's.
 
@@ -1454,7 +1567,7 @@ starts it and runs. And with data saver on, nothing fetched unasked.
 `check.ts` holds `spareConnection` to each case.
 
 On production after 7a69f59, from the maintainer's office, each a first visit
-with nothing cached (`first-visit.mjs`): somebody who only edits had the
+with nothing cached: somebody who only edits had the
 editor at 1.0 s and 1.02 MB, the page whole at 1.09 MB, and nothing of the
 runtime asked for until 3.0 s; on that fast link its bytes then came by
 themselves, done at 5.2 s, and it was not started. Somebody pressing Run at
@@ -1627,7 +1740,12 @@ so it can be checked on its own:
 
 - Junk out: `__MACOSX/`, `.DS_Store`, `._*`, `Thumbs.db`, `desktop.ini`, and
   what `sync.ts` already never publishes (`__pycache__`, `.git`,
-  `node_modules`).
+  `node_modules`). Before anything is counted or opened, since 23 December: a
+  Mac's zip of 300 files holds 600 entries, and was refused for it.
+- Names as UTF-8 where they read as UTF-8, whether or not the zip says so —
+  macOS and Info-ZIP do not — and otherwise in the old code page.
+- Sizes as the pad will count them, base64 for what is not text, so a zip that
+  would not fit is refused before anything is sent.
 - One wrapping folder off: when every entry is under the same top folder.
   GitHub's Download ZIP and macOS's Compress both wrap a project that way. The
   whole-pad download wraps in `<name>/` for the same reason, so a pad's own zip
@@ -1818,7 +1936,14 @@ empty: left behind, this page's next command would publish them back — an
 empty folder somebody moved elsewhere reappearing where it was. A folder
 moved or deleted here goes whole (`removeTree`). Deleting a file from the
 tree prunes the same way, so the folder goes from the sandbox as it goes from
-the tree. Folders now have a delete button too; without one, an empty folder
+the tree. Since 23 December a delete goes to the store first, each file with
+the version this page knows, and to the sandbox only if there is one: it used
+to wait for the runtime, a minute on a slow line, and took with a folder
+whatever a teammate had put in it meanwhile, unseen. What changed in between
+stays, and the status line names it. A file, a binary file and a folder are
+all asked about in the page's own dialog. What arrives from another place is
+put in the sandbox with removals before writes, so a file that has become a
+folder can be one here too. Folders now have a delete button too; without one, an empty folder
 the pad kept could be removed only from the terminal.
 
 Markers travel like files otherwise: in moves, in Save as my copy and Copy a
@@ -1941,6 +2066,17 @@ and the room's edits are shared; the document binds to the model
 cursor and the others' (`attachView`). Bound once per editor, typing went in
 once per binding. The document tells this browser's own edits from the
 room's by the transaction's origin, the model, where it went by `tr.local`.
+
+**Undo is the document's, not Monaco's, while the two are bound**, since 23
+December. Monaco keeps the places of what was typed as line and column, and a
+teammate's change moved the text under them: one ctrl-z took the start off
+somebody else's line and stored it, for everyone. A `Y.UndoManager` follows
+the characters this page put in, and only those, and `SharedUndo`
+(`packages/workspace-ui/src/undo.ts`) puts it in place of the model's own
+undo and redo, so the keys, the menu and a phone's key row all reach it. A
+step still ends where Monaco ends one. ajar's client does the same. A change
+from outside — the room's, a command's, a peer's file — also empties Monaco's
+own stack (`editFromOutside`), for the file with no document bound.
 
 **A file somebody removes while this page has typing in it not yet saved**
 is kept: read-only, in this page only (`orphaned`, and in `local`, as a
@@ -2156,8 +2292,14 @@ Cache Storage, and the switch.
   the document — not the model — as one edit (`App.mergeInto`): a teammate's
   save holds this page's typing half done, and merging the whole line onto
   that kept both, `    # oth    x = 1` (N1).
-- **A 413 or 507** keeps the files unsaved (`dirty`) without retrying on its
-  own — the next edit tries again (DC-04).
+- **A 400, 413 or 507** of several files is sent again one file at a time, so
+  that one the pad refuses does not hold up the rest, and that one stays
+  unsaved (`dirty`), named, until the next edit tries it again (DC-04; until
+  23 December every file waited with it).
+- **A save that could not be delivered** is tried again after a second, then
+  two, up to thirty, at least five after a 429, and at once when the browser
+  says it is online or the room answers. It was sent twice a second for as
+  long as a relay was away, which kept a rate limit from ever lifting.
 - **While saving fails**, the unsaved text and the stored text it was typed
   over are kept in `localStorage` (`App.journal`, `pad.unsaved.<name>`),
   cleared as each file saves, and merged back on the next visit
@@ -2169,7 +2311,12 @@ Cache Storage, and the switch.
   of a browser's tabs let the second tab offline write over the first's
   typing (review of 19 October, item 7). A file taken back to what is stored
   before its save comes round — an undo after Replace — leaves no entry
-  either; it came back at the next visit.
+  either; it came back at the next visit. A page being left with a save on
+  its way keeps what that save does not hold in the journal too: the browser
+  may cut the request, and what was typed after it left was in nothing. A
+  file made offline whose name somebody else has taken meanwhile is merged
+  with theirs, or kept beside it as `name (kept)` where theirs is not text;
+  it wrote over theirs, until 23 December.
 - **A response body** is under the same deadline as its headers, as an idle
   time, not a total (`request` in store.ts, DC-07).
 - **A zip import** joins the live documents of files it replaces that another
@@ -2288,8 +2435,8 @@ every collaboration case and fails each against ef6138f.
   do natively, where WebAssembly's conversion made them 0 ([awk](#awk)).
 - **A boxed tool compiled box.py, 290 KB, on every command**, which the
   review measured as 72 of a command's 110 to 120 ms on a host CPython;
-  imported through `.ajar/boxrun.py`, Python keeps it compiled in
-  `.ajar/__pycache__`. In headless Chromium on this Mac: 103 ms a command,
+  imported by the program each command runs (`run.py` since), Python keeps it
+  compiled beside itself. In headless Chromium on this Mac: 103 ms a command,
   against 158 run as a script (`check.ts` measures both).
 
 Still open: two people in a room whose saves are both refused as stale in the

@@ -36,6 +36,7 @@ settings and the conventions — in one place.
 | [operations.md](operations.md) | Deploying, signing in and its secrets, reaching the server, setting up a new machine, the AWS account, cutting a release |
 | [../open-points.md](../open-points.md) | What is unfinished, and what is deliberately absent |
 | [../code-review-2026-09-16.md](../code-review-2026-09-16.md) | A review of the whole tree on 16 September, refreshed on 28 September to the 21 findings then open, and [what was done about the first 22](../code-review-fixes-2026-09-16.md) |
+| [../review-2026-12-23.md](../review-2026-12-23.md) | The whole repository read in nine parts on 22–23 December: 240 findings, and what became of each |
 | [../ajar-review-2026-10-07.md](../ajar-review-2026-10-07.md) | Four reviews of ajar on 7 October — security, parity with the pad, the guest's page, end-to-end flows — and what was done about each finding, with the check that holds it |
 | [../audit-2026-10-17/](../audit-2026-10-17/README.md) | An audit of the pad on 17 October — data and collaboration, the backend, the runtime, the live site — with its evidence, and [where each finding stands](../audit-2026-10-17/STATUS.md) |
 | [../history/](../history/) | Design records. Superseded, kept because the reasoning is still useful |
@@ -43,7 +44,7 @@ settings and the conventions — in one place.
 ## The one thing to read if you read nothing else
 
 **Checks in this project have a habit of passing for the wrong reason.**
-Thirty-one have — [testing.md](testing.md#checks-that-passed-for-the-wrong-reason)
+Forty have — [testing.md](testing.md#checks-that-passed-for-the-wrong-reason)
 keeps the list — and the pattern is always the same: the thing under test
 could produce the passing evidence by accident.
 

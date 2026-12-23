@@ -193,6 +193,8 @@ second at p99 18 ms, a thousand people typing at 14,625 updates a second
 | Kind | Worse when |
 |---|---|
 | A time (`_ms`) | 15% and 40 ms slower |
+| …of the server's (`server.`) | 25% and 5 ms: most are under 40 ms altogether |
+| Anything asked for and not measured | always: the page did not get there |
 | Long tasks | 100 ms more (they come whole, 50 ms at a time) |
 | Bytes | 2% and 4 KB more |
 | Requests or updates a second, MB/s | 10% fewer |

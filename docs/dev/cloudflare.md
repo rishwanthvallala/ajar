@@ -105,9 +105,10 @@ What the pad and ajar need, and what Cloudflare does in its path:
     pinged every 20 seconds since 7 October (`PING_EVERY` in `ws.rs`), so
     none is idle. The warning against Cloudflare in operations.md, from 14
     September, predates the pings.
-  - **wisp's tunnel is not pinged** (`deploy/wisp-server.mjs` hands the
-    socket to wisp-js). A sandbox that installed something and then sat for
-    two minutes may find it closed. **Check at cutover**: install, wait three
+  - wisp's tunnel is pinged every 30 seconds, by wisp-js (this said until 23
+    December that it was not), and closed by `deploy/wisp-server.mjs` after a
+    minute with nothing open in it; the sandbox opens another when it next
+    needs one. **Check at cutover** all the same: install, wait three
     minutes, install again.
   - Cloudflare also restarts its edge servers now and then, which drops
     sockets. Pages and the agent reconnect, as after a relay restart.

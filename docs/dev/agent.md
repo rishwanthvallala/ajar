@@ -16,7 +16,12 @@ are not; until 2 October it was `git stash create`, which leaves untracked files
 out. On the way out the agent says what changed since the checkpoint — not since
 HEAD, which counted the host's own earlier edits — and how to undo it. Undoing
 puts back every file the checkpoint holds; anything a guest newly created stays
-put, because deleting unknown files on someone's behalf is not a favour.
+put, because deleting unknown files on someone's behalf is not a favour — and is
+named, since 23 December: the command was said to undo everything. What could not
+be read, or was too much to read in a minute, is not in the checkpoint, and the
+host is told that as the session opens. Git is run on a folder of the agent's
+own, so that nothing a guest writes tells it what to do
+([security.md](security.md#what-git-is-told)).
 
 **A credential scan.** See [security.md](security.md#the-credential-scan-is-a-warning-not-a-boundary).
 
@@ -58,6 +63,35 @@ it is read 8 KB at a time, and each read used to be a frame, sealed, sent
 and drawn by itself. A read-only session opens no terminals for guests: a shell nobody
 may type into is a process for nothing.
 
+**A terminal is read no faster than the relay takes it** (since 23 December;
+`outbound.rs`). Everything the agent sent went into one queue with no end to it.
+`yes`, over an uplink of 8 Mbit/s, had the agent at 1.4 GB in fifteen seconds
+and still growing; a new terminal was more than 25 seconds coming; and a kick
+waited behind it all, so that somebody the panel said was out was still there,
+typing, a minute later. Now at most 256 KB of output is on its way, all
+terminals together, and a terminal past that is not read, which slows its
+program as any terminal does. Whether output has arrived is asked of the relay
+with a WebSocket ping, since a socket takes megabytes before it is full. While
+the relay is behind, output gathers and goes together, since a line at a time is
+a frame a line. And the relay's own frames, a kick or the lock, have a queue of
+their own, emptied first. On the same link the kick then took 0.2 seconds, the
+new terminal 0.15, and the agent stayed at 8 MB.
+
+What it costs: a connection that has died without a word holds a program that
+prints a great deal until the agent notices, 45 seconds at most. Once it has,
+output goes to the ring buffers alone, as it did, and programs run on.
+
+**Closing a terminal ends what runs in it** (since 23 December; `Held::end`,
+`pty.rs`). The shell is hung up, given a quarter of a second and killed; the
+program it was running is told by that, and killed a second later if it took no
+notice; and only when the shell is gone is the terminal let go of. Before that a
+closed terminal's program ran on until the agent quit, and the pty library's
+writer, which writes a newline and an end-of-file as it is dropped, ran whatever
+the guest had half typed. A program started with `nohup` outlives it, as it does
+anywhere. A terminal is as small as the smallest
+window on it, though no smaller than 20 columns by 4 rows: one page could say 1
+by 1 for everybody.
+
 **One shell is kept started that nobody has asked for yet** (since
 20 November; `PtyRegistry::warm`). A shell takes a while to start — half a
 second for a plain zsh, two for one with a framework in its start-up files —
@@ -97,6 +131,21 @@ behave the same way, but a guest has less context — they did not start this
 shell and cannot see how long ago it began. The harness sends a sentinel and
 requires it back before trusting a terminal.
 
+## The way out
+
+`q`, ctrl-c, SIGTERM and SIGHUP are the same way out: every open document
+written, the relay told, every terminal ended, the host's terminal handed back,
+and what changed said. Until 23 December only the first two were, and a machine
+shutting down or a window closed left the last edits unsaved, the terminal
+without a cursor, and the guests waiting 45 seconds for nobody. Closing has
+eight seconds, and is then left as it is: a disk or a relay that does not answer
+is no reason to have to kill it. Started with `nohup`, the agent does not listen
+for SIGHUP, which is what `nohup` asks.
+
+A frame of one guest's that fails is said in the log and no more. Each used to
+end the session, for everyone, with nothing saved — a terminal that could not be
+started, say, because a guest had used up the processes.
+
 ## The file tree
 
 Ignore rules are shared by the scanner and the watcher because they have to
@@ -128,6 +177,10 @@ shipping fifty thousand entries, and far cheaper than a client that falls
 behind forever. There is no separate "resync" message: a `tree` already means
 *replace everything you know*.
 
+A fresh `tree` says nothing about which files changed, so every open document is
+then compared with its file (since 23 December). They were not, and a branch
+checked out under an open file left it showing the old text.
+
 Rebuilds are rate-limited to one a second and **deferred rather than
 dropped**. A dropped one would leave the tree permanently stale once a burst
 ended and no further events arrived.
@@ -158,6 +211,7 @@ The hard part is that the disk is not the document's private property:
 | A binary or oversized file | Refused with a reason; falls back to read-only rather than being corrupted |
 | Not UTF-8, a byte-order mark, mixed or bare-CR line endings | Refused with a reason, read-only instead. The browser's editor would change bytes nobody typed |
 | The open file is deleted, moved, stops being shared, turns binary, outgrows 1 MB or stops being text the editor keeps byte for byte | The document closes for everyone who has it (`Doc::Closed`), with the reason; the page keeps the text on screen, read-only, to copy. Checked when the watcher reports the file and before every write, and said once in the log — it used to stay open, and every keystroke went nowhere while the log said so four times a second |
+| The file changed and the watcher has not said so yet | Read before every write, and what is there merged in first (23 December). A document is also not written when nobody has changed it: the last to close a file used to write what they had been reading back over it |
 | A write fails — a full disk, say | The document stays open and the write is tried again on the next tick; said once, not on every try |
 
 The third row is subtler than it looks. The watcher reports a write only after
@@ -197,6 +251,7 @@ rule as any guest read, so nothing the ignore rules hide is in it.
 | Built | Off the agent's loop, so reading a large folder freezes no terminal |
 | Format | Stored, not compressed — written by hand in `archive.rs`; deflating costs the host's CPU, which is busy with other things |
 | Limits | 100 MB and 20,000 files; past either it is refused with the reason |
+| What cannot be read | Left out, and named in a `NOT-IN-THIS-DOWNLOAD.txt` in the zip: one dangling link used to fail the whole download. A script stays one that can be run |
 | Sent | In 128 KB pieces, never more than 1 MB ahead of what the guest has acknowledged. The relay closes a guest whose queue passes 8 MB, and a download sent all at once to a slow connection did that |
 | One at a time | Per guest: asking again replaces the last, whether it is being sent or still being read |
 | Read-only | Allowed — it is reading |
@@ -300,8 +355,11 @@ The agent redials after 250 ms, 500 ms, then a second at a time for half a
 minute, and only then doubling to 8 s (`backoff`, `client.rs`) — and starts
 again from 250 ms each time the relay lets it in. Until 20 November it
 doubled from the start, so a connection back after ten seconds was not tried
-again for up to six more. A guest's page keeps the same beat
-(`retryDelay`, `connection.ts`). The agent's socket has Nagle's algorithm
+again for up to six more. Each wait is cut by up to half at random, since 23
+December, so that everyone a relay drops does not come back at once. A guest's
+page waits the same way (`retryDelay`, `connection.ts`). An attempt with no
+answer in 30 s is given up (`PATIENCE`), time enough for a slow line and short
+enough for a second attempt inside the 45 s the relay holds the session. The agent's socket has Nagle's algorithm
 off: what it sends is small and wanted now. It pings every 15 s and gives up
 on a connection silent for 45 s, since a socket can die with neither end told;
 the next hello carries the host key, which takes its place back from its own

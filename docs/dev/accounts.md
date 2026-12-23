@@ -6,8 +6,8 @@ build went further than the design, or stopped short of it.*
 
 ## What it is
 
-Signing in gives you pads you own. Each has a three-word name — or, for up to
-three, a name of the owner's own — a dashboard entry, and two kinds of link:
+Signing in gives you pads you own. Each has a three-word name — or, for a few,
+a name of the owner's own — a dashboard entry, and two kinds of link:
 one to view and one to edit. You decide who gets which.
 
 Anonymous pads do not change, and neither does the north star: open the site
@@ -16,22 +16,28 @@ and you are typing.
 | | Anonymous pad | Account pad |
 |---|---|---|
 | Made by | Anyone, no sign-in | A signed-in user, from the dashboard or the page |
-| Name | `rustic-notch-5292`, as now | Three words: `amber-falcon-river` |
+| Name | Two words and six characters: `rustic-notch-x7k2vm` | Three words: `amber-falcon-river` |
 | Who edits | Anyone with the link — **decided**: open, not meant to be safe | You choose |
 | Who views | Anyone with the link | You choose |
 | Lifetime | 90 days unopened, as now | As long as the account |
 
 ## Names
 
-Three words from the EFF large wordlist (7,775 words as vendored in `words.txt`): about 39 bits,
-against about 22 for today's `adjective-noun-1234` — 24 adjectives, 24 nouns
-and 9,000 numbers. Minted server-side, checked against every account pad ever
+Three words from the EFF large wordlist (7,750 words as vendored in
+`words.txt`, which says what was left out): about 39 bits,
+against about 22 for the `adjective-noun-1234` a pad nobody owns was given
+until 23 December — 24 adjectives, 24 nouns and 9,000 numbers, which whoever
+wanted one could go through. The page mints those itself, so that a new pad
+waits for nothing, and they are about 39 bits now too, the number having become
+six characters of thirty (`mintName` in `pad/src/store.ts`); a pad with an old
+name keeps it. The three words are what an account's pad and `POST /api/pads`
+get. Minted server-side, checked against every account pad ever
 made — deleted ones included, since their names stay retired — and against
 every pad in the store now, and immutable once minted. A store that cannot
 say whether a name is taken counts it as taken, and minting gives up after 64
 tries rather than looping (18 October).
 
-**Or a name of the owner's own, for three pads** (16 October). New pad,
+**Or a name of the owner's own, for a few pads** (16 October). New pad,
 Start from a zip, Copy a pad and Make a copy ask for one first, and blank is
 three words as before. A chosen name:
 
@@ -39,10 +45,21 @@ three words as before. A chosen name:
 - has at least three characters, and a letter
 - is free in the account store, deleted pads included, so a name once used
   stays retired
-- is free in the pad store, so an open pad's name is never taken from it
+- is free in the pad store, so an open pad's name is never taken from it —
+  a save already on its way there included, since 23 December
+  (`AppState::claims`)
+- has no ajar session open under it, whose room the pad could not have
 
-`pads.chosen` marks them, and `Limits::named`, 3, caps the live ones per
-account. Deleting one frees a place, not its name. `GET /api/my/names/<name>`
+Whoever is at the address when it is taken came in as an editor, the pad being
+nobody's; the relay closes them, and they come back as what they are now.
+
+`pads.chosen` marks them, and `Limits::named` caps the live ones per account:
+1 on the free plan, 10 on the paid one. Deleting one frees a place, not its
+name — so an account may choose five times that many in 30 days
+(`NAMINGS_PER_PLACE`, since 23 December), deleted ones counted: with only the
+live ones counted, one account making and deleting could retire the dictionary,
+300 words a second, for everyone and for good. The refusal says in how many
+days there is room again. `GET /api/my/names/<name>`
 answers whether a name could be had, with the same rules and the same words,
 so the dialog says so as it is typed (`nameDialog` in ui.ts). Few, because a
 short memorable name is worth more to everyone than to the first account to
@@ -200,8 +217,9 @@ generic tags from `index.html` itself.
   30 days, stored hashed. State-changing requests also need a custom header,
   which a cross-site form cannot send.
 - **The cookie counts only from a page of ours** (18 October, audit B02): a
-  request with no `Origin`, an `Origin` that is `AJAR_PUBLIC_ORIGIN` or one of
-  `AJAR_TRUSTED_ORIGINS`, or `Sec-Fetch-Site: same-origin`
+  request with no `Origin` — unless its `Sec-Fetch-Site` names another site,
+  as an image's does (23 December) — an `Origin` that is `AJAR_PUBLIC_ORIGIN`
+  or one of `AJAR_TRUSTED_ORIGINS`, or `Sec-Fetch-Site: same-origin`
   (`Auth::trusts_cookie_from`). Anything else — `preview.rishwanth.dev` is
   the same site — is answered as nobody, on every HTTP route and at the
   socket's upgrade. With no public origin set, nothing is compared.
@@ -246,7 +264,7 @@ links and settings are in the share dialog, the same one the pad opens. New pad
 is the first button on the page, and Import a zip beside it (Start from a zip on an
 empty dashboard) makes the pad and writes the zip's files into it before
 opening it — removing the pad again if that write fails, so a failed import
-does not leave an empty pad counting against the 20. **Copy a pad** beside
+does not leave an empty pad counting against the account's. **Copy a pad** beside
 them does the same from a pasted pad link (`parsePadLink` in `access.ts`): it
 reads the source through the store with the link's code, or one this browser
 already holds, so it copies exactly what this person may view; writes every
@@ -261,7 +279,8 @@ is all in the page — no relay change, and the original is only read.
   files. A pad went from 25 MB to 60 MB on 7 October, to 100 MB on 11 October,
   with the account total from 100 MB to 250, and to 200 MB on 29 October; on 3
   November the limits split into a free plan, lower, and a paid one, higher.
-  An account is paid when `AJAR_PAID_ACCOUNTS` on the box names it. Every pad together is held to
+  An account is paid when it has paid ([billing.md](billing.md)), or when
+  `AJAR_PAID_ACCOUNTS` on the box names it. Every pad together is held to
   4 GB by default, whatever the accounts add up to. The disk has 15 GB free;
   these are the numbers to revisit, not a promise — each is a setting, in
   `deploy/limits.env` ([operations.md](operations.md#the-storage-limits)).
@@ -323,18 +342,21 @@ What the design left open, settled in the build:
   dashboard shows when a pad was made, its size and file count. A deleted pad
   keeps its row, marked `deleted`, so its name stays retired.
 - **Rotating** is *Reset* — a new link, the old ones of that kind revoked, in
-  one press. The data model holds any number of links per kind; the interface
-  shows one.
+  one press. The data model holds any number of links per kind, up to 50 a pad
+  (`MAX_LINKS_PER_PAD`); the interface shows one.
 - **A link is a view link or an edit link.** Asked for any other role,
   `POST /api/my/pads/<name>/links` is refused with 400 (18 October); it made
   a view link and answered 201, and with `replace` revoked every view link.
 - **The plain address is the view link** while anyone with the link can view,
   which is what people expect a bare URL to be. Once viewing needs a view
   link, the dialog hands out the coded one.
-- **Changing who may do what reaches people already inside.** The relay
-  closes everyone in the room but the owner; they rejoin, the page re-reads
-  the pad, and an editor turned viewer gets the banner without a reload. A
-  viewer made editor switches in place too — unless they have local changes,
+- **Changing who may do what reaches people already inside** — and those on
+  their way in: a socket is asked about again once the room knows it, and a
+  save asks again once its turn to write has come, so nothing lands after a pad
+  is deleted or closed to whoever was saving (both since 23 December). The
+  relay closes everyone in the room but the owner; they rejoin, the page
+  re-reads the pad, and an editor turned viewer gets the banner without a
+  reload. A viewer made editor switches in place too — unless they have local changes,
   which would start saving into the pad behind their back: they keep viewing,
   and the banner offers a reload.
 - **Copy-on-write starts at the first keystroke.** The document's first local
@@ -354,9 +376,9 @@ What the design left open, settled in the build:
 - **Save as my copy** writes the pad as it stands — live documents ahead of the
   stored copy — with the viewer's files on top, to a new pad of theirs if they
   are signed in and an open pad if not (one at the limit is asked first).
-- **Limits** are relay flags, `--account-max-pads` and `--account-max-bytes`;
-  the quota is charged to the owner whoever writes, and `/api/me` reports it
-  for the dashboard.
+- **Limits** are settings, one a plan, in `deploy/limits.env`
+  ([operations.md](operations.md#the-storage-limits)); the quota is charged to
+  the owner whoever writes, and `/api/me` reports it for the dashboard.
 - **Sign-in stays off until configured.** With no client ids the relay offers
   nothing and the dashboard says so; see
   [operations](operations.md#signing-in) for the apps and the secrets.
@@ -491,16 +513,28 @@ without it. When the sign-in runs out the room lets the owner go with
 `closed: your sign-in has expired`. A lookup that fails lets nobody in as
 owner.
 
+**A sign-in ends when it is replaced or runs out** (23 December). Signing in
+again in the same browser writes over its cookie, and the sign-in before it
+went on working for the rest of its 30 days with nobody able to end it; now it
+ends there. Ones that have run out are deleted hourly (`http_accounts::tidy`).
+Signing out that fails answers 500 and leaves the cookie, and the page says
+so, where it cleared the cookie and left the sign-in good. No more than eight
+sign-ins are finished at once (`FINISHING_AT_ONCE` in `auth.rs`), since each
+waits on Google or GitHub on a thread pads are read on: past that, five
+seconds' wait and then `?signin=busy`.
+
 **Deleting an account** (4 October), at the foot of the dashboard, behind a
 dialog and a typed `delete`: `DELETE /api/me`. In one transaction the person's
 row, sessions, and every link of their pads go; their pads are marked deleted
 and owned by nobody, so their names stay retired and an old link says the pad
 was deleted rather than opening something else. Then the pads' files are
-removed and their rooms emptied, as deleting one pad does, all inside the
-account's write turn so no write lands between the rows and the files. Signing
-in again with the same Google or GitHub account starts a new, empty account.
-The privacy page points at it, and keeps the email address for a copy of what
-is stored, or for someone who can no longer sign in. Since 5 November an
+removed and their rooms emptied, as deleting one pad does, in the account's
+write turn so no write lands between the rows and the files. What is deleted is written over in the database's file and its log (`secure_delete`,
+since 23 December; the bytes stayed until something else needed the room).
+Files that could not be removed, of a pad or an account, are tried again
+hourly. Signing in again with the same Google or GitHub account starts a new,
+empty account. The privacy page points at it, and keeps the email address for
+a copy of what is stored, or for someone who can no longer sign in. Since 5 November an
 account's payments stay behind it, naming nobody — amount, date and
 Razorpay's reference ([billing.md](billing.md)) — and the dialog says paid
 days left go with the account.

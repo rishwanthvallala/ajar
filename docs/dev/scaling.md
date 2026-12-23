@@ -112,6 +112,18 @@ files, against 50,000. The rest — one holder answering, and an answer to
 the asker alone — needs a frame addressed to one page, which pad rooms do
 not have: peers only broadcast (`ws.rs`).
 
+It is bytes as well as frames. Three people with a 5 MB file open each send
+all of it to a fourth, 15 MB against the 8 MB a socket may have waiting, so on
+a line too slow to take the first while the others arrive the newcomer is cut
+off, comes back and asks again. **Looked at on 23 December and left**: the
+holders could take turns by id, each staying quiet if the answer it has just
+heard covers what it holds, the next stepping in after a moment if there was
+none. But "covers" cannot be read off a state vector. A deletion moves no
+clock on, and two places can be holding documents that grew apart, which only
+their both answering brings to light (`foreignRoot`, in `app.ts` `onDoc`). It
+means decoding each other's whole answer, and a wrong "yes" is a page missing
+part of a file and not knowing it, where a wrong "no" is what happens now.
+
 ### 3a. A thousand sockets — in code, **fixed**
 
 The relay's unit set no `LimitNOFILE`, so it had systemd's soft limit of 1,024
@@ -217,8 +229,8 @@ unchanged Python package came at 1.9 MB/s, against 7 before), and the visit
 took 9.3 s to the starter's output. The fair comparison is the same file
 both ways at once: the SDK's wasm uncompressed, as it went out from the
 14th, 4.8 MB in 2.40 s; as it goes out now, 1.2 MB in 1.19 s. On that link,
-1.2 s less before anybody new can run anything. `pad/scripts/first-visit.mjs`
-measures a first visit like this one.
+1.2 s less before anybody new can run anything. `scripts/perf/run.mjs --only
+live` measures a first visit like this one.
 
 **And the runtime waits to be asked for** (16 November; pad.md, "The runtime
 waits to be asked for"). It started for every visitor as the page opened; now
@@ -232,18 +244,18 @@ the background, unstarted.
 
 The egress endpoint (`deploy/wisp-server.mjs`) allows **64 tunnels in all and
 8 per address** (in code). The SDK keeps a tunnel open until the sandbox
-closes and Caddy allows a day, so the 65th open tab that has installed
-anything, or the 9th behind one address, is refused and pip fails (reported).
-wisp-js buffers up to 32 MiB a tunnel against the unit's 384 MiB, so about ten
-large wheels to slow clients at once could have it killed (reported
-estimate); every install is downloaded again on every reload, since `.deps`
-is not kept; every byte crosses the box twice; every deploy restarts it, which
+closes, so the 65th open tab that had installed
+anything, or the 9th behind one address, was refused and pip failed
+(reported); since 23 December a tunnel with nothing in it is closed after a
+minute, so it is the 65th installing at once, or the 9th. wisp-js buffered up
+to 32 MiB a tunnel against the unit's 384 MiB; it is 1 MiB now, and the far
+side waits (`scripts/check-egress.mjs`). Every install is downloaded again on
+every reload, since `.deps` is not kept; every byte crosses the box twice; every deploy restarts it, which
 ends installs under way.
 
 **Fix**: fetch wheels through the browser, as the page's `curl` does
 (files.pythonhosted.org sends CORS headers) — no egress here, and cached; or
-close idle tunnels when pip ends, a send buffer of about 1 MiB, higher caps,
-and a restart only when it changed.
+higher caps, and a restart only when it changed.
 
 ### 8. A class behind one address — in code
 
@@ -251,23 +263,27 @@ What thirty people on one network meet, roughly in order:
 
 1. pip: 8 tunnels an address (item 7).
 2. `MAX_OPEN_PER_IP = 8` (`quota.rs`): the first person into a pad's room
-   counts as opening it, so the 9th person with a pad of their own gets no
-   live room; the page retries quietly and says "not live".
+   counted as opening it, so the 9th person with a pad of their own got no
+   live room; the page retried quietly and said "not live". **Fixed 23
+   December**: a pad's room is a join for everybody in it, since it costs the
+   relay its sockets and nothing more, so 6 below is the limit. Eight is for
+   ajar's sessions, which keep a copy of a folder.
 3. `pad_dns`, 120 a minute: each name is two DNS-over-HTTPS queries, pip's
    three hosts six, about twenty installs starting a minute (reported).
 4. `pad_files`, **100 fetches of each file at once an address, then two a
    minute** (`deploy/nginx/nginx.conf`; 100 an hour in Caddy's, before 14
    November): the 101st page load in a burst gets 429s on `/assets`, which nothing falls
-   back from — a broken page; the package lists are fetched again whenever the
-   service worker starts, and a 429 there sends the runtime to Wasmer's CDN.
+   back from — a broken page. Since 23 December the package lists, fetched
+   again whenever the service worker starts, have an allowance of their own
+   (300, then ten a minute), and the seven biggest packages one between them
+   (150, then one a minute), past which a language comes from Wasmer's CDN.
 5. Pad reads: 32 in flight an address, which the re-reads of item 1 use up
    with a room of 33.
 6. Sockets: 96 an address.
 
-Addresses are counted whole, so an IPv6 host can change its own and pass all
-of them (reported). **Fix**: count opens per device rather than per address,
-raise these per address, a separate and larger zone for the package lists
-(hashed, then immutable), IPv6 by /64.
+The relay counts addresses whole, so an IPv6 host can change its own and pass
+its limits (reported); nginx's count a /64 as one. **Fix**: count opens per device rather than per address,
+raise these per address.
 
 ### 9. The store's one connection — partly measured
 
@@ -286,24 +302,30 @@ ms a save under the lock, 125–250 a second (estimate). What holds it longer:
 - keeping a version (every ten minutes of activity) — about 2,000
   statements for a 500-file pad; deleting a pad's history — up to 45,000
   (reported);
+- letting go of what a save replaced, a commit and a sync for each blob —
+  400 for 400 files, on top of the save's own — **fixed 23 December**, one for
+  all of them (`release`);
 - the hourly sweep of blobs, which takes the lock once per blob
   whether or not anything lapsed (reported);
 - the accounts database: `/admin`'s statistics are O(users × sessions) with no
-  index on `sessions.user_id`, sessions are never purged, and New pad's name
+  index on `sessions.user_id` (ended ones are deleted hourly since 23
+  December; they were kept for good), and New pad's name
   check holds the accounts lock while asking the store (reported) — a slow
   store stalls every access check, sockets included.
 
-The write handler parses a body of up to 33 MiB on an async worker, of which
+The write handler parsed a body of up to 33 MiB on an async worker, of which
 there are two, **before** checking the caller may write (reported) — an
-anonymous client can keep both busy against a private pad.
+anonymous client could keep both busy against a private pad. **Fixed 23
+December**: the access check first, then the parse, on a blocking thread
+unless the body is under 64 KiB, and then the turn and the permit
+(`write_place`).
 
 **Fix**: read-only WAL connections for reads; blobs placed and their
 directories synced before taking the lock, once per directory; the
 version-due check reading `at_ms` alone; cached statements; history deleted in
-batches in the background; the orphan scan at start only; the access check,
-then the account's turn, then the permit, and the parse in `spawn_blocking`;
-an index on `sessions(user_id)` and a purge; `synchronous = NORMAL` for the
-accounts and usage databases.
+batches in the background; the orphan scan at start only; an index on
+`sessions(user_id)` and a purge; `synchronous = NORMAL` for the accounts and
+usage databases.
 
 ### 10. Editing a large file rewrites all of it every save — reported
 
@@ -312,8 +334,14 @@ SHA-256 and `sync_data` (`stage_edits`): for a 100 MiB file, each save reads
 and writes 100 MiB — some 50 MB/s of writes at the 2 s save delay, 40% of the
 disk, holding one of the two write slots a second at a time (estimate). Two
 such typists take both slots; growth alone is charged against an address's
-allowance, so rewrites are free. **Fix**: files as lists of chunks (a few MiB
-each), or a smaller size past which a file is not edited live.
+allowance, so rewrites are free. What one address could do with it was more:
+sixty-six such edits at once, each a write permit and a copy of the file, held
+up everybody's saves for 12 seconds and had 3.3 GB of copies on the disk.
+**Bounded 23 December**: one edit at a time to a file, so all but the first are
+refused as stale before they copy anything, and half the permits at most to an
+address (relay.md); each edit still costs the whole file. **Fix**: files as
+lists of chunks (a few MiB each), or a smaller size past which a file is not
+edited live.
 
 ### 11. Hosted sessions hold their snapshots in memory — reported
 
@@ -329,13 +357,15 @@ kept and shared; one fetch at a time a guest; jitter on the re-offer.
 ### 12. A deploy is a storm — in code
 
 Every deploy restarts the relay with no notice to its sockets, and every
-client — the pad, ajar's page and the agent — backs off the same way, `250 ms ·
-2ⁿ` to 8 s with no jitter, so they come back in waves (about 0.75, 1.75 and
+client — the pad, ajar's page and the agent — backed off the same way, `250 ms ·
+2ⁿ` to 8 s with no jitter, so they came back in waves (about 0.75, 1.75 and
 3.75 s), each room then replaying item 2 and item 1, each agent item 11. The
 egress endpoint is restarted every deploy too, whether it changed or not.
-**Fix**: full jitter (a random wait up to the backoff, the first one random
-over a few seconds); a "restarting" word on SIGTERM; restart the egress
-endpoint only when it changed.
+**Fixed in part, 23 December**: each wait is between half of itself and all of
+it, at random (`spread`, in `client.rs` and `workspace-ui/src/socket.ts`), so
+the waves smear out from the second try. The first is still within a quarter of
+a second, because one person's blip is far commoner than a deploy. **Left**: a
+"restarting" word on SIGTERM; restart the egress endpoint only when it changed.
 
 ### 13. In the browser — reported
 

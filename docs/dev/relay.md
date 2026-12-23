@@ -23,6 +23,7 @@ which is already tested.
 |---|---|
 | Accumulation cap | 8 MB, or 2,048 frames |
 | One large frame | Always allowed when the queue is empty — a snapshot is legitimately megabytes |
+| The last word | `closed`, to somebody being put out, is always taken, and the socket closes once it and what was ahead of it have gone |
 | Inbound frames | Capped at 32 MB, above the 25 MB a workspace snapshot may be (`MAX_SNAPSHOT_BYTES`) |
 | A socket's first frame | 256 KiB (`MAX_HELLO_BYTES`); a bigger one is refused unread with `hello_too_big`, since 18 October |
 
@@ -35,6 +36,34 @@ Every socket is pinged every 20 s, and one silent for 60 s — pongs count — i
 treated as gone. Without it a socket dead without either end being told, a
 laptop closed on one network and opened on another, stayed "connected" for
 ever: a host's guests were never told it was away.
+
+**A large frame on a slow line is not silence**, since 23 December. A ping
+waits behind the frame being written, so a guest taking the 25 MB copy of a
+folder at 2 Mbit/s had nothing to answer for 100 s, was cut off at 60, came
+back, asked again and was cut off again. While a frame is being written, and
+for 60 s after one that had to wait, the relay allows for it at half a megabit
+a second (`Writing::gone_at`, `SLOWEST` in `ws.rs`): 25 MB is waited for nearly
+eight minutes and no longer, so a reader that has stopped is still let go. The
+page's own watchdog allows the same (`Pulse.expect`, in `workspace-ui`), since
+no beat overtakes the frame either.
+
+**The other way there is no such allowance.** A socket's own frame has 60 s to
+arrive, because the relay hears nothing of it until it has it whole, pongs
+included, and 60 s of nothing is all it can tell a dead line by. What our
+clients send is in pieces of 32 or 64 KB, but for one thing: a document's whole
+state, as a page rejoins a room or an editor pastes. At half a megabit a second
+that is under 4 MB; a pad with a larger text file, on a slower line, does not
+get its edits into the room, though it saves them.
+
+**Somebody put out is out at once**, since 23 December. The relay knows a guest
+or a peer by the socket they came in on and not only by their number, everyone
+else is told they have `left` as it happens, and once the last word has been
+written their socket has ten seconds to answer the Close (`LAST_WORD`). It was
+kept for as long as it sent anything, which a client that never answers a Close
+can do for good; and numbers start again when a session is made again, so its
+frames were then taken for whoever had the number next, and its end put them
+out. A guest kicked from a session could type in it, locked, as somebody else,
+and an editor whose link was revoked could go on editing (`wire_tests.rs`).
 
 The cap governs *accumulation*, not the size of any single frame. Refusing a
 snapshot to defend against a problem snapshots do not cause would break a
@@ -111,10 +140,12 @@ so it sends the version it looked at even if a write lands meanwhile. Any other
 blob nothing holds is deleted as soon as a write lets go of it.
 
 A read that sends `X-Pad-Seq`, the sequence it already has, is answered with
-`"unchanged":true`, who the reader is to the pad and no files when the pad has
-not moved past it (18 October). The page reads again on every welcome to its
-room and every join or leave, and for a 78 MB pad each was 9 MB more to
-download. A page opening the pad (`X-Pad-Open`) is always sent it whole.
+`"unchanged":true`, who the reader is to the pad and no files when the pad is
+still at it (18 October) — at it, and not only no further on, since 23
+December: a pad that lapsed and was begun again by somebody else counts from
+1, and a tab asleep through that was told the new one was the one it had. The
+page reads again on every welcome to its room and every join or leave, and for
+a 78 MB pad each was 9 MB more to download. A page opening the pad (`X-Pad-Open`) is always sent it whole.
 One that sends `X-Pad-Since`, the sequence and creation time of the pad as
 it last read it whole, is sent only the files written since and the names
 of the rest (14 November; pad-store.md).
@@ -124,6 +155,32 @@ against. It used to parse, rebuild and re-serialise the whole pad per read —
 three copies in memory at once — and twelve concurrent reads of a 24 MiB pad
 grew the relay by 647 MiB. See
 [security.md](security.md#what-bounds-an-anonymous-caller).
+
+One file by itself, for a program (`GET …/files/<path>`), is streamed as well,
+since 23 December: `pad/plain.rs` takes the JSON string off the blob, and the
+base64 where there is any, a 64 KiB piece at a time, and the read slot and the
+permit ride in the body as they do for a pad. From 9 December until then the
+file was read whole, copied and decoded in memory, and its slot given back
+before the first byte was sent; six reads of one 48 MB file together had the
+relay killed at its `MemoryMax`, every session with it. In the same container,
+twelve at once now leave the peak where the upload had put it, 195 MB. Twelve
+readers taking 4 KB every 3 seconds add 11 MB to what the relay itself holds
+and 55 MB to the container's, most of it what waits in their sockets, and leave
+the peak where it was.
+
+### Names that nobody has
+
+A pad nobody owns is open to whoever has its name, so the relay counts the
+names an address asks after that have no pad: past 240 different ones in a
+minute (`quota::MAX_ABSENT_PER_WINDOW`) it is told of no name it has not been
+told of already, by any route, with a 429 (23 December, `look_up` in `main.rs`).
+Any name, one with a pad too, and before it is looked up: refused only the
+absent ones, whoever is guessing would still be told which are there. A pad's
+owner, and whoever brings a link's code, are not asked. Different names and not
+requests, because a page asks after its own new pad several times over and so
+does everybody who joins it; a class of a hundred behind one address, each
+opening a new pad in the same minute, is at a hundred. A socket joining a room
+is counted on its own (`MAX_JOINS_PER_IP`).
 
 ### A save can be the edit, not the file
 
@@ -147,20 +204,31 @@ browser sends at most 24 MiB a request, and a pad of up to 200 MiB, or one file
 that big, in several ([pad-store.md](pad-store.md#a-write-bigger-than-one-request)).
 Bodies being read share `PAD_BODY_BUDGET`, two whole bodies (66 MiB), taken
 as their bytes arrive; one that sends nothing for 20 s, or is not in after ten
-minutes, is refused with 408. Parsing and storing take permits in 1 MiB
+minutes, is refused with 408. Storing takes permits in 1 MiB
 units of body (`WRITE_PERMITS`, the same 66 MiB): two of the largest at
 once, as `MAX_CONCURRENT_PAD_WRITES` allowed until 13 November, or 66 small
-saves, which the store can then commit together. The permits are taken once
-the body is in. Waiting for room or for a permit is bounded at 20 s, then 503. Until 18
+saves, which the store can then commit together. They are the last of what a
+write waits for once its body is in and parsed, off the two threads that carry
+every session's frames unless it is small (`write_place`, 23 December): its
+turn, at the account's pads when the pad is an account's and otherwise at each
+file it edits; its share of what its address may have going at once
+(`ADDRESS_WRITE_PERMITS`, half of the permits); and then the permits, which are
+everybody's. Taken first, they were held by saves queueing for one account's
+turn; and with no share an address, 66 edits of one character to one 46 MB
+file held them all while each copied the file, 65 to be refused as stale. A
+one-byte save to another pad took 12 to 19 seconds behind them, with 3.4 GB of
+copies on the disk; in the same container it takes 7 ms now, and there is one
+copy. Waiting for room, or for those three, is bounded at 20 s, then 503. Until 18
 October the permit was taken before the body was read and held while it
 arrived, so two uploads that stopped part-way held up every save (audit B04).
 The two numbers only mean something together: a write holds its body and the
 text parsed from it, and `main.rs` asserts that twice the budget — the body
 times two, times two — 132 MiB, stays under 256 MiB, which leaves the rest of
 the unit's `MemoryMax=512M` for sessions. Raising either past that does not
-compile. One request may make at most 2,000 changes, 1,000 edits in one change
-and 10,000 in all (`pad::MAX_WRITES`, `MAX_EDITS`, `MAX_EDITS_PER_REQUEST`),
-counted as it is parsed, or it is refused with 413. See
+compile. One request may make at most four changes for every file the pad may
+hold (`Limits::writes`), 1,000 edits in one change and 10,000 in all
+(`MAX_EDITS`, `MAX_EDITS_PER_REQUEST`), and is read no further than one for
+the largest pad there may be (`MAX_WRITES_READ`), or it is refused with 413. See
 [security.md](security.md#what-bounds-an-anonymous-caller).
 
 ### Reserved names
@@ -170,14 +238,15 @@ must be refused: `packages`, `sw`, `index`, `public`, `dist`, `api`, `assets`
 and friends. A pad called `sw` would sit underneath `/sw.js`, where nobody could
 ever open it — its contents stranded until the lease ran out.
 
-The test reads the routes out of `deploy/Caddyfile` and asserts each one is
+The test reads the routes out of `deploy/Caddyfile`, and since 14 November out
+of `deploy/nginx/sites.conf`, the front since then, and asserts each one is
 reserved. It used to say that and not do it: the list was written by hand in
 the test, so it asserted a property it was not measuring. That drifted the
 first time it mattered — `/wisp` and `/dns-query` were added to this origin in
 September 2026 and neither the constant nor the test noticed, leaving `wisp`
 claimable as a pad name and shadowed by the route.
 
-It now parses the pad origin's block, so a route added to the Caddyfile fails
+It now parses the pad origin's block, so a route added to either fails
 the test until the name is reserved. Scoped to that block on purpose: the
 preview origin serves `/wasmer-host.js`, which is a different hostname and not
 a name a pad could collide with. Both directions are checked — removing a
@@ -239,9 +308,10 @@ peer join, and the host or guest join, to refuse an owned pad's name. A pad
 with no row is anonymous and everyone is an editor, as before. A lookup that
 fails grants nothing: a 503 over HTTP, `unavailable` on the socket (since 18
 October; it was read as no row). On a relay with a public origin the sign-in
-cookie counts only from our own pages, since the same day: with no `Origin`, an `Origin` in `AJAR_PUBLIC_ORIGIN` or
-`AJAR_TRUSTED_ORIGINS`, or `Sec-Fetch-Site: same-origin`
-(`Auth::trusts_cookie_from`). In the room, a viewer's frames are dropped
+cookie counts only from our own pages, since the same day: with an `Origin` in
+`AJAR_PUBLIC_ORIGIN` or `AJAR_TRUSTED_ORIGINS`, with
+`Sec-Fetch-Site: same-origin`, or with no `Origin` and no `Sec-Fetch-Site`
+naming another site, as an image on one sends (`Auth::trusts_cookie_from`). In the room, a viewer's frames are dropped
 unless they ask for a document's state or say they have none.
 
 `http_admin.rs` is `/api/admin/stats`, for the people named in `AJAR_ADMINS`
@@ -257,6 +327,10 @@ keeps owners by their session's hash (`Registry::evict_session`). Since 18
 October an owner is let in only if its sign-in is still live, asked under the
 room's lock (`Registry::join_peer_checked`, `signed_out` otherwise), and is
 let go the same way when that sign-in runs out (`Registry::evict_peer`).
+Everybody is asked about once more when the room has them, since 23 December,
+so that a change made while they were on their way in finds them: `changed`,
+and the page knocks again. An account taking a name of its own for a pad is
+such a change too, for whoever is at that address.
 
 The rest is in [accounts](accounts.md) and
 [security.md](security.md#pads-that-belong-to-an-account).
@@ -270,7 +344,16 @@ is replaced by the agent holding the session's key, not refused as
 guest who arrives while the host is away is told `host_away` with the time
 left. A locked session takes back the guests it let in, by the hash of their
 `resume` secret, until one is kicked; after a relay restart the agent's
-`admitted` list restores them.
+`admitted` list restores them. That list is read only when the hello opens a
+session: one the relay still has, it let everybody into itself. A guest is
+told whether it is locked straight after their `welcome`, and all of them again
+when the host comes back, since 23 December; it was said only as it changed, so
+a guest who reloaded in a locked session was shown nothing.
+
+A session's name, in a hello, is 1 to 128 letters, digits and hyphens, or it is
+refused with `bad_name` (23 December). It was any text up to 256 KiB, and is
+written in the journal, where one with a line break in it wrote a line of its
+own.
 
 ## Session shapes
 
@@ -290,20 +373,30 @@ Besides `/ws`:
 | `/` | The landing page; its one-liner names the origin it was served from |
 | `/j/<session>` | The session client |
 | `/install.sh`, `/run.sh` | Compiled into the binary. `run.sh` is rewritten to point at this relay; `install.sh` is served as written |
-| `/api/pad/<name>` | The pad store: a pad (`GET`, `PUT`), its history and versions (`/history`, `/history/<id>`), its last run (`/run`) |
-| `/api/unfurl/<name>` | A page of Open Graph tags for a pad link, which Caddy sends chat apps' link-preview fetchers to |
+| `/api/pad/<name>` | The pad store: a pad (`GET`, `PUT`), its history and versions (`/history`, `/history/<id>`), its last run (`/run`), and its files one at a time for a program (`/files`, `/files/<path>`) |
+| `/api/`, `/api/pads` | The guide to those for a program ([pad-api.md](../use/pad-api.md)), and a free name for a new pad |
+| `/api/unfurl/<name>` | A page of Open Graph tags for a pad link, which the front sends chat apps' link-preview fetchers to |
 | `/api/usage/run` | A run counted, for the operator's view — 60 a minute per address |
 | `/auth/*` | Signing in and out |
 | `/api/me`, `/api/my/names/<name>`, `/api/my/pads…` | The signed-in account, whether a name is free, and its pads |
 | `/api/admin/stats` | The operator's view |
 | `/healthz` | Liveness: `ok`. With `?deep=1`, whether the pad can be used: both databases asked for a row within 5 s, `ready` or 503 and why. The deploy waits for that one |
 
+The page goes out with a Content-Security-Policy (`PAGE_POLICY` in
+`main.rs`): its own scripts and nobody else's. Until 23 December only
+production's front sent one, so on a relay run without that front — which
+[the guide](../use/ajar.md) tells people how to do — a guest's name written
+into the page as an attribute was a script in everybody else's. It allows a
+socket to any host, where the front's names the site's own: a relay does not
+know the name it is reached by, and `'self'` has not always covered a socket
+in Safari. nginx takes it off (`proxy_hide_header`) and sends the front's.
+
 Any other path under `/api/` is a 404; until 18 October it fell through to the
 web client and answered 200 with its page. There is no CORS layer, since the
 same day: nothing of ours calls this API from another origin.
 
-The mirrored WASIX packages, `/packages/*`, are not the relay's: Caddy serves
-them off disk, pre-compressed.
+The mirrored WASIX packages, `/packages/*`, are not the relay's: the front,
+nginx since 14 November, serves them off disk, pre-compressed.
 
 Both scripts are compiled in rather than deployed alongside, so what is
 published cannot drift from the binary that was built. `run.sh` is the one

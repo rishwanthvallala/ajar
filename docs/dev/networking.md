@@ -82,7 +82,7 @@ next.
 
 ## The endpoint
 
-`wss://code.rishwanth.dev/wisp`, which Caddy proxies to a node process bound to
+`wss://code.rishwanth.dev/wisp`, which nginx proxies to a node process bound to
 loopback. It is `deploy/wisp-server.mjs`, run by `deploy/ajar-wisp.service`.
 
 **It is an allowlist, not a proxy.** An unrestricted WISP endpoint is an open
@@ -107,7 +107,10 @@ Four restrictions matter as much as the hostname list:
 - UDP is off. pip does not need it, and open UDP is how a proxy becomes an
   amplification source.
 - Tunnels are capped — 64 open in all, 8 per address, in `wisp-server.mjs` —
-  since 32 streams per tunnel bounds nothing if the tunnels are unbounded.
+  since 32 connections per tunnel bounds nothing if the tunnels are unbounded.
+  Those 32, the size of a message, what may wait unsent and the closing of a
+  tunnel with nothing in it are that file's own since 23 December, not
+  wisp-js's ([security.md](security.md), "What bounds it").
 
 The hostname is checked, then resolved, then the *resolved* address is checked
 again, so a name pointing into private space is refused rather than followed.
@@ -123,7 +126,8 @@ content.
    `Object.keys()`, so the first stream throws `connection.streams is not
    iterable` and takes the process down. What you see from the sandbox is a
    connection that opens and then cannot carry a byte — `OSError [Errno 29]`.
-   Only `stream_limit_total` is set.
+   Neither of its limits is set: the other, `stream_limit_total`, counts ids
+   and not connections, and one id used again and again got past it.
 2. **The SDK appends a trailing slash.** A Caddy route matching `/wisp` alone
    lets `/wisp/` fall through to the SPA handler, which answers 200 with
    `index.html`; the browser reports "handshake failed: unexpected response
@@ -450,7 +454,18 @@ the same way, so `ports.expose()` is unchanged, and it adds the rest:
   scripts only by nonce refuses it. Either way the page still works; its
   console just does not reach the log.
 - **`frame-ancestors 'self'` and the pad's origin** on every page. Another
-  site cannot frame a preview and read what its script posts.
+  site cannot frame a preview and read what its script posts. The server's own
+  `X-Frame-Options` and `frame-ancestors` are left out since 23 December: they
+  say who may frame its real address, and with Express's helmet, which sends
+  both, the preview was blank.
+- **`Cross-Origin-Embedder-Policy: credentialless`** in a browser that names
+  itself Chromium, `require-corp` in the others. Under `require-corp` a picture
+  or a script from any site that does not send `Cross-Origin-Resource-Policy`,
+  which is most, is blocked, and a page that worked everywhere else had holes
+  in it here. Safari does not know `credentialless` and would refuse the frame,
+  so it is sent only where `navigator.userAgentData` says it is understood;
+  Firefox understands it and does not say so. A frame of another site, a video
+  or a map, still needs that site to have opted in itself, in every browser.
 
 The worker's state is only in memory. A browser stops an idle worker after
 about thirty seconds, so the control page (`pad/preview/relay.js`) sends it
@@ -486,6 +501,15 @@ is what it opens on: the same page again if it is that server restarted,
 otherwise the new server's front page.
 
 What it does not do:
+- **Keep one pad's page from another's in the browser's own storage.** Every
+  preview is on the one origin, so `localStorage`, IndexedDB, Cache Storage,
+  `BroadcastChannel` and `document.cookie` are shared by every pad previewed in
+  that browser, whoever's it is: a pad somebody shared can read what your own
+  app kept there, and two apps that both keep `todos` write over each other.
+  A page can also unregister the worker, which stops previews until the pad is
+  reloaded. Nothing on the pad's origin is reached by it, and the server's
+  cookies above are apart. The fix is a host for each pad, which waits on a
+  decision ([open-points.md](../open-points.md#a-preview-host-for-each-pad)).
 - **WebSockets.** A service worker never sees one, so `new WebSocket(...)`
   goes to this computer's localhost, and a dev server's hot reload never
   connects.
@@ -566,10 +590,14 @@ than met as a hang:
 | A body over 200 MB | refused, as a pad would not hold it |
 
 It is sent **without credentials**, without a referrer and uncached, and
-**never to this site or the preview's** — a program in a pad somebody shared
+**never to this site**, by either of its names or with a dot after them, **or
+the preview's** — a program in a pad somebody shared
 has no business asking our API anything in the name of whoever ran it. See
 [security.md](security.md#http-through-the-browser). The page's CSP had to
 allow it: `connect-src` is now `https:`.
+
+Ctrl-C ends a request too, when nothing else is running that could have asked:
+until 23 December the page went on with a download nobody was waiting for.
 
 Not through it: `http.client` used directly, `httpx`, `aiohttp`, node's `fetch`,
 `git`, anything that opens its own socket. Those still reach the package
@@ -579,8 +607,9 @@ in the page until it is complete, then written.
 ### localhost is the folder's servers
 
 From 16 October, a request to `localhost`, `127.0.0.1`, `0.0.0.0` or `[::1]`
-goes to the folder's own server on that port, never to the visitor's
-computer. That is `curl localhost:5000` in one terminal at the Flask app
+(and since 23 December any other name for the same machine: `app.localhost`,
+`127.0.0.2`, `[::ffff:127.0.0.1]`) goes to the folder's own server on that port,
+never to the visitor's computer. That is `curl localhost:5000` in one terminal at the Flask app
 running in another, or a test calling the API with `requests`. The sandbox
 cannot do this by itself: in `http` mode a loopback `connect` fails with
 `[Errno 58] Not supported`. And the browser's own localhost is the wrong

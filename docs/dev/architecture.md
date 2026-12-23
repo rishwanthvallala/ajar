@@ -23,7 +23,7 @@ October what its last Run printed ([pad-store.md](pad-store.md)); since 4
 October the accounts database that says who owns which pad; and since 17
 October a third database, of usage counts, which says nothing about who — plus an
 origin, cross-origin isolation headers, and mirrored WebAssembly for the web
-server in front of it (Caddy) to serve: 66.5 MB (15.1 MB compressed) that
+server in front of it (nginx) to serve: 66.5 MB (15.1 MB compressed) that
 every visitor needs, and about 1 GB with the languages fetched the first time
 they are used.
 
@@ -126,9 +126,9 @@ Both separations are forced by the platform rather than chosen, and both are
 load-bearing. See [operations.md](operations.md#the-three-origins).
 
 Two paths on the pad's origin are not the pad. `/wisp` is the egress endpoint
-and `/dns-query` forwards DNS, both proxied by Caddy to processes on loopback.
+and `/dns-query` forwards DNS, both proxied by nginx to processes on loopback.
 (`/api`, `/auth` and `/ws` go to the relay — the store, signing in and the
-pad's room — as does a link-preview bot, which Caddy sends to the relay's card
+pad's room — as does a link-preview bot, which nginx sends to the relay's card
 for the pad rather than to a page it cannot run; `/privacy` is a static page.
 Those are the pad's own.)
 They live on this origin rather than a fourth one so that the page's own

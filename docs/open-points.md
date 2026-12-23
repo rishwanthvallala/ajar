@@ -1,7 +1,7 @@
 # Open points
 
-*Kept as of 8 October 2026. The relay, both browser clients and the deploy
-config were deployed from `5b14947` on 24 September: four of the five hardening
+*Gone through whole on 8 October 2026; what was added since says when. The
+relay, both browser clients and the deploy config were deployed from `5b14947` on 24 September: four of the five hardening
 steps, the sandbox and reconnect fixes that reach the browser, streamed pad
 reads, freed pad names and the 90-day lease. The fifth step, per-address limits
 in a Caddy built with the rate-limit plugin, followed on 25 September. The agent's halves — Landlock ABI
@@ -48,6 +48,11 @@ up (B08), and a deploy has no release swap or rollback (the rest of B12). The
 agent's share — waiting out a relay that cannot check its accounts — is in no
 release yet; v0.0.8 ends the session on it.*
 
+*On 22–23 December the whole repository was read, in nine parts: 240 findings,
+each with what became of it, in [review-2026-12-23.md](review-2026-12-23.md).
+What is left of them is below. The agent's share, the worst of it among them, is
+in no release yet.*
+
 Things known to be unfinished, unfixed or undecided. Written down so they stay
 visible rather than being rediscovered. Each one says what is actually true,
 not what would be nice.
@@ -56,7 +61,17 @@ not what would be nice.
 
 ## Waiting on a decision
 
-### The agent's share of 20 and 28 November is in no release
+### The agent's share of 20 and 28 November and 23 December is in no release
+
+**Since 23 December this is urgent.** Five critical faults in the agent, in every
+release to v0.0.9, are fixed on `main` and nowhere else — one of them on a Mac
+only in part ([review-2026-12-23.md](review-2026-12-23.md), part 4). Somebody with a link who
+may type can have a program run as the host, outside the sandbox, when the session
+closes, and overwrite a file of the host's; on a Mac, somebody who may only look
+can read `.env` and `.git/config`. Nobody without the link can do any of it. Until
+a release: a link that may type only for somebody trusted with the machine,
+`--read-only` for the rest and no secrets in the folder, and `.git/config` and
+`.git/hooks` looked at before `q`.
 
 **Since 28 November this is also a security update**: the agent that
 0.0.9's hosts run verifies the relay's certificate with a `rustls` and a
@@ -97,6 +112,25 @@ cover, and what is left" — each a change of design, not of a timer:
   cannot be compressed after. Compressed before, a megabyte of text is a
   fifth of that.
 
+### A preview host for each pad
+
+Every pad's preview is on `preview.rishwanth.dev`, so what one pad's page keeps
+in the browser — `localStorage`, IndexedDB, Cache Storage, a cookie set by its
+script — any other pad's page can read, in the browser of whoever opens both
+(review of 22 December; [networking.md](dev/networking.md#a-small-browser)).
+Nothing of the pad's own origin is reachable that way, and people are told in
+the guide.
+
+The fix is an origin for each, `<hash of the pad>.preview.rishwanth.dev`. It
+takes a wildcard DNS record and a wildcard certificate, which Let's Encrypt
+gives only against a DNS challenge, so the zone at NS1 has to be editable by
+certbot; `frame-src` and `connect-src` for the wildcard; and the origin worked
+out in the page rather than compiled in. The first preview of each pad would
+install the worker again. A domain of its own for previews, rather than a
+name under `rishwanth.dev`, would at the same time stop a previewed page
+setting cookies for the other two sites. Waiting on the maintainer: whether, and
+which of the two.
+
 ### Cloudflare in front of the box
 
 Proposed on 5 November ([cloudflare.md](dev/cloudflare.md)): DNS to
@@ -106,6 +140,36 @@ by `CF-Connecting-IP`, believed from loopback only — is built and changes
 nothing until a tunnel runs. Waiting on the maintainer: the Cloudflare
 account and moving the domain's DNS; then the certificate route once the
 ports close, and whether R2 or B2 holds the backups first.
+
+### A ceiling on what the box can send, and so on the bill
+
+The runtime's files are limited per address so that the worst one address can
+draw is 20 GB in its first hour and 7 in each after
+([security.md](dev/security.md), "At the edge"; it was 182 and 99). That is as
+low as a class of sixty behind one address allows, and it is not a ceiling:
+many addresses have many allowances, and neither reads of pads nor what the
+egress tunnels bring from PyPI is limited in bytes. The account's credits are
+what an attacker would be spending, and when they are gone it closes. What
+would bound it is outside the box, and the maintainer's to choose:
+- **A budget alarm** in AWS on the credits left, or a CloudWatch alarm on the
+  instance's `NetworkOut`, which mails within minutes where billing data lags
+  by hours. The second can stop the instance. Free, or nearly.
+- **A CDN in front** ([Cloudflare](#cloudflare-in-front-of-the-box), above):
+  the packages come from its cache and stop costing anything at all.
+- **A daily count of bytes per address** in the relay and the egress server.
+  Code, and a number to choose; not written.
+
+### Previews on a domain of their own
+
+`preview.rishwanth.dev` runs whatever somebody's program serves, and it
+shares `rishwanth.dev` with the pad and the relay: a page there can set
+cookies for all of them. It cannot read or set the sign-in's
+([security.md](dev/security.md)), and since 23 December a site whose cookies
+have grown too big to read clears them, up to about forty of the largest; a
+page that sets the 180 a browser will keep still shuts all three sites to that
+one visitor. A preview on another registrable domain ends the whole class. It
+costs a domain, its DNS, a certificate, and `AJAR_PREVIEW_ORIGIN` at the
+deploy.
 
 ### Paying: the Razorpay account, and the terms' promises
 
@@ -153,8 +217,7 @@ under load is still the first suspect.
 
 **A first pad visit waited 114 s once.** On 25 September one first visit in
 seven took 114 s from Run to output, with the python download done in 2.3 s.
-`scripts/perf/pad-visit.mjs` now prints every request and console line for a
-Run slower than 15 s or one that never finishes. The suspect is below.
+It has not been seen since. The suspect is below.
 
 **A typed command's file never reached the tree, once, live.** On 5 October
 `app-check.mjs` against production typed `echo seeded-by-the-room > notes.txt`;
@@ -237,11 +300,32 @@ nothing or ten minutes in all (audit B04). One that sends nearly two whole
 bodies at speed and then a byte every few seconds can still hold that budget,
 and every save behind it, for the ten minutes.
 
+### Guests can write `.git/config`, and the host runs git
+
+A guest's shell can write anything in the shared folder, `.git` with it, and
+git runs programs its config and its hooks name. The agent's own git no longer
+obeys either (23 December; security.md, "What git is told"), and on the way out
+the host is told when one of those files changed. The host's next `git status`,
+or a prompt that shows the branch, still obeys them.
+
+**To decide:** whether `.git/config`, `.git/hooks` and the like should be
+refused to a guest's shell. Seatbelt can (`deny file-write*` on those names, as
+the programs in the caches are refused now); Landlock cannot say "all of the
+folder but that". What it would cost is what guests do with git: `git config
+user.email`, a remote added, a branch that tracks one (`git push -u` and
+`git switch` write there), a hook manager's install.
+
+*Recommended:* refuse `.git/hooks` and `.git/info/attributes` on macOS, which
+almost nobody pairing writes, and leave `.git/config` writable with the warning,
+since refusing it breaks ordinary branches — and see that the warning is read,
+by saying it in the panel as it happens and not only at the end.
+
 ### On Linux the sandbox still lets a guest reach key-holding sockets
 
 The environment variables are withheld, but the sockets they named are still
 reachable by path on Linux: an ssh agent in a temp directory a guest can list,
-the gpg agent and the session bus under `/run/user`, Docker's socket. The agent
+the gpg agent and the session bus under `/run/user`, Docker's socket — and a
+tmux's or an editor's, which runs what it is told outside the sandbox. The agent
 measures each through the real sandbox and warns about every one a guest can
 reach, so the host is told. **macOS refuses them since 2 October** — Seatbelt
 `network-outbound` denials, verified on a Mac against a real listener.
@@ -249,6 +333,25 @@ reach, so the host is told. **macOS refuses them since 2 October** — Seatbelt
 | | What would refuse them |
 |---|---|
 | Linux | Landlock ABI 9 (`ResolveUnix`, Linux 7.1). Not reached for until `linux-sandbox.sh` has run on a kernel that has it |
+
+### On a macOS host, a guest can read the environment of other programs
+
+A token exported in the shell that started a dev server is in that server's
+environment, and any program of the same user can read it. No Seatbelt rule tried
+on 23 December hides it (security.md, "The host's other programs"). The agent no
+longer holds such values itself, and the panel says the rest before the link. What
+would close it is a guest's shell run as another user, or in a virtual machine;
+neither is planned.
+
+### On Linux a guest can change programs the host runs from the caches
+
+`~/.rustup/toolchains`, `~/.bun/bin` and `~/.deno/bin` are inside folders a build
+has to write, and Landlock grants a folder whole. macOS refuses them since 23
+December.
+
+**To decide:** granting the parts of those folders a build writes, by name,
+instead of the folders. A part that is not in the list, or not there yet, is then
+a build that fails in a guest's terminal and not in the host's.
 
 ### On a macOS host, a guest cannot run `top`
 
@@ -289,7 +392,7 @@ What shipping it would mean, and the two choices it needs:
   (`sync.ts`), and the sandbox is in memory, one per tab: as things stand,
   commits go when the tab does. Three ways: *in this browser*, per pad, so it
   survives a reload for that person and nobody else sees it; *in the pad*,
-  shared, against the 500 files and 200 MB, and two people committing at once
+  shared, against the pad's files and size, and two people committing at once
   can break the repository, which wants a lock the pad does not have; or *not
   kept*, git for one sitting, said in the guide.
 - **Remotes — the second.** This build has no HTTPS, and the sandbox reaches
@@ -475,9 +578,9 @@ free space for that reason.
 A deploy, from a laptop or from CI, waits for `/healthz?deep=1` since 18
 October (`c060908`): the relay answering, and both its databases. The rest of
 the audit's B12 is open: `deploy.sh` rsyncs straight into the live
-directories, so while it copies a page can be served old and new files
-together; it records the commit as deployed before that check; and there is
-no release swap and no rollback.
+directories — since 23 December in the order that keeps a page being loaded
+whole: its scripts, then the page, then what is gone — it records the commit
+as deployed before that check; and there is no release swap and no rollback.
 
 **A deploy cuts whoever is opening a large pad, and the page does not try
 again** (17 November). `deploy.sh` restarts the relay on every deploy — one
@@ -522,9 +625,7 @@ command that answers the first two):
   because a red run every time somebody publishes an advisory is a thing
   to want before having.
 
-Smaller, and also open: the actions CI runs — the deploy's among them,
-which holds the AWS role — are named by tag (`@v4`, `@stable`), not by
-commit, so whoever can move a tag can run code in the deploy; Monaco is two
+Smaller, and also open: Monaco is two
 minors behind in both pages, with no advisory of its own; and Caddy's
 `go.mod` has not been audited, because Caddy has not served since 14
 November — before going back to it, it should be.
@@ -574,8 +675,9 @@ waiting on the maintainer's word rather than on work:
 
 The Dockerfile had not made a relay that starts since accounts (mid
 October), and nothing said so: the gate checks only that each `COPY` has
-its source ([dev/operations.md](dev/operations.md), "Releasing"). It builds
-and runs again as of 19 November, tried by hand in podman on an arm64 Mac.
+its source, and since 23 December that what the relay has built in is copied
+([dev/operations.md](dev/operations.md), "Releasing"). It builds
+and runs again as of 23 December, tried by hand in podman on an arm64 Mac.
 A CI job that builds it and asks the container for `/healthz` is what would
 have caught all three of what was wrong; it is a few minutes a run, mostly
 the relay's release build, and not written.
@@ -618,9 +720,9 @@ with `PIP_PROGRESS_BAR=off` `pip install requests` finishes in about 6 s —
   looked for.
 
 
-**Nothing limits the bytes.** Streams, open tunnels and new tunnels are all
-bounded — 32 per tunnel, 8 open per address, 30 opened a minute — but not what
-flows through them. A tunnel carries no pad and no account, so there is
+**Nothing limits the bytes.** Connections, open tunnels, new tunnels and what
+one may have the box hold are all bounded — 32 per tunnel, 8 open per address,
+30 opened a minute, 2 MiB — but not what flows through them. A tunnel carries no pad and no account, so there is
 nothing to attribute a download to beyond its address.
 
 **`bind()` under the wisp policy is unmeasured.** The preview works in
@@ -915,7 +1017,7 @@ and the one that keeps paying: `find .` listing five files nobody wrote, a pad
 opened from a link coming up empty, and the preview's own origin were all
 invisible locally.
 
-The recurring hazard is checks that pass for the wrong reason — thirty-one so far,
+The recurring hazard is checks that pass for the wrong reason — forty so far,
 plus two that *failed* for the wrong reason and cost more than any of them. The
 pattern never changes: whenever the thing under test can produce the passing
 evidence by accident, the check proves nothing. Reverting the fix and watching

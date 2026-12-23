@@ -30,8 +30,19 @@ swapped in it writes the commit it shipped to `/srv/ajar/deployed` — `-dirty`
 when a tracked file differs from that commit — which a deploy from CI measures
 itself against; then it updates the front — nginx, or Caddy, as `deploy/front`
 says ([the front](#the-front)) — and it ends by waiting, twenty tries a
-second apart, for `/healthz?deep=1` to answer 200
+second apart, for `/healthz?deep=1` to answer 200, and then asking for
+everything else a visitor needs (`scripts/sites-up.sh`)
 ([verifying a deploy](#verifying-a-deploy)).
+
+**The order of it**, since 23 December. The unit and the limits go in with the
+binary they belong to, once everything has gone over: a deploy cut off in the
+middle used to leave the old binary to start against the new unit. The files
+go in place in three steps — what the pages name, then the pages, then what
+is no longer there is taken away — so somebody loading one meanwhile gets a
+page whose scripts exist. And what is served is root's, not the relay's or
+the egress server's to write. The pages that only the checks open
+(`check.html`, `probe.html`, `net.html`, `wisp.html`) are taken out of the
+build, and so off the box: anyone could open them there, and make pads.
 
 ### Deploying from CI
 
@@ -102,9 +113,9 @@ node pad/scripts/fetch-packages.mjs` (it compresses with `zstd`), and our own
 packages beside it, `node pad/scripts/build-java.mjs` and `node
 pad/scripts/build-cxx.mjs`, which write `own.json`.
 
-Caddy is built on every deploy too, which needs **Go** — any release at or
-above the `go` line in `deploy/caddy/go.mod`; an older one fetches the right
-toolchain itself. From [go.dev/dl](https://go.dev/dl/), checking the
+Only with `caddy` in `deploy/front` is Caddy built too, which needs **Go** —
+any release at or above the `go` line in `deploy/caddy/go.mod`; an older one
+fetches the right toolchain itself. From [go.dev/dl](https://go.dev/dl/), checking the
 tarball against the SHA-256 listed beside it before unpacking. Go cross-compiles
 without a linker, so nothing else is needed for it.
 
@@ -232,7 +243,7 @@ the pad already ships so it can never be a different version from the client
 talking to it — the build's copy beside the SDK's version-named folder,
 `vendor/wasmer/service-worker-host.js`, since 21 October; since 16 October the pad's own control-page script and service
 worker, `pad/preview/` copied by the build, the worker in place of the SDK's;
-a one-line control page written inline in the Caddyfile; and 404 for
+a one-line control page written inline in the front's config; and 404 for
 everything else. Nothing is stored there and
 nothing is proxied.
 
@@ -250,7 +261,7 @@ appears. A value pointing at an origin that does not resolve is worse than
 none: the button appears and pressing it fails.
 
 The rest of a new domain is three more settings. `AJAR_DOMAIN` replaces
-`ajar.rishwanth.dev` in the Caddyfile; `AJAR_WISP_URL` (default
+`ajar.rishwanth.dev` in the front's config; `AJAR_WISP_URL` (default
 `wss://code.rishwanth.dev/wisp`) is compiled into the pad; and
 `AJAR_PUBLIC_ORIGIN` in `/etc/ajar/relay.env` is the origin sign-in returns to
 — and, since 18 October, the one page origin whose requests may use the
@@ -278,7 +289,7 @@ everything else works as before. Production has had both since 4 October
 Google's consent screen starts in *testing*, which lets only listed test users
 sign in; publish it to let anyone. Publishing needs a privacy policy on the
 authorised domain: `https://code.rishwanth.dev/privacy`, which is
-`pad/public/privacy.html` served by its own route in the Caddyfile. **It says
+`pad/public/privacy.html` served by its own route in the front's config. **It says
 exactly what is collected — change it in the same commit as anything that
 changes what the relay or the page stores or sends.** No logo: one sends the
 app to Google's verification review, and the three basic scopes need none.
@@ -338,12 +349,11 @@ either alone is not. Neither is backed up yet — Litestream to Backblaze B2 is
 the proposal (see [durability](durability.md)), and the key must never go with
 it.
 Losing the key costs only the dashboard's copies of existing links: owners
-reset them and share again.
+reset them and share again. The relay makes a new key when there is none, and
+says so in the journal, as an error, when there were links sealed with the old.
 
-The limits — 20 pads and 250 MB per account — are the defaults of two relay
-flags, `--account-max-pads` and `--account-max-bytes`; to change them, add the
-flags to `ExecStart` in the unit. Three of those pads may have names the
-account chose (`MAX_NAMED_PER_ACCOUNT`), which is not a flag.
+How many pads an account may have, how much in them, and how many under names
+it chose are settings, by plan: [the storage limits](#the-storage-limits).
 
 `/var/lib/ajar/pads/` is the pad store, since 11 October 2026
 ([pad-store.md](pad-store.md)): `store.db` (SQLite, WAL, `synchronous =
@@ -355,6 +365,12 @@ harmless, a listed blob that is missing is a file that will not load. The
 first start of a relay with this store brought every `<name>.json` the old one
 kept into it, and moved those files into `pads/legacy/`, where they stay until
 someone deletes them.
+
+All of `/var/lib/ajar` is the relay's alone since 23 December
+(`StateDirectoryMode=0700`, `UMask=0077` in the unit). SQLite makes a file
+readable by everybody unless told otherwise, so any user of the box could read
+the accounts' names and addresses; as another user now, `sudo` is needed to
+look.
 
 **Going back to a relay from before the change:** stop the relay, write the
 pads out the old way, and put them where the old binary looks.
@@ -518,9 +534,9 @@ piece was only ever the IAM role.
 Everything below is per machine; nothing is shared between them but the AWS
 account.
 
-**Install Go.** Every deploy builds Caddy, and `deploy.sh` stops and points
-here when `go` is missing; the version and its checksum are under
-[From an x86_64 machine](#from-an-x86_64-machine).
+**Go is needed only to go back to Caddy** (`caddy` in `deploy/front`);
+`deploy.sh` stops and points here when it is and `go` is missing. The version
+and its checksum are under [From an x86_64 machine](#from-an-x86_64-machine).
 
 **Sign in with `aws login`, not access keys.** It needs AWS CLI 2.32 or later.
 It reuses the console sign-in and hands the CLI credentials that last at most
@@ -624,8 +640,8 @@ region first, then the provider.
 plans. Written on 14 September, this said not to proxy the sockets through it
 at all: a terminal nobody touched for two minutes dropped. Since 7 October the
 relay pings every socket it serves every 20 seconds (`PING_EVERY` in
-`ws.rs`), so none of them is idle; the sandbox's wisp tunnel is not pinged,
-and is to be checked at the cutover. Putting the sites behind Cloudflare, by
+`ws.rs`), so none of them is idle; the sandbox's wisp tunnel is pinged by
+wisp-js every 30 seconds, and is to be checked at the cutover. Putting the sites behind Cloudflare, by
 Cloudflare Tunnel, is proposed in [cloudflare.md](cloudflare.md).
 
 ## Releasing
@@ -637,9 +653,13 @@ docker build -t ajar-relay .
 
 The image is the relay and the guest's page, for a relay of one's own;
 production does not run it (`deploy.sh` copies a binary). Nothing in CI
-builds it either — only that each `COPY` has its source — and by 19
+builds it either — only that each `COPY` has its source and, since 23
+December, that each file the relay has built into it is copied — and by 19
 November it neither built on arm64 nor started anywhere
-([open-points.md](../open-points.md), "Closed on 19 November"). After a
+([open-points.md](../open-points.md), "Closed on 19 November"). It did not
+build again from 9 December to the 23rd, for want of the guide for programs.
+What the build is sent leaves out this machine's own `node_modules`, `dist`,
+packages and any relay's data (`.dockerignore`). After a
 change to what the page is built from, or to the relay's flags, build it
 and ask it for `/healthz`: `podman run -p 127.0.0.1:8899:8787 ajar-relay`.
 It keeps everything under `/var/lib/ajar`, its one volume, and serves no
@@ -684,8 +704,10 @@ cut.
 ### Cutting one
 
 The workspace version and the tag move together. `.github/workflows/release.yml`
-fires on `v*`, builds `-p ajar` for four targets, and publishes assets named
-exactly as `install.sh` expects.
+fires on `v*`, runs the Rust checks on Linux and macOS, builds `-p ajar` for
+four targets, and publishes assets named exactly as `install.sh` expects. Only
+the job that publishes may write to the repository; the ones that run other
+people's build scripts may only read it.
 
 ```sh
 # bump `version` in the root Cargo.toml, then
@@ -831,11 +853,18 @@ pull` will try to merge the two histories together.
 
 `.github/workflows/monitor.yml` asks from outside every five minutes
 (`scripts/sites-up.sh`: the relay's deep health, both pages, the pad's API,
-the preview's page, and each certificate's days) and opens an issue, "The
-sites are down", when something is wrong three times in a minute — which is
-a mail to the repository's owner. It adds to that issue while it lasts and
-closes it when everything answers. It is late by up to a quarter of an hour,
-and it does not phone ([open-points.md](../open-points.md)).
+the preview's page, the egress server, and each certificate's days) and opens
+an issue, "The sites are down", when something is wrong three times in a
+minute — which is a mail to the repository's owner. It adds to that issue
+while it lasts and closes it when everything answers. It is late by up to a
+quarter of an hour, and it does not phone ([open-points.md](../open-points.md)).
+
+Everything is asked at once, so a box that answers nothing at all is said
+within two minutes. Until 23 December it was asked in turn, which took twelve
+when every question waited out its time; the job was stopped at ten, and the
+step that opens the issue did not run after one that was stopped. A box that
+is gone was the one outage it would not have mentioned. A check that does not
+finish, for whatever reason, counts as down now.
 
 What to look at, in order:
 
@@ -872,7 +901,9 @@ Three things were wrong, and each is changed:
 - **Nothing in the front's configuration may need the network to load.**
   The route goes to `upstream doh`, Cloudflare's resolver's four addresses
   (`nginx.conf`); the name is still what the request and the handshake say.
-  `deploy/nginx/check.sh` refuses an upstream that is a name. In a
+  `deploy/nginx/check.sh` refuses an upstream that is a name — since 23
+  December; as first written it looked in files that were not there, and
+  passed whatever the config said. In a
   container with no resolver the configuration as shipped passes `nginx
   -t`, and with the name put back it fails with the journal's own words.
 - **A start that fails is tried again**, every five seconds
@@ -882,7 +913,9 @@ Three things were wrong, and each is changed:
 
 ## The egress endpoint
 
-`ajar-wisp.service` runs `deploy/wisp-server.mjs` on loopback:8788; Caddy
+`ajar-wisp.service` runs `deploy/wisp-server.mjs` on loopback:8788, as a user
+of its own that systemd makes when it starts and that cannot see
+`/var/lib/ajar` or `/etc/ajar`; nginx
 proxies `wss://code.rishwanth.dev/wisp` to it and `/dns-query` to Cloudflare so
 the sandbox's DoH lookups are same-origin. Node exists on the box only for
 this — the relay is a static binary — and `deploy.sh` installs it on demand.
@@ -894,19 +927,22 @@ says why the box's Node wants looking at).
 
 ```sh
 systemctl status ajar-wisp
-journalctl -u ajar-wisp -f          # every stream it opens, and every refusal
+journalctl -u ajar-wisp -f          # its start, a tunnel over the limits, a host it could not reach
 curl -s http://127.0.0.1:8788/healthz
 ```
 
-The log line to know is `refusing to create a stream to <host>:<port>`, which
-is the allowlist working. Widening it means editing `ALLOWED` in
+A host that is not on the list is refused to the browser that asked, and not
+in the journal: the line held whatever name a stranger had sent, and a
+visitor's address beside it. Widening the list means editing `ALLOWED` in
 `deploy/wisp-server.mjs` — deliberately one place, and deliberately in the
 repository rather than in a config file on the box.
 
 Two failure modes seen so far: the service dying on a bad option (it is
-`Restart=always`, and `journalctl` shows the stack), and a Caddy route that
+`Restart=always`, with no limit on how often since 23 December, and
+`journalctl` shows the stack), and a front whose route
 does not match `/wisp/` with its trailing slash, which presents as a 200 and a
-WebSocket handshake failure rather than a 404.
+WebSocket handshake failure rather than a 404. The monitor asks for it every
+five minutes, where it is a 426: it wants a WebSocket.
 
 ## The front
 
@@ -923,10 +959,15 @@ deploy installs that one's config; when the other is serving, it switches.
 - **To nginx** (`deploy/nginx/switch.sh`, run on the box):
   - its packages are installed, without starting nginx while Caddy has the
     ports: nginx and Ubuntu's headers-more and brotli modules, and certbot;
-  - the config is installed and tested (`nginx -t`);
+  - the config is installed and tested (`nginx -t`), and if nginx does not
+    take it the files that were there are put back. Until 23 December they
+    were not: what was serving went on, and the next restart — a nightly
+    package run — would have found the bad ones;
   - each site's certificate is put where nginx reads it,
     `/etc/ajar/tls/<site>/` — certbot's if it has one, otherwise Caddy's own,
-    from Caddy's store — so the switch needs nothing issued first;
+    from Caddy's store — so the switch needs nothing issued first. A new box
+    has neither, and gets one made on it that no browser takes, until certbot
+    has issued the real one through nginx, at that deploy or the next;
   - Caddy is stopped and nginx started, and all three sites are asked for a
     page through it. If any does not answer, nginx is stopped and Caddy
     started again, and the deploy fails saying so. If they do, Caddy is
@@ -994,10 +1035,11 @@ the page, which is not a model's list, and the page then shows no Suggest
 switch at all.
 
 **Checked** by `deploy/nginx/check.sh`, in CI against a real nginx with
-Ubuntu's modules: the rate limits by file and address, the tunnel's visitors
-and claimed addresses, the routes, the headers and what is cached, the
-compressed copies, module scripts' type, and that no cookie or code reaches
-the log. A `.mjs` sent as `application/octet-stream`, which Ubuntu's nginx
+Ubuntu's modules: the rate limits by file and address, a class of sixty behind
+one address, the tunnel's visitors and claimed addresses, the routes, the
+headers and what is cached, the compressed copies, cookies too big to read
+over HTTP/1.1 and HTTP/2, module scripts' type, and that no cookie or code
+reaches the log. A `.mjs` sent as `application/octet-stream`, which Ubuntu's nginx
 does unless told — and which kept the SDK from loading — was found by the
 fresh-browser check run through this config before it served anyone.
 

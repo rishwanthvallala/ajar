@@ -87,7 +87,16 @@ look the name up, which the agent waits out (since 18 October).
 
 The first frame on a socket must be a `hello`, within 10 seconds, and at most
 256 KiB (`MAX_HELLO_BYTES`): a bigger one is refused unread with
-`hello_too_big`, since 18 October.
+`hello_too_big`, since 18 October. A session's name in it is 1 to 128 letters,
+digits and hyphens, or the answer is `bad_name` (23 December).
+
+The relay sends each page `beat` with every ping, 20 s apart, because a browser
+answers a ping itself and never says so: a page that has heard one and then
+nothing for 50 s dials again (`Pulse` in `workspace-ui/src/socket.ts`). Pads'
+since 28 October, a guest's since 23 December. A page from before ignores it,
+and one talking to a relay that sends none never takes quiet for gone. An agent
+is not sent it: it pings for itself, and an older one's `Control` has no such
+message.
 
 A host's `hello` carries `host_key`, a secret the agent made at startup: the
 relay keeps its hash from the hello that opened the session and lets only that
@@ -100,7 +109,9 @@ the tab. The relay remembers who it has let in by its hash, so a locked
 session takes them back after a blip; a kick forgets it. The guest also puts
 it in its sealed `iam`, and the agent sends the hashes of everyone it has met,
 less anyone kicked, as `admitted` in every hello — so a restarted relay, which
-knows nobody, still knows whom the lock is not for. Both are left off the wire
+knows nobody, still knows whom the lock is not for, and reads the list only
+then. A guest's first `iam` is the one that counts: a second secret from the same
+number is not vouched for. Both are left off the wire
 when empty. Each side remembers at most 1,024, a bound only so a page minting
 secrets cannot grow it for ever. See
 [security.md](security.md#locking-and-who-it-lets-back-in).
@@ -111,21 +122,24 @@ the pad's settings and that code give it nothing, with `gone` when the
 pad was deleted, with `unavailable` when who may open it could not be looked
 up, and with `signed_out` when the sign-in that would make it the owner has
 ended since the socket opened — knocking again, it is let in on what it holds
-without it.
+without it. `changed` is the same for anybody, when who may open the pad
+changed while they were on their way in.
 
 ## What survives what
 
 | Event | What happens |
 |---|---|
-| Guest's socket drops | Reconnects with backoff, reset only by a `welcome`; the host re-announces every terminal and replays its ring buffer, and the page closes any tab it did not name. The open file is reopened and what was typed meanwhile replayed onto it, the view where it was |
+| Guest's socket drops, or goes quiet for 50 s | Reconnects with backoff, reset only by a `welcome`; the host re-announces every terminal and replays its ring buffer, and the page closes any tab it did not name. The open file is reopened and what was typed meanwhile replayed onto it, the view where it was |
 | Guest's page goes into the back/forward cache | Kept as it is. Coming back, it opens a fresh socket at once — the one it had died while it was frozen |
-| Host's socket drops | Session held 45s. Terminals keep running — the agent process never noticed. Guests see "host away". The agent redials at 250 ms, 500 ms, then every second for half a minute before doubling to 8 s, and starts again from 250 ms each time it is let in. Before 7 October the count only grew, so after a few blips in one long session every reconnect waited the full 8 s and "host away" lasted that much longer |
+| Host's socket drops | Session held 45s. Terminals keep running — the agent process never noticed. Guests see "host away". The agent redials at 250 ms, 500 ms, then every second for half a minute before doubling to 8 s, each wait cut by up to half at random (`spread`) so that a restarted relay is not dialled by everyone at once, and starts again from 250 ms each time it is let in. Before 7 October the count only grew, so after a few blips in one long session every reconnect waited the full 8 s and "host away" lasted that much longer |
 | Host returns in the grace | `host_back`. The agent reconciles its guest list with the relay's, then resends the tree, every terminal and its replay, every open document's state and the roster. Each guest resends its name and its document's state |
 | A guest arrives while the host is away | The relay sends them `host_away` with the time left, after `welcome` |
 | Host's socket is dead but nobody was told | Both ends ping: the agent every 15 s, dropping a connection silent for 45 s; the relay every 20 s, treating 60 s of silence as the socket gone. The agent's next hello carries the session's key, and the relay lets it replace its own stale socket rather than refusing it as `host_taken`. That socket's end, when it comes, is not the host leaving. The relay pings guests and peers on the same terms, so a guest whose tab died silently is dropped within a minute and the host told they `left`, rather than lingering on everyone's roster |
-| Host never returns | The relay reaps the session and tells guests why |
+| The host's network takes packets and gives nothing back | An attempt that has no `welcome` in 30 s is given up and another begun; a frame the relay has not taken in 60 s ends the connection. Neither had a limit until 23 December, and an agent caught by either stayed "reconnecting", or connected to nothing, until it was restarted |
+| Host kicks somebody while the relay cannot be reached | What that guest still sends is dropped by the agent from then on, and the relay is told as soon as it is back. The panel said they were kicked and nobody else was ever told (23 December) |
+| Host never returns | The relay reaps the session, tells guests why and closes their sockets. A page with typing the host never had stays: it says so, offers a copy to save, and goes on asking, since the agent takes its link back however long it was gone |
 | Host presses ctrl-c | `Control::Close` — immediate, no grace |
-| Relay process dies | The agent dials back in and re-opens the same session id. Guests who get back first are refused `no_such_session`; a page that has been in the session waits that out, and `rate_limited`, rather than giving up |
+| Relay process dies | The agent dials back in and re-opens the same session id. Guests who get back first are refused `no_such_session`; a page that has been in the session waits that out, and `rate_limited` and `unavailable`, rather than giving up |
 | The agent is refused `host_taken`, `rate_limited` or `unavailable` | It waits — at least two seconds, since a relay holding a stale socket takes that long to let it go — and tries again: all three are about the moment (`unavailable`, the relay unable to check its accounts, since 18 October). Every other refusal ends it. A host coming back to a session the relay still has is metered as joining, not as starting a session |
 | Who may open a pad changes | Everyone in its room but its owners gets `Closed`, rejoins, and is let in on what they hold now; deleting the pad closes everyone. Signing out closes the room connections that sign-in made owner, and since 18 October so does that sign-in running out |
 
@@ -154,7 +168,9 @@ answers exist only to end a wait.
 
 `Pty::Refused { reason }` goes to whoever asked for a terminal the host will
 not open: the session is at its terminal limit, or read-only — a shell nobody
-may type into is a process for nothing. The page shows the reason beside the
+may type into is a process for nothing — or the host's machine could not start
+one, out of processes or open files, which until 23 December ended the agent
+and every terminal in the session. The page shows the reason beside the
 terminals and as a toast. Until 7 October the agent sent it and the page had
 no branch for it, so the button silently did nothing.
 

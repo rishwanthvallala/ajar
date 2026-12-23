@@ -52,7 +52,7 @@ What runs there:
 | | |
 |---|---|
 | `ajar-relay.service` | `/usr/local/bin/ajar-relay` on `127.0.0.1:8787`, user `ajar`, `MemoryMax=512M`. Unit: `deploy/ajar-relay.service` |
-| `ajar-wisp.service` | `node /srv/ajar/wisp/wisp-server.mjs`: the sandbox's network, which reaches PyPI and Wasmer's wheels and nothing else |
+| `ajar-wisp.service` | `node /srv/ajar/wisp/wisp-server.mjs` (Node 18, Ubuntu's) on `127.0.0.1:8788`: the sandbox's network, which reaches PyPI and Wasmer's wheels and nothing else. A user of its own, made when it starts, that cannot see `/var/lib/ajar` or `/etc/ajar` |
 | `nginx` | The front since 14 November: TLS, the pad's files, rate limits; `/etc/nginx/nginx.conf` and `/etc/nginx/ajar/` from `deploy/nginx/`, certificates in `/etc/ajar/tls/` (certbot's, copied by its hook). Which front serves is one word in `deploy/front`; `caddy`, the one before, is kept installed for going back — operations.md, "The front" |
 
 | Path | |
@@ -106,7 +106,8 @@ against a local build; and, after a change to the page, the SDK or the
 front's config, one fresh-browser visit that runs a command
 (`PAD_ORIGIN=https://code.rishwanth.dev node pad/scripts/app-check.mjs`) — the
 Content-Security-Policy is real only there. Live checks share a rate limit (a
-runtime file 100 times at once per address, then two a minute): run them
+package 100 times at once per address, then one a minute, and the seven
+biggest 150 between them; security.md, "At the edge"): run them
 once, not in a loop; a 429 looks like a broken page. They mark themselves
 (`pad/scripts/check-mark.mjs`, the `ajar_check` cookie) so that `/admin`'s
 usage counts leave them out; a new live check opens its browser through
@@ -118,8 +119,9 @@ before tagging one. A change to the wire format releases first (operations.md,
 
 ## CI
 
-- `paths-ignore: ["docs/**", "**.md"]`: a push of docs alone, or an empty
-  commit, starts **no** run. To run it again, the Actions tab ("Re-run failed
+- A push of documents alone, or an empty commit, starts **no** run —
+  except `docs/use/`, which the relay and both pages are built with (`paths`
+  in `ci.yml`). To run it again, the Actions tab ("Re-run failed
   jobs", or `workflow_dispatch`) — which needs the maintainer's login — or a
   commit that changes code.
 - Jobs: `rust`, `ajar` and `first-run` on Ubuntu and macOS, `pad`,
@@ -165,7 +167,7 @@ version, and what 28 November's update found, is in
 [dependencies.md](docs/dev/dependencies.md).
 
 ```sh
-node scripts/audit.mjs                # the three lockfiles against OSV.dev's advisories; needs the network, not in the gate
+node scripts/audit.mjs                # the four lockfiles against OSV.dev's advisories; needs the network, not in the gate
 node scripts/audit.mjs --fresh        # and what, new since HEAD, was published under a week ago
 node scripts/relock.mjs update --before=<a week ago> <package>     # any npm command that changes package-lock.json
 node scripts/check-deps.mjs           # after `npm run build`; in the gate
@@ -197,18 +199,23 @@ npm run build:pad && cargo build -p ajar-relay        # before any pad browser s
 node pad/scripts/browser-check.mjs                    # src/check.ts in a real browser
 node pad/scripts/terminal-check.mjs
 node pad/scripts/shell-check.mjs                      # the shell: the pad's commands in scripts, pipes, here-documents
+python3 pad/scripts/tools-check.py                    # those commands' output against the real tools'; needs no build and no browser
 node pad/scripts/user-check.mjs
 node pad/scripts/upload-check.mjs                     # files picked and dragged in from disk, of every kind; one part: `… upload-check.mjs limits`
 node pad/scripts/search-check.mjs
 node pad/scripts/accounts-check.mjs
 node pad/scripts/billing-check.mjs                    # /pricing, paying against a stand-in Razorpay
+node pad/scripts/page-check.mjs                       # what the pad's pages do on a phone, on Cancel, to the keyboard
 node pad/scripts/pair-check.mjs                       # two browsers, one pad
+node pad/scripts/keep-check.mjs                       # undo, deletes, failed saves, history; some parts: `… keep-check.mjs undo,history`
 node pad/scripts/complete-check.mjs                   # skips without the model in pad/public/packages
 (cd pad && VITE_PREVIEW_ORIGIN=http://127.0.0.1:5251 npx vite build && node scripts/preview-check.mjs)   # then build:pad again
 node scripts/test-ui.cjs                              # needs `npm run build`
+node scripts/check-egress.mjs                         # deploy/wisp-server.mjs, and what one tunnel can do to it; needs no build
 node scripts/smoke-files.mjs                          # the agent's file operations for a guest, on the wire; needs `cargo build`
 node scripts/check-guest-tools.mjs                    # the guest's page: tree, search, editor tools; `npm run build:ajar` and `cargo build`
 node scripts/check-guest.mjs                          # the guest's page through what goes wrong around it
+node scripts/check-guest-page.mjs                     # what it does to the guest: the keyboard kept, names, dialogs, what is said
 ```
 
 - **One browser suite at a time.** They start relays and servers on fixed

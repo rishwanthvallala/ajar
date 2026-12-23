@@ -115,22 +115,34 @@ changed after.
 3. A blob nothing refers to any more is deleted then, unless something is
    using it: a read still sending it, or an edit being applied to it. Those are
    marked while they run, and what they kept goes at the next write, or the
-   hourly sweep.
+   hourly sweep. All of a save's in one commit, their files after it
+   (`release`, 23 December): each had a commit of its own, synced with the
+   store locked, and 400 files replaced was 609 `fsync`s where it is 210 now.
 
 What a save costs is the files it changes. The rest of the pad is not read.
 
 Before any of that, since 18 October, a request is counted (audit B10): at
-most `MAX_WRITES`, 2,000 changes, `MAX_EDITS`, 1,000 edits to a file, and
+most four changes for every file the pad may hold (`Limits::writes`; it was
+2,000 for any pad until 29 October), `MAX_EDITS`, 1,000 edits to a file, and
 10,000 edits in all, kept to one past the cap as the body is parsed and
 refused with 413; and no more files kept by the request alone than a pad
 holds, before any blob is staged. Which write of a path is its last is found
-in one pass. A file is refused by name when its path has a backslash or a
-control character, or is under `.ajar/` or `.deps/` or in a `.git` folder
+in one pass. A file is refused by name when its path has a backslash, a
+control character or one that turns the text around it backwards, or is
+`.ajar` or `.deps` or under either, or in a `.git` folder
 (`check_storable`: the page's own machinery, installed packages and a
 repository's, which the page never saves or shows), or when it is sent as
-base64 and is not base64 — an edit is held to what it leaves. Deleting at
+base64 and is not base64 in whole groups of four — an edit is held to what it
+leaves. Base64 stopping part-way through a group was taken until 23 December,
+from when a file sent in parts was cut anywhere; a character over a group is
+what `atob` throws on, so nobody who opened that pad could run anything in it.
+What is stored so is still read. Deleting at
 such a path still works, the backslash apart, so a pad holding one from
 before can be cleaned.
+
+A write that would leave a name nobody has empty — no changes at all, or a
+file deleted that was never there — makes no pad and answers sequence 0, since
+23 December; it made one, for 90 days.
 
 ## Its limits
 
@@ -144,6 +156,18 @@ and `Store::open` is given them (`pad::Limits`), the paid plan's beside it
 that do not take it further past. The constants in `pad.rs` are the defaults,
 and what the tests run with. `GET /api/limits` says them, for the page.
 
+**What counts against which** (23 December). A pad's size, and an account's,
+is its files' and nothing else: the number people are told. What an address may
+add a day, and the store's ceiling, count what the disk is asked for, so a
+file is its text, its path and 256 bytes (`ROW`): its rows in `files` and
+`blobs` take 200 to 270 besides the path, measured. A version kept because
+somebody asked is charged its rows as well, 256 bytes and the path for each
+file it names; one kept by itself is counted against the ceiling, but not
+charged, and never refuses the save that was its occasion. Before, a pad of
+500 empty files with long names was a kilobyte of the day's allowance and
+nothing for each version of it: five such pads and 110 requests put 22 MB in
+`store.db`.
+
 ## A read
 
 The response is the same JSON as before. It is assembled as it is sent: the
@@ -152,8 +176,8 @@ chunk at a time. Its length is known before the first byte, from the blobs'
 sizes. Memory is a chunk, whatever the pad's size.
 
 A reader that has the pad already says at which sequence, `x-pad-seq`, and if
-the pad is no further on it is answered with `"unchanged": true`, the sequence,
-who it is to the pad, and no files — the lease renewed all the same, and access
+the pad is at it, and is the pad it was (below), it is answered with
+`"unchanged": true`, the sequence, who it is to the pad, and no files — the lease renewed all the same, and access
 checked first, as for any read (18 October, `Store::unchanged_since`). Pages
 read again on every welcome to the room and whenever anybody joins or leaves
 it; for a large pad each of those was the whole pad again. Opening a pad
@@ -211,11 +235,11 @@ first part, then each next part as an edit adding it to the end, against the
 hash the answer before gave for it; a paste bigger than that, the same way from
 where it was made. An upload of a full 200 MB pad is ten requests or so.
 
-A body is read before the write takes one of the relay's two write permits,
-since 18 October (audit B04): it takes room in a budget of two whole bodies,
+A body is read before the write takes any of the relay's write permits, one a
+MiB, since 18 October (audit B04): it takes room in a budget of two whole bodies,
 66 MiB, as its bytes arrive, and one that sends nothing for 20 seconds, or is
 not all in after ten minutes, is refused with 408 and lets go. The permit is
-then held for parsing and storing only. Waiting more than 20 seconds for room
+then held for storing only. Waiting more than 20 seconds for room
 or for a permit is a 503, which the page tries again after.
 
 The parts are separate writes. If one fails, the ones before it have landed,
@@ -346,7 +370,9 @@ text, so a rewrite in the store would be saved over by the next keystroke.
 The page writes the version's files into the sandbox behind its own back, as
 a command copying them would. It then publishes them the way a command's
 changes are published: open documents, everyone else on the pad and the store
-all take them, and typing meanwhile is kept (`restoreVersion` in app.ts).
+all take them, and typing meanwhile is kept (`restoreVersion` in app.ts). What
+the version does not have goes first, so that a folder can come back where a
+file is now, and if the sandbox refuses part of it, what was there is put back.
 `pair-check.mjs` restores from one place and checks that the other place's
 open document, the store and the history all agree.
 

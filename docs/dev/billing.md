@@ -9,9 +9,9 @@ that still works, beside paying.
 The code: `crates/ajar-relay/src/billing.rs` (the payments, the signatures,
 Razorpay's API), `http_billing.rs` (the four routes), `pad/src/pricing.ts`
 (the page), `pad/public/terms.html` (terms, refunds, contact). The checks:
-the unit tests in `billing.rs`, three serving tests against a stand-in
-Razorpay (`serving_tests.rs`), and `pad/scripts/billing-check.mjs` in a real
-browser.
+the unit tests in `billing.rs`, tests of the relay's requests against a
+stand-in Razorpay (`serving_tests.rs`, `account_tests.rs`), and
+`pad/scripts/billing-check.mjs` in a real browser.
 
 ## What was decided, and why
 
@@ -54,14 +54,18 @@ Razorpay's page then offers the QR code and the UPI ID box.
    change is) records a payment — status `created`, a reference
    `ajar-<22 characters>` — and asks Razorpay for a link: the amount in
    paise, `INR`, `accept_partial: false`, our reference as `reference_id`,
-   open for 30 minutes (`LINK_SECS`; Razorpay refuses under 15), the
-   payer's name and email so its page need not ask, Razorpay's SMS and email
-   off, and `callback_url` = `<AJAR_PUBLIC_ORIGIN>/api/billing/return`. The
+   open for 30 minutes (`LINK_SECS`; Razorpay refuses under 15), Razorpay's
+   SMS and email off, and `callback_url` =
+   `<AJAR_PUBLIC_ORIGIN>/api/billing/return`. Nothing says who is paying: no
+   `customer`, and our reference in the `notes`, not the account's id. The
    page sends the tab to the link's `short_url`. A link still open for more
    than ten minutes at this price is handed back instead of a new one, so
    Back and a second press lead to the same payment; and an account may
    begin five an hour (`BEGUN_AN_HOUR`), each being a request to Razorpay in
-   our name.
+   our name. All of that is one transaction (`begin_payment`), and a press
+   that comes while Razorpay is still making the link for another is a 409:
+   until 23 December they were three questions one after another, and thirty
+   presses at once made ten links.
 2. **Paid**, on Razorpay's page.
 3. **Credited**, by whichever of three arrives first; the others find it done.
    - **The way back.** Razorpay sends the tab to `/api/billing/return` with
@@ -83,10 +87,16 @@ Razorpay's page then offers the QR code and the UPI ID box.
    - **Asking.** `GET /api/billing` — `/pricing` as it opens, and every 2
      seconds while it waits on a payment — first asks Razorpay
      (`GET /v1/payment_links/<id>`) about this account's payments that are
-     neither paid nor over, begun in the last day, each at most every 5
-     seconds (`payments_to_check`, which marks them asked as it hands them
-     out). This is what finds a payment whose tab was closed on Razorpay's
-     page when no webhook is set up.
+     neither paid nor over, each at most every 5 seconds
+     (`payments_to_check`, which marks them asked as it hands them out),
+     together, and waits three seconds for the answers; one that comes later
+     counts all the same. And the relay itself asks hourly about everybody's
+     whose link is over and whose end it never heard
+     (`ask_after_unfinished`), until Razorpay says. This is what finds a
+     payment whose tab was closed on Razorpay's page when no webhook is set
+     up. Until 23 December only the page asked, and only for a day after the
+     payment began; money heard of by neither other way would then never have
+     counted.
 4. **What crediting does** (`Accounts::credit`), in one transaction: the
    payment becomes `paid` with Razorpay's `pay_…` id, and the account's
    `paid_until` becomes `max(now, paid_until) + 30 days`. Only the first call
@@ -100,9 +110,23 @@ Razorpay's page then offers the QR code and the UPI ID box.
    limits stay as they are, and can be edited and shrunk but not grown (the
    grandfathering in [operations.md](operations.md#the-storage-limits)).
 
+**The page says a payment did not go through only when Razorpay has said
+so** — `expired` or `cancelled`. One whose link is over and whose end nobody
+has heard is *Not confirmed*, with its reference: until 23 December the page
+said, from fifteen minutes after the link ran out, that no money had been
+taken, which nobody but Razorpay could know.
+
+**Razorpay is told nothing about the payer.** The link was made with their
+name and email address as its `customer` until 23 December, so that its page
+need not ask, while the privacy page said that what Google gives us is shared
+with nobody; and its page shows them to whoever has the link. Its
+documentation does not mark `customer` as required for a link, and lists
+*customer name is a mandatory field* among its errors for some organisations:
+the first link made in test mode is what settles it (below).
+
 ## What is kept
 
-In `accounts.db` (schema version 3): `users.paid_until`, and a `payments`
+In `accounts.db` (since schema version 3): `users.paid_until`, and a `payments`
 row per payment begun — reference, Razorpay's link id and page, amount in
 paise, currency, days, status, Razorpay's payment id, when it was begun, when
 its link expires, when it was paid, and until when that payment took the
@@ -149,7 +173,11 @@ policy and a way to reach us: `/pricing`, `/terms` (with `#refunds`,
    Test and live mode each have their own webhooks. Without one, payments
    are still credited by the way back and by asking; the journal says
    `its webhook not set up`, and the endpoint answers 404.
-3. **Pay once in test mode**, end to end, from a signed-in account: the page
+3. **Pay once in test mode**, end to end, from a signed-in account. This is
+   also where Razorpay takes a link without a `customer`, or does not: if it
+   does not, Pay says Razorpay could not start the payment and the journal
+   says why, and what to send in its place has to be decided, and said on the
+   privacy page, before going live. When it works, the page
    says *Payment received*, the dashboard *Paid plan until …*, and the
    journal `a payment was credited` with how it was heard of.
 4. **Live.** Once Razorpay has activated the account, generate live keys
@@ -175,9 +203,10 @@ FROM payments ORDER BY created DESC LIMIT 20;
 SELECT id, provider, email, datetime(paid_until,'unixepoch') FROM users WHERE paid_until > strftime('%s','now');
 ```
 
-- **A payment Razorpay has and we do not credit** (both ways missed and the
-  owner never opened `/pricing` again): opening `/pricing` signed in as them
-  asks Razorpay. By hand: find its reference in Razorpay's dashboard
+- **A payment Razorpay has and we do not credit** (both ways missed): the
+  relay asks Razorpay within the hour once the link is over, and at once when
+  its owner opens `/pricing`; `could not ask Razorpay about a payment` in the
+  journal says why not. By hand: find its reference in Razorpay's dashboard
   (the link's *Reference ID*), then `UPDATE payments SET status='paid',
   payment_id='pay_…', paid_at=strftime('%s','now') WHERE reference='ajar-…';`
   and `UPDATE users SET paid_until = MAX(COALESCE(paid_until,0),
