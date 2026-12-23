@@ -28,10 +28,6 @@ pub const NONCE_LEN: usize = 12;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CryptoError {
-    #[error("the key in the link is not valid base64")]
-    BadEncoding,
-    #[error("expected a {KEY_LEN}-byte key, got {0} bytes")]
-    BadKeyLength(usize),
     #[error("frame is too short to contain a nonce")]
     TooShort,
     #[error("could not decrypt — wrong key, or the frame was tampered with")]
@@ -44,7 +40,6 @@ pub enum CryptoError {
 #[derive(Clone)]
 pub struct Cipher {
     cipher: Aes256Gcm,
-    key: [u8; KEY_LEN],
     received: Arc<Mutex<ReceivedNonces>>,
 }
 
@@ -111,24 +106,8 @@ impl Cipher {
         let key = Key::<Aes256Gcm>::from(bytes);
         Self {
             cipher: Aes256Gcm::new(&key),
-            key: bytes,
             received: Arc::new(Mutex::new(ReceivedNonces::default())),
         }
-    }
-
-    pub fn from_link(encoded: &str) -> Result<Self, CryptoError> {
-        let raw = URL_SAFE_NO_PAD
-            .decode(encoded.trim())
-            .map_err(|_| CryptoError::BadEncoding)?;
-        let bytes: [u8; KEY_LEN] = raw
-            .as_slice()
-            .try_into()
-            .map_err(|_| CryptoError::BadKeyLength(raw.len()))?;
-        Ok(Self::from_bytes(bytes))
-    }
-
-    pub fn to_link(&self) -> String {
-        URL_SAFE_NO_PAD.encode(self.key)
     }
 
     /// `nonce || ciphertext || tag`.
@@ -327,22 +306,11 @@ mod tests {
             !encoded.contains('+') && !encoded.contains('/') && !encoded.contains('='),
             "the key has to be safe in a URL fragment: {encoded}"
         );
-        let recovered = Cipher::from_link(&encoded).unwrap();
+        // As the page reads it (`Sealer.fromHash`, in web/src/sealed.ts).
+        let raw = URL_SAFE_NO_PAD.decode(&encoded).unwrap();
+        let recovered = Cipher::from_bytes(raw.try_into().unwrap());
         let sealed = original.seal(b"hello");
         assert_eq!(recovered.open(&sealed).unwrap(), b"hello");
-        assert_eq!(recovered.to_link(), encoded);
-    }
-
-    #[test]
-    fn a_broken_key_is_refused_clearly() {
-        assert!(matches!(
-            Cipher::from_link("not base64!!"),
-            Err(CryptoError::BadEncoding)
-        ));
-        assert!(matches!(
-            Cipher::from_link("c2hvcnQ"),
-            Err(CryptoError::BadKeyLength(_))
-        ));
     }
 
     #[test]

@@ -65,13 +65,63 @@ const DOC_NONE: u8 = 0x04;
 const PING_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
 /// Silence for this long — pongs count — and the socket is gone.
 const SILENT_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+/// The slowest a socket may take a frame and be waited for, in bytes a second:
+/// half a megabit. A ping waits behind the frame being written, so a guest on
+/// a slow line, taking the 25 MB copy of a folder, had nothing to answer for
+/// longer than [`SILENT_FOR`] and was cut off part way through — then came
+/// back, asked again, and was cut off again.
+const SLOWEST: u64 = 64 * 1024;
+/// How long a write may take before it finishing says the other end is there:
+/// it waited for room, and there is room because that end took something.
+const WAITED: std::time::Duration = std::time::Duration::from_secs(1);
+/// How long a socket the relay has finished with is given to hear why, and to
+/// answer the Close.
+pub const LAST_WORD: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The longest a session's name may be. An agent makes one of some twenty
+/// characters, and a pad's is at most `pad::MAX_NAME`.
+const MAX_SESSION_NAME: usize = 128;
+
+/// Whether this could name a session: what a link's path can carry, for an
+/// agent's sessions and pads alike. A name is a key here and is written in
+/// the journal, and it was whatever a hello said, up to all of
+/// [`MAX_HELLO_BYTES`] — a line break in one wrote a line of its own there.
+fn names_a_session(name: &str) -> bool {
+    (1..=MAX_SESSION_NAME).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// What a socket's writer is at, for the side that listens for silence.
+#[derive(Default)]
+struct Writing {
+    /// The write under way: since when, and how many bytes.
+    now: Option<(tokio::time::Instant, usize)>,
+    /// When one that had to wait last finished.
+    finished: Option<tokio::time::Instant>,
+}
+
+impl Writing {
+    /// When a socket last heard from at `heard` is gone, if it goes on saying
+    /// nothing. Later while a large frame is going to it, by what that takes
+    /// at [`SLOWEST`] — so one that has stopped reading is still let go.
+    fn gone_at(&self, heard: tokio::time::Instant) -> tokio::time::Instant {
+        let quiet = self.finished.map_or(heard, |f| f.max(heard)) + SILENT_FOR;
+        match self.now {
+            Some((since, bytes)) => {
+                let allowed = std::time::Duration::from_secs(bytes as u64 / SLOWEST);
+                quiet.max(since + SILENT_FOR + allowed)
+            }
+            None => quiet,
+        }
+    }
+}
 
 /// What a pad page is sent with every ping, which a browser answers but
 /// never shows a page. A page hears it, so it can tell a socket that has
 /// gone quiet from a room where nobody is typing: on a half-open connection
 /// — a laptop that slept, a NAT that forgot it — the page said "2 here" and
-/// saw nothing for minutes (review of 28 October). Peers only: an agent's
-/// `Control` has no such message.
+/// saw nothing for minutes (review of 28 October). A guest's page is sent it
+/// too since December. Not an agent, whose `Control` has no such message.
 const BEAT: &str = r#"{"t":"beat"}"#;
 
 fn viewer_may_send(frame: &Frame) -> bool {
@@ -88,15 +138,17 @@ pub async fn handle(
 ) {
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = outbox::channel();
-    // Set once this socket turns out to be a pad page's (`BEAT`).
+    // Set once this socket turns out to be a page's (`BEAT`).
     let beats = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let beating = beats.clone();
+    let writing = Arc::new(parking_lot::Mutex::new(Writing::default()));
+    let written = writing.clone();
 
     // Everything written to this socket goes through one task, so the routing
     // side never blocks on a slow reader. The queue behind it is bounded:
     // `next` returns `None` once this connection has fallen too far behind,
     // which ends the task and closes the socket.
-    let writer = tokio::spawn(async move {
+    let mut writer = tokio::spawn(async move {
         let mut ping = tokio::time::interval(PING_EVERY);
         ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         ping.tick().await;
@@ -104,7 +156,15 @@ pub async fn handle(
             tokio::select! {
                 bytes = rx.next() => {
                     let Some(bytes) = bytes else { break };
-                    if sink.send(Message::Binary(bytes)).await.is_err() {
+                    let began = tokio::time::Instant::now();
+                    written.lock().now = Some((began, bytes.len()));
+                    let sent = sink.send(Message::Binary(bytes)).await;
+                    let mut written = written.lock();
+                    written.now = None;
+                    if began.elapsed() >= WAITED {
+                        written.finished = Some(tokio::time::Instant::now());
+                    }
+                    if sent.is_err() {
                         break;
                     }
                 }
@@ -190,17 +250,18 @@ pub async fn handle(
     // the first visit. One address could therefore hold unlimited sockets, each
     // with an 8 MiB outbox allowance, and the quota never saw them.
     //
-    // Creating a peer session costs the same as opening a hosted one, since
-    // both mint a name nobody had. Two peers racing to create the same name
-    // will both be metered; over-counting by one is not worth a lock here.
+    // A peer is a join whether or not anybody is in the room yet. The first
+    // one in was charged as opening a session, and eight of those to an
+    // address meant the ninth pupil in a class with a pad of their own got no
+    // live room. What an opening is held to eight for, a pad's room does not
+    // cost: no copy of a folder, no name kept after everyone has gone.
     let kind = match role {
         // A host coming back to a session that is still here is not a new
         // session. Counted as one, a flaky network ran an agent into the
         // limit in about forty seconds, and it quit.
         Role::Host if registry.exists(&session_id) => Kind::Join,
         Role::Host => Kind::Open,
-        Role::Peer if !registry.exists(&session_id) => Kind::Open,
-        _ => Kind::Join,
+        Role::Guest | Role::Peer => Kind::Join,
     };
     // Held for the life of this connection; releases on every exit path,
     // including the refusals below.
@@ -211,6 +272,9 @@ pub async fn handle(
             refuse!("rate_limited", denied.message());
         }
     };
+    if !names_a_session(&session_id) {
+        refuse!("bad_name", "that is not a session's name");
+    }
 
     // A pad that belongs to an account decides who comes into its room, and
     // as what. Every peer used to be equal and a browser applied whatever
@@ -218,6 +282,8 @@ pub async fn handle(
     // kept — the mistake the read-only fix of 2 October undid for ajar. An
     // anonymous pad has no row and everyone edits, as it always has.
     let (mut viewer, mut owner) = (false, None);
+    // What the lookup below let this socket in as, to be asked again.
+    let mut granted = None;
     // A pad that belongs to an account is only ever a peer room. A hosted
     // session opened under its name first would take the name, and the
     // pad's own people would be refused as the wrong shape for as long as it
@@ -246,10 +312,11 @@ pub async fn handle(
     }
     if role == Role::Peer {
         let accounts = gate.accounts.clone();
-        let (name, user) = (session_id.clone(), gate.user);
-        let access =
-            crate::http_accounts::blocking(move || accounts.access(&name, user, code.as_deref()))
-                .await;
+        let (name, user, presented) = (session_id.clone(), gate.user, code.clone());
+        let access = crate::http_accounts::blocking(move || {
+            accounts.access(&name, user, presented.as_deref())
+        })
+        .await;
         let access = match access {
             Ok(access) => access,
             Err(e) => {
@@ -260,6 +327,7 @@ pub async fn handle(
         if access.deleted {
             refuse!("gone", "this pad was deleted by its owner");
         }
+        granted = Some(access.role);
         match access.role {
             crate::accounts::Role::None => refuse!("private", "this pad is private"),
             crate::accounts::Role::Viewer => viewer = true,
@@ -338,92 +406,115 @@ pub async fn handle(
             refuse!("signed_out", "the sign-in this page came with has ended")
         }
     };
+    // Who may open the pad may have changed since the lookup above — a link
+    // reset, the pad deleted, an account taking a name that was nobody's.
+    // Whatever changes it then closes who is in the room (`evict_peers`), and
+    // missed a socket still on its way in, which stayed what it had been until
+    // it dropped (December 2026). Asked again now that the room knows this
+    // one: a change from here on finds it there. Not under the room's lock, as
+    // an owner's sign-in is asked about: this is everybody who opens a pad,
+    // and a room's frames would wait on the accounts database for each. The
+    // page knocks again, and is let in as what it is now.
+    if me.role == Role::Peer {
+        let accounts = gate.accounts.clone();
+        let (name, user, code) = (session_id.clone(), gate.user, code);
+        let now =
+            crate::http_accounts::blocking(move || accounts.access(&name, user, code.as_deref()))
+                .await;
+        if !now.is_ok_and(|now| Some(now.role) == granted) {
+            registry.leave(&session_id, &me, &tx);
+            refuse!("changed", "who can open this pad changed");
+        }
+    }
 
     info!(session = %session_id, participant = me.id, role = ?me.role, "joined");
     if !gate.counted {
         registry.uncount(&session_id, me.id);
     }
-    if me.role == Role::Peer {
+    if me.role != Role::Host {
         beats.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
-    let participants = registry
-        .with(&session_id, |s| s.participants())
-        .unwrap_or_else(|| vec![me.clone()]);
-
-    // What the host speaks, so a guest can tell the difference between a quiet
-    // session and one where nothing it sends can be decrypted. Read from the
-    // session rather than this connection: for a guest the relevant version is
-    // the host's, and for the host it is simply its own coming back.
-    let host_protocol = registry
-        .with(&session_id, |s| s.host_protocol)
-        .unwrap_or(ajar_proto::PROTOCOL_UNVERSIONED);
-
-    send_control(
-        &tx,
-        &Control::Welcome {
-            participant_id: me.id,
-            participants,
-            host_protocol,
-        },
-    );
-
-    match me.role {
-        Role::Guest => {
-            // Membership is a relay-level notice, not guest-to-guest traffic:
-            // the routing rules still forbid guests addressing each other,
-            // but everyone needs to know who is in the room.
-            let joined = Control::Joined {
-                participant: me.clone(),
-            };
-            if let Ok(f) = Frame::json(Channel::Control, TARGET_ALL, &joined) {
-                let bytes = Bytes::from(f.encode());
-                registry.with(&session_id, |s| {
-                    s.send_host(&bytes);
-                    for (id, c) in &s.guests {
-                        if *id != me.id {
-                            let _ = c.tx.send(bytes.clone());
-                        }
-                    }
-                });
-            }
-            // Arriving while the host is away, a guest heard nothing about
-            // it: connected, no files, no terminals, and no reason why — an
-            // empty session, as far as they could tell. They are told what
-            // everyone already here was told, with the time that is left.
-            if let Some(left) = registry
-                .with(&session_id, |s| s.host_left_at)
-                .flatten()
-                .map(|at| HOST_GRACE.saturating_sub(at.elapsed()))
-            {
-                send_control(
-                    &tx,
-                    &Control::HostAway {
-                        grace_secs: left.as_secs().max(1),
-                    },
-                );
-            }
+    // Who is here, and everyone here told: under the lock somebody leaving is
+    // taken out and said to have left under (`Session::remove`), so that a
+    // list with them in it cannot follow the word that they have gone.
+    let control = |msg: &Control| {
+        Frame::json(Channel::Control, TARGET_ALL, msg)
+            .map(|f| Bytes::from(f.encode()))
+            .unwrap_or_default()
+    };
+    registry.with(&session_id, |s| {
+        // Put out already, between coming in and here: they have been told.
+        if !s.holds(&me, &tx) {
+            return;
         }
-        Role::Peer => {
+        send_control(
+            &tx,
+            &Control::Welcome {
+                participant_id: me.id,
+                // A session this host has just opened has nobody else in it.
+                // A guest quick enough to be in before this line is announced
+                // like any other, and an agent that found one listed would
+                // take it for a session the relay had kept, numbers and all.
+                participants: match me.role {
+                    Role::Host if !resumed => vec![me.clone()],
+                    _ => s.participants(),
+                },
+                // What the host speaks, so a guest can tell the difference
+                // between a quiet session and one where nothing it sends can
+                // be decrypted. Read from the session rather than this
+                // connection: for a guest the relevant version is the host's,
+                // and for the host it is simply its own coming back.
+                host_protocol: s.host_protocol,
+            },
+        );
+        match me.role {
+            Role::Guest => {
+                // Whether it is locked, which used to be said only as it
+                // changed: a guest who reloaded in a locked session had
+                // nothing to say so, and one away while it changed went on
+                // showing what it had been.
+                send_control(&tx, &Control::Locked { locked: s.locked });
+                // Arriving while the host is away, a guest heard nothing about
+                // it: connected, no files, no terminals, and no reason why — an
+                // empty session, as far as they could tell. They are told what
+                // everyone already here was told, with the time that is left.
+                if let Some(at) = s.host_left_at {
+                    let left = HOST_GRACE.saturating_sub(at.elapsed());
+                    send_control(
+                        &tx,
+                        &Control::HostAway {
+                            grace_secs: left.as_secs().max(1),
+                        },
+                    );
+                }
+                // Membership is a relay-level notice, not guest-to-guest
+                // traffic: the routing rules still forbid guests addressing
+                // each other, but everyone needs to know who is in the room.
+                let joined = control(&Control::Joined {
+                    participant: me.clone(),
+                });
+                s.send_host(&joined);
+                s.send_others(me.id, &joined);
+            }
             // Everyone already in the room hears about the arrival. Unlike a
             // hosted session there is nobody to tell separately.
-            let joined = Control::Joined {
-                participant: me.clone(),
-            };
-            if let Ok(f) = Frame::json(Channel::Control, TARGET_ALL, &joined) {
-                let bytes = Bytes::from(f.encode());
-                registry.with(&session_id, |s| s.send_others(me.id, &bytes));
+            Role::Peer => s.send_others(
+                me.id,
+                &control(&Control::Joined {
+                    participant: me.clone(),
+                }),
+            ),
+            // With the lock, which may have been turned while the host was
+            // away, when nobody could be told.
+            Role::Host if resumed => {
+                info!(session = %session_id, "host resumed inside its grace period");
+                s.send_all_guests(&control(&Control::HostBack));
+                s.send_all_guests(&control(&Control::Locked { locked: s.locked }));
             }
+            Role::Host => {}
         }
-        Role::Host if resumed => {
-            info!(session = %session_id, "host resumed inside its grace period");
-            if let Ok(f) = Frame::json(Channel::Control, TARGET_ALL, &Control::HostBack) {
-                let bytes = Bytes::from(f.encode());
-                registry.with(&session_id, |s| s.send_all_guests(&bytes));
-            }
-        }
-        Role::Host => {}
-    }
+    });
 
     // ---- routing --------------------------------------------------------
     // Ctrl-C on the agent sends `Close`. Anything else that ends the host's
@@ -438,9 +529,24 @@ pub async fn handle(
     // request over HTTP (audit B06).
     let mut owner_until = signed_in_for.map(|left| tokio::time::Instant::now() + left);
 
+    // The writer has ended: the last word was said to somebody put out, or
+    // they fell too far behind, or the socket is broken.
+    let mut silenced = false;
+    // Put out by somebody else, rather than gone by itself.
+    let mut put_out = false;
+
     loop {
         let frame = tokio::select! {
-            frame = next_frame(&mut stream) => frame,
+            frame = next_frame(&mut stream, &writing, &tx) => frame,
+            // Nothing more will be said on this socket, so nothing more is
+            // listened for. It was, for as long as a client that never
+            // answered the Close kept sending pings — and once its number was
+            // somebody else's, it was taken for them (December 2026).
+            _ = &mut writer => {
+                silenced = true;
+                put_out = true;
+                break;
+            }
             () = until(owner_until) => {
                 owner_until = None;
                 info!(session = %session_id, participant = me.id, "an owner's sign-in ran out; let go");
@@ -460,6 +566,7 @@ pub async fn handle(
                 participant = me.id,
                 "frame from a removed participant; closing socket"
             );
+            put_out = true;
             break;
         }
         // Two shapes, and the rules differ because the topologies do.
@@ -629,8 +736,13 @@ pub async fn handle(
                             }
                         }
                     }
-                    // Sync switched off: forget what we were holding.
-                    Ok(Store::Empty) => registry.clear_snapshot(&session_id),
+                    // Sync switched off: forget what we were holding, and what
+                    // had arrived of the next, whose last pieces may still be
+                    // on their way and made it a copy all the same.
+                    Ok(Store::Empty) => {
+                        expecting = None;
+                        registry.clear_snapshot(&session_id);
+                    }
                     _ => {}
                 }
                 continue;
@@ -688,53 +800,49 @@ pub async fn handle(
             let bytes = Frame::json(Channel::Control, TARGET_ALL, &notice)
                 .map(|f| f.encode())
                 .unwrap_or_default();
-            registry.host_gone_from(&session_id, host_exit, &bytes, &tx);
+            let theirs = registry.host_gone_from(&session_id, host_exit, &bytes, &tx);
             match host_exit {
+                _ if !theirs => debug!(session = %session_id, "a host's old socket ended"),
                 HostExit::Deliberate => info!(session = %session_id, "session closed"),
                 HostExit::Dropped => {
                     info!(session = %session_id, grace = ?HOST_GRACE, "host away, holding")
                 }
             }
         }
-        Role::Guest => {
-            registry.drop_guest(&session_id, me.id);
-            let left = Control::Left {
-                participant_id: me.id,
-            };
-            if let Ok(f) = Frame::json(Channel::Control, TARGET_ALL, &left) {
-                let bytes = Bytes::from(f.encode());
-                registry.with(&session_id, |s| {
-                    s.send_host(&bytes);
-                    s.send_all_guests(&bytes);
-                });
-            }
-        }
-        Role::Peer => {
-            // Told before the drop, so the leaver is still in the map to be
-            // excluded rather than sent their own departure.
-            let left = Control::Left {
-                participant_id: me.id,
-            };
-            if let Ok(f) = Frame::json(Channel::Control, TARGET_ALL, &left) {
-                let bytes = Bytes::from(f.encode());
-                registry.with(&session_id, |s| s.send_others(me.id, &bytes));
-            }
-            registry.drop_peer(&session_id, me.id);
-        }
+        Role::Guest | Role::Peer => registry.leave(&session_id, &me, &tx),
     }
 
+    // Somebody put out hears the rest of what was going to them, the reason
+    // last, and has a moment to answer the Close. Ended here, a socket their
+    // client was still sending on is reset, and the reason lost with it:
+    // their page took being removed for a blip, and knocked again.
+    if put_out {
+        drop(tx);
+        let _ = tokio::time::timeout(LAST_WORD, async {
+            let answered = async {
+                while let Some(Ok(msg)) = stream.next().await {
+                    if matches!(msg, Message::Close(_)) {
+                        break;
+                    }
+                }
+            };
+            if silenced {
+                answered.await;
+            } else {
+                let _ = tokio::join!(&mut writer, answered);
+            }
+        })
+        .await;
+    }
     writer.abort();
 }
 
 fn kick(registry: &Registry, session_id: &str, participant_id: u32) {
-    let closed = Control::Closed {
-        reason: "removed by the host".into(),
-    };
-    if let Ok(f) = Frame::json(Channel::Control, TARGET_ALL, &closed) {
-        registry.kick_guest(session_id, participant_id, f.encode());
-    } else {
-        registry.drop_guest(session_id, participant_id);
-    }
+    registry.kick_guest(
+        session_id,
+        participant_id,
+        crate::http_accounts::closed("removed by the host"),
+    );
     warn!(session = %session_id, participant_id, "kicked");
 }
 
@@ -773,11 +881,27 @@ async fn first_frame(stream: &mut futures_util::stream::SplitStream<WebSocket>) 
     }
 }
 
-async fn next_frame(stream: &mut futures_util::stream::SplitStream<WebSocket>) -> Option<Frame> {
+async fn next_frame(
+    stream: &mut futures_util::stream::SplitStream<WebSocket>,
+    writing: &parking_lot::Mutex<Writing>,
+    tx: &Outbox,
+) -> Option<Frame> {
+    let mut heard = tokio::time::Instant::now();
+    // Nothing is waited for on behalf of a socket that has fallen too far
+    // behind already: it ends as soon as the write under way does.
+    let gone_at = |heard| {
+        if tx.closed() {
+            heard + SILENT_FOR
+        } else {
+            writing.lock().gone_at(heard)
+        }
+    };
     loop {
-        let msg = match tokio::time::timeout(SILENT_FOR, stream.next()).await {
+        let msg = match tokio::time::timeout_at(gone_at(heard), stream.next()).await {
             Ok(Some(Ok(msg))) => msg,
             Ok(_) => return None,
+            // A large frame begun since then.
+            Err(_) if gone_at(heard) > tokio::time::Instant::now() => continue,
             // Pinged three times and not a word, pongs included: gone. For a
             // host, its guests are told it is away — rather than waiting on
             // it, connected as far as anyone could see, for ever.
@@ -786,6 +910,7 @@ async fn next_frame(stream: &mut futures_util::stream::SplitStream<WebSocket>) -
                 return None;
             }
         };
+        heard = tokio::time::Instant::now();
         match msg {
             Message::Binary(b) => match Frame::decode(&b) {
                 Ok(f) => return Some(f),
@@ -830,4 +955,43 @@ fn send_error(tx: &Outbox, code: &str, message: &str) {
             message: message.into(),
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn a_large_frame_on_a_slow_line_is_not_silence() {
+        let heard = tokio::time::Instant::now();
+        let after = |writing: &Writing| writing.gone_at(heard) - heard;
+        assert_eq!(after(&Writing::default()), SILENT_FOR);
+
+        // The whole copy of a folder, being taken at the slowest a socket may
+        // take it: not a pong until it has all gone, and not gone before.
+        let copy = crate::session::MAX_SNAPSHOT_BYTES;
+        let taking = Writing {
+            now: Some((heard + Duration::from_secs(10), copy as usize)),
+            finished: None,
+        };
+        assert!(after(&taking) >= Duration::from_secs(10 + copy / SLOWEST));
+        // Bounded all the same: a reader that has stopped goes in the end.
+        assert!(after(&taking) <= Duration::from_secs(10 * 60));
+
+        // A terminal's output is let go when it always was.
+        let stuck = Writing {
+            now: Some((heard, 64 * 1024)),
+            finished: None,
+        };
+        assert!(after(&stuck) <= SILENT_FOR + Duration::from_secs(1));
+
+        // Taken at last: from here on there is a ping to answer.
+        let done = heard + Duration::from_secs(300);
+        let taken = Writing {
+            now: None,
+            finished: Some(done),
+        };
+        assert_eq!(taken.gone_at(heard), done + SILENT_FOR);
+    }
 }

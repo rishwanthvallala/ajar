@@ -137,6 +137,10 @@ impl Relay {
             accounts,
             auth: Arc::new(crate::auth::Auth::for_tests(origin)),
             account_writes: Default::default(),
+            file_edits: Default::default(),
+            writing_from: Default::default(),
+            names: Default::default(),
+            claims: Default::default(),
             started: std::time::Instant::now(),
             usage: Arc::new(crate::usage::Usage::in_memory()),
             billing: Arc::new(crate::billing::Billing {
@@ -157,6 +161,13 @@ impl Relay {
             price: crate::billing::Price::inr(99, 30),
             origin,
         });
+        self
+    }
+
+    /// The same relay, signing people in through a GitHub at `api`.
+    pub fn with_github_at(mut self, api: &str) -> Self {
+        let auth = crate::auth::Auth::for_tests(&self.state.billing.origin);
+        self.state.auth = Arc::new(auth.with_github_at(api));
         self
     }
 
@@ -183,6 +194,16 @@ impl Relay {
             body: String::from_utf8_lossy(&bytes).into_owned(),
             raw: bytes.to_vec(),
         }
+    }
+
+    /// A request through the router as from another address than [`CALLER`],
+    /// for a relay that trusts what the front says of who it is
+    /// (`trust_forwarded`).
+    pub async fn call_from(&self, address: &str, mut request: Request<Body>) -> Answer {
+        request
+            .headers_mut()
+            .insert("x-forwarded-for", address.parse().unwrap());
+        self.call(request).await
     }
 
     /// The router on a port of its own, for sockets.
@@ -250,6 +271,30 @@ impl Relay {
         let db = rusqlite::Connection::open(self.dir.0.join("pads").join("store.db")).unwrap();
         db.execute_batch("ALTER TABLE pads RENAME TO pads_unreadable")
             .unwrap();
+    }
+
+    /// And as it was again.
+    pub fn mend_store(&self) {
+        let db = rusqlite::Connection::open(self.dir.0.join("pads").join("store.db")).unwrap();
+        db.execute_batch("ALTER TABLE pads_unreadable RENAME TO pads")
+            .unwrap();
+    }
+
+    /// The table of sign-ins broken in the same way, and nothing else.
+    pub fn break_sessions(&self) {
+        let db = rusqlite::Connection::open(self.dir.0.join("accounts.db")).unwrap();
+        db.execute_batch("ALTER TABLE sessions RENAME TO sessions_unreadable")
+            .unwrap();
+    }
+
+    /// Every payment made so far was begun `secs` earlier than it was.
+    pub fn age_payments(&self, secs: i64) {
+        let db = rusqlite::Connection::open(self.dir.0.join("accounts.db")).unwrap();
+        db.execute(
+            "UPDATE payments SET created = created - ?1, expires = expires - ?1, checked = 0",
+            [secs],
+        )
+        .unwrap();
     }
 
     /// Every sign-in made so far runs out `secs` from now, as if it had been
@@ -810,6 +855,20 @@ async fn the_web_clients_files_are_sent_compressed_and_kept_by_what_they_are() {
             Some("no-cache"),
             "{path}"
         );
+        // And runs its own scripts only, on a relay with no front to say so.
+        // Its socket by both schemes: the relay cannot know which it is on.
+        let policy = said(&page, header::CONTENT_SECURITY_POLICY).unwrap_or_default();
+        for rule in [
+            "default-src 'self'",
+            "script-src 'self' 'wasm-unsafe-eval'",
+            "connect-src 'self' ws: wss:",
+            "frame-ancestors 'none'",
+        ] {
+            assert!(
+                policy.split("; ").any(|r| r == rule),
+                "{path}: no {rule} in {policy:?}"
+            );
+        }
     }
     // And so is the page sent for an asset that is not there: a script a
     // deploy removed, kept for a year as the page, would be a broken site
@@ -1570,10 +1629,18 @@ async fn a_save_of_more_changes_than_one_may_make_is_refused() {
 
 #[tokio::test]
 async fn a_full_store_keeps_no_more_output() {
-    // Audit B09, as its probe ran it: a store of 1 KiB, a pad with no files
-    // in it, and 32 KiB of output kept with a 204 all the same.
+    // Audit B09, nearly as its probe ran it: a store of 1 KiB, a pad with an
+    // empty file in it — it was one with none, which a write no longer makes
+    // — and 32 KiB of output kept with a 204 all the same.
     let relay = Relay::with_ceiling("", 1024);
-    let made = relay.call(write("p", &[], serde_json::json!([]))).await;
+    let made = relay
+        .call(write(
+            "p",
+            &[],
+            serde_json::json!([{"path": "a.py", "content": ""}]),
+        ))
+        .await;
+    let empty = relay.state.pads.used();
     assert_eq!(made.status, StatusCode::OK, "{}", made.body);
     let keep = |output: String| {
         request(
@@ -1597,7 +1664,7 @@ async fn a_full_store_keeps_no_more_output() {
     // What fits is kept, and counted.
     let small = relay.call(keep("ok\n".into())).await;
     assert_eq!(small.status, StatusCode::NO_CONTENT, "{}", small.body);
-    assert_eq!(relay.state.pads.used(), (3 + 4 + 11) as u64);
+    assert_eq!(relay.state.pads.used(), empty + (3 + 4 + 11) as u64);
 }
 
 // ------------------------------------ a read from a page that has the pad
@@ -2182,6 +2249,10 @@ async fn the_paid_plan_is_bought_with_one_payment_heard_of_whichever_way_first()
         assert_eq!(body["callback_url"], format!("{ORIGIN}/api/billing/return"));
         assert_eq!(body["callback_method"], "get");
         assert_eq!(body["options"]["checkout"]["method"]["upi"], "1");
+        // Nothing of whose it is: whoever has the link's address sees its
+        // page, and Razorpay's shows a customer there.
+        assert!(body.get("customer").is_none(), "{body}");
+        assert_eq!(body["notes"], serde_json::json!({ "reference": reference }));
         for other in ["card", "netbanking", "wallet"] {
             assert_eq!(body["options"]["checkout"]["method"][other], "0", "{other}");
         }
@@ -2689,9 +2760,20 @@ async fn a_program_is_given_a_free_name_and_told_how_the_api_works() {
             "/api/pad/<name>/files/<path>",
             "x-pad-code",
             "If-Match",
+            "If-None-Match",
             "x-pad-notify",
         ] {
             assert!(guide.body.contains(route), "the guide does not say {route}");
+        }
+        // And every way a request of one is refused is in its table.
+        let refusals = guide.body.split("## Refusals").nth(1).unwrap();
+        for code in [
+            400, 403, 404, 405, 408, 409, 410, 413, 415, 422, 429, 500, 503, 507,
+        ] {
+            assert!(
+                refusals.contains(&format!("| `{code}` |")),
+                "the guide does not say what a {code} is"
+            );
         }
     }
     // And what is not a route is still not found, by any method.
@@ -2706,4 +2788,683 @@ async fn a_program_is_given_a_free_name_and_told_how_the_api_works() {
         relay.call(get("/api/nothing", &[])).await.status,
         StatusCode::NOT_FOUND
     );
+}
+
+#[tokio::test]
+async fn what_the_guide_says_a_pad_takes_it_takes_and_what_it_refuses_it_refuses() {
+    // The guide said `.git/` was taken. It is refused, and a JSON write is
+    // all or nothing: a project sent as the guide said, its `.git/` with it,
+    // went nowhere.
+    let relay = Relay::new("");
+    let guide = relay.call(get("/api/", &[])).await.body;
+    // Its bullets on paths, as one line each.
+    let bullet = |starts: &str| {
+        let at = guide
+            .find(starts)
+            .unwrap_or_else(|| panic!("the guide has no {starts:?}"));
+        guide[at..]
+            .split("\n- ")
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let refused = bullet("- A path the pad cannot keep is refused with `400`");
+    let taken = bullet("- Files under names the page leaves out");
+    for (said, path) in [
+        ("empty parts", "a//b.txt"),
+        ("`..`", "a/../b.txt"),
+        ("a backslash", "a%5Cb.txt"),
+        ("a control character", "a%09b.txt"),
+        ("turns the text's direction around", "a%E2%80%AEtxt.py"),
+        ("over 512 bytes", &"x".repeat(513)),
+        ("`.git/`", ".git/HEAD"),
+        ("`.git/`", "vendor/lib/.git/config"),
+        ("`.ajar/`", ".ajar/box.py"),
+        ("`.deps/`", ".deps/six.py"),
+    ] {
+        assert!(refused.contains(said), "the guide does not say {said}");
+        let answer = relay
+            .call(request(
+                "PUT",
+                &format!("/api/pad/guide/files/{path}"),
+                &[],
+                Body::from("x"),
+            ))
+            .await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{path}");
+        assert!(!answer.body.is_empty(), "{path} was refused without a word");
+    }
+    for (said, path) in [
+        ("`node_modules/`", "node_modules/a/index.js"),
+        ("`__pycache__/`", "src/__pycache__/a.py"),
+        ("`.pyc`", "a.pyc"),
+    ] {
+        assert!(taken.contains(said), "the guide does not say {said}");
+        let answer = relay
+            .call(request(
+                "PUT",
+                &format!("/api/pad/guide/files/{path}"),
+                &[],
+                Body::from("x"),
+            ))
+            .await;
+        assert_eq!(answer.status, StatusCode::OK, "{path}: {}", answer.body);
+    }
+
+    // The JSON of the guide's own example goes in as it is written there.
+    let example = guide.split("--data '").nth(1).unwrap();
+    let example = example.split("}' $H").next().unwrap().to_string() + "}";
+    let sent = |body: String, kind: &'static str| {
+        request(
+            "PUT",
+            "/api/pad/guide",
+            &[("content-type", kind)],
+            Body::from(body),
+        )
+    };
+    let made = relay.call(sent(example, "application/json")).await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+
+    // And these are the refusals its table gives.
+    let status = |r: Answer| (r.status, r.body);
+    let (code, why) = status(relay.call(sent("{}".into(), "text/plain")).await);
+    assert_eq!(code, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{why}");
+    let (code, why) = status(relay.call(sent("{".into(), "application/json")).await);
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{why}");
+    let (code, why) = status(
+        relay
+            .call(sent(r#"{"files":[]}"#.into(), "application/json"))
+            .await,
+    );
+    assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY, "{why}");
+    let unpadded = r#"{"writes":[{"path":"a.bin","content":"QUJDR","encoding":"base64"}]}"#;
+    let (code, why) = status(relay.call(sent(unpadded.into(), "application/json")).await);
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{why}");
+    let post = request("POST", "/api/pad/guide/files", &[], Body::empty());
+    assert_eq!(
+        relay.call(post).await.status,
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+    // A name the site keeps is told so, not that it is spelled wrong.
+    for uri in ["/api/pad/api", "/api/pad/api/files", "/api/pad/api/files/a"] {
+        let answer = relay.call(get(uri, &[])).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        assert!(answer.body.contains("reserved"), "{uri}: {}", answer.body);
+    }
+}
+
+#[tokio::test]
+async fn a_program_replaces_and_removes_only_what_it_read() {
+    let relay = Relay::new("");
+    let at = "/api/pad/p/files/a.txt";
+    let send = |method: &'static str, header: &str, value: &str, body: &'static str| {
+        relay.call(request(method, at, &[(header, value)], Body::from(body)))
+    };
+    let conflict = StatusCode::CONFLICT;
+
+    // None there yet: made by one that asks for none, and by no other.
+    assert_eq!(send("PUT", "if-match", "*", "x").await.status, conflict);
+    let made = send("PUT", "if-none-match", "*", "one").await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    let refused = send("PUT", "if-none-match", "*", "two").await;
+    assert_eq!(refused.status, conflict);
+    assert!(
+        refused.body.contains("If-None-Match") && !refused.body.contains("page"),
+        "said as to a page: {}",
+        refused.body
+    );
+    assert_eq!(relay.call(get(at, &[])).await.body, "one");
+
+    // Its tag as it was given, as a front that compressed it gives it, and
+    // among others.
+    let mut tag = relay.call(get(at, &[])).await.headers["etag"]
+        .to_str()
+        .unwrap()
+        .to_string();
+    for (as_sent, body) in [
+        ((|t| t) as fn(String) -> String, "two"),
+        (|t| format!("W/{t}"), "three"),
+        (|t| format!("\"0000\", W/{t} , \"1111\""), "four"),
+        (|t| t.trim_matches('"').to_string(), "five"),
+        (|_| "*".to_string(), "six"),
+    ] {
+        let value = as_sent(tag);
+        let written = send("PUT", "if-match", &value, body).await;
+        assert_eq!(written.status, StatusCode::OK, "{value}: {}", written.body);
+        tag = format!("\"{}\"", written.json()["hash"].as_str().unwrap());
+    }
+    for not_it in ["\"0000\"", "W/\"0000\"", "\"0000\", \"1111\""] {
+        assert_eq!(
+            send("PUT", "if-match", not_it, "x").await.status,
+            conflict,
+            "{not_it}"
+        );
+        // A removal is held to it as a write is.
+        assert_eq!(
+            send("DELETE", "if-match", not_it, "").await.status,
+            conflict,
+            "{not_it}"
+        );
+    }
+    // Asked to be held to something, and not told what.
+    assert_eq!(
+        send("PUT", "if-match", "", "x").await.status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(relay.call(get(at, &[])).await.body, "six");
+    let gone = send("DELETE", "if-match", &format!("W/{tag}"), "").await;
+    assert_eq!(gone.status, StatusCode::OK, "{}", gone.body);
+    assert_eq!(
+        send("DELETE", "if-match", "*", "").await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+// ------------------------------------- a file sent without being loaded
+
+#[tokio::test]
+async fn a_file_is_sent_a_piece_at_a_time_and_holds_its_place_until_it_has_gone() {
+    // It was read whole and decoded in memory, and its read slot went back
+    // before a byte was sent: six reads of one 48 MB file together had the
+    // relay killed for the memory (review of 23 December).
+    let relay = Relay::new("");
+    let line = "a \"quoted\" line, a \\ and caf\u{e9} \u{1f600}\n";
+    let text = line.repeat(3 * 1024 * 1024 / line.len()).into_bytes();
+    let binary: Vec<u8> = (0..3_000_001u32).map(|i| (i * 31 % 256) as u8).collect();
+    for (path, bytes) in [("a.txt", &text), ("a.bin", &binary), ("empty", &Vec::new())] {
+        let put = request(
+            "PUT",
+            &format!("/api/pad/p/files/{path}"),
+            &[],
+            Body::from(bytes.clone()),
+        );
+        assert_eq!(relay.call(put).await.status, StatusCode::OK);
+    }
+    let free = || {
+        // The address's slots, by how many more it can take, and the relay's.
+        let now = std::time::Instant::now();
+        let quota = &relay.state.quota;
+        let claims: Vec<_> =
+            std::iter::from_fn(|| quota.claim(CALLER.ip(), now, crate::quota::Kind::Read).ok())
+                .collect();
+        (claims.len(), relay.state.reading.available_permits())
+    };
+    let all = free();
+    let ask = |path: &str| {
+        let mut request = get(&format!("/api/pad/p/files/{path}"), &[]);
+        request.extensions_mut().insert(ConnectInfo(CALLER));
+        crate::router(relay.state.clone(), None).oneshot(request)
+    };
+    for (path, bytes) in [("a.txt", &text), ("a.bin", &binary), ("empty", &Vec::new())] {
+        let response = ask(path).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_LENGTH],
+            bytes.len().to_string()
+        );
+        let mut body = response.into_body().into_data_stream();
+        let mut got = Vec::new();
+        while let Some(piece) = body.next().await {
+            let piece = piece.unwrap();
+            assert!(
+                piece.len() <= crate::READ_CHUNK + 4,
+                "{} bytes of {path} in memory at once",
+                piece.len()
+            );
+            assert_eq!(
+                free(),
+                (all.0 - 1, all.1 - 1),
+                "a file being sent held no place"
+            );
+            got.extend_from_slice(&piece);
+        }
+        drop(body);
+        assert!(got == *bytes, "{path} did not come back as it was");
+        assert_eq!(free(), all, "a file sent kept its place");
+    }
+    // A reader that goes away part way gives its place back too.
+    let mut body = ask("a.txt").await.unwrap().into_body().into_data_stream();
+    body.next().await.unwrap().unwrap();
+    assert_eq!(free(), (all.0 - 1, all.1 - 1));
+    drop(body);
+    assert_eq!(free(), all);
+}
+
+// --------------------------------------------- names tried until one is there
+
+#[tokio::test]
+async fn an_address_trying_names_is_told_of_no_pad_by_any_route() {
+    let mut relay = Relay::new("");
+    relay.state.trust_forwarded = true;
+    let pads = &relay.state.pads;
+    pads.write("known", &[put("a.txt", "x")]).unwrap();
+    pads.write("a-secret-name", &[put("a.txt", "x")]).unwrap();
+    let (me, cookie) = relay.signed_in("1");
+    let mine = relay.owned_pad(me, View::Code, Edit::Owner);
+    let code = &mine.links[0].code;
+
+    assert_eq!(
+        relay.call(get("/api/pad/known", &[])).await.status,
+        StatusCode::OK
+    );
+    // One name asked after many times over is one.
+    for _ in 0..2 * crate::quota::MAX_ABSENT_PER_WINDOW {
+        let r = relay.call(get("/api/pad/guess-0", &[])).await;
+        assert_eq!(r.status, StatusCode::OK);
+    }
+    for i in 1..crate::quota::MAX_ABSENT_PER_WINDOW {
+        let r = relay.call(get(&format!("/api/pad/guess-{i}"), &[])).await;
+        assert_eq!(r.status, StatusCode::OK, "{i}: {}", r.body);
+    }
+    // From here nothing tells a name with a pad from one without: not
+    // whether the pad is there, not its files, history, output or preview,
+    // and not what a write to it would be answered.
+    for (method, rest, body) in [
+        ("GET", "", ""),
+        ("GET", "/files", ""),
+        ("GET", "/files/a.txt", ""),
+        ("GET", "/history", ""),
+        ("GET", "/history/1", ""),
+        ("GET", "/run", ""),
+        ("PUT", "/files/b.txt", "x"),
+        ("DELETE", "/files/a.txt", ""),
+        ("POST", "/history", ""),
+        ("PUT", "", r#"{"writes":[]}"#),
+    ] {
+        let mut told = Vec::new();
+        for name in ["a-secret-name", "nobody-has-this"] {
+            let answer = relay
+                .call(request(
+                    method,
+                    &format!("/api/pad/{name}{rest}"),
+                    &[("content-type", "application/json")],
+                    Body::from(body),
+                ))
+                .await;
+            assert_eq!(
+                answer.status,
+                StatusCode::TOO_MANY_REQUESTS,
+                "{method} {rest}: {}",
+                answer.body
+            );
+            told.push(answer.body);
+        }
+        assert_eq!(told[0], told[1]);
+        assert!(told[0].contains("wait a minute"), "{}", told[0]);
+    }
+    let preview = relay.call(get("/api/unfurl/a-secret-name", &[])).await;
+    assert_eq!(preview.status, StatusCode::TOO_MANY_REQUESTS);
+
+    // Whoever else is at that address goes on in the pad they have, in a new
+    // one they had begun, and in one they were given the link or the
+    // ownership of; and other addresses are none the wiser.
+    for (uri, headers) in [
+        ("/api/pad/known".to_string(), vec![]),
+        ("/api/pad/guess-7".to_string(), vec![]),
+        (
+            format!("/api/pad/{}", mine.name),
+            vec![("cookie", cookie.as_str())],
+        ),
+        (
+            format!("/api/pad/{}/files", mine.name),
+            vec![("x-pad-code", code.as_str())],
+        ),
+    ] {
+        let answer = relay.call(get(&uri, &headers)).await;
+        assert_eq!(answer.status, StatusCode::OK, "{uri}: {}", answer.body);
+    }
+    let begun = write(
+        "guess-7",
+        &[],
+        serde_json::json!([{"path": "a.txt", "content": "x"}]),
+    );
+    assert_eq!(relay.call(begun).await.status, StatusCode::OK);
+    let elsewhere = relay
+        .call_from("203.0.113.9", get("/api/pad/a-secret-name", &[]))
+        .await;
+    assert_eq!(elsewhere.status, StatusCode::OK);
+    assert_eq!(elsewhere.json()["exists"], true);
+}
+
+#[tokio::test]
+async fn a_class_behind_one_address_opens_a_hundred_new_pads_in_a_minute() {
+    // Each as a page does: the pad, its history and its last run asked after
+    // while there is none, the starter saved, and the pad read again as
+    // others arrive. And then all of them in the teacher's.
+    let relay = Relay::new("");
+    relay
+        .state
+        .pads
+        .write("the-teachers", &[put("a.txt", "x")])
+        .unwrap();
+    let people = (0..100).map(|i| {
+        let relay = &relay;
+        async move {
+            let pad = format!("/api/pad/brisk-cedar-{i:06}");
+            let ok = |answer: Answer, what: &str| {
+                assert!(
+                    answer.status.is_success(),
+                    "{what} for {i}: {} {}",
+                    answer.status,
+                    answer.body
+                )
+            };
+            ok(relay.call(get(&pad, &[("x-pad-open", "1")])).await, "open");
+            ok(relay.call(get(&pad, &[])).await, "read");
+            ok(
+                relay.call(get(&format!("{pad}/history"), &[])).await,
+                "history",
+            );
+            ok(relay.call(get(&format!("{pad}/run"), &[])).await, "run");
+            let starter = serde_json::json!([{"path": "main.py", "content": "print(1)"}]);
+            ok(
+                relay
+                    .call(write(&pad["/api/pad/".len()..], &[], starter))
+                    .await,
+                "save",
+            );
+            for _ in 0..3 {
+                ok(relay.call(get(&pad, &[])).await, "read again");
+                ok(
+                    relay.call(get("/api/pad/the-teachers", &[])).await,
+                    "the teacher's",
+                );
+            }
+        }
+    });
+    // A few at a time: thirty-two reads at once is another limit.
+    futures_util::stream::iter(people)
+        .buffer_unordered(20)
+        .collect::<Vec<()>>()
+        .await;
+}
+
+// --------------------------------------- S8: one address's saves, and others'
+
+#[test]
+fn a_lock_nobody_has_is_let_go_and_one_in_use_is_not() {
+    // One per account that had ever written, for as long as the relay ran.
+    // Letting go of one that is held would be two saves with the same turn.
+    let all: crate::Shared<u32, tokio::sync::Mutex<()>> = Default::default();
+    let one = |key| crate::shared(&all, key, Default::default);
+    let held = one(0).try_lock_owned().unwrap();
+    for key in 1..5000 {
+        one(key);
+    }
+    assert!(all.lock().len() <= 1024, "{} kept", all.lock().len());
+    assert!(
+        one(0).try_lock().is_err(),
+        "another in place of the one held"
+    );
+    crate::unshare(&all);
+    assert_eq!(all.lock().len(), 1);
+    assert!(one(0).try_lock().is_err());
+    drop(held);
+    crate::unshare(&all);
+    assert!(all.lock().is_empty());
+}
+
+#[tokio::test]
+async fn saves_waiting_their_turn_hold_up_nobody_else_s() {
+    let mut relay = Relay::new("");
+    relay.state.trust_forwarded = true;
+    let one = |name: &str, headers: &[(&str, &str)]| {
+        write(
+            name,
+            headers,
+            serde_json::json!([{ "path": "a.txt", "content": "hello" }]),
+        )
+    };
+    let (me, cookie) = relay.signed_in("1");
+    let mine = relay.owned_pad(me, View::Owner, Edit::Owner);
+    let there = relay.state.pads.write("busy", &[put("big.txt", "x")]);
+    assert_eq!(there.unwrap(), 1);
+    let hash = relay.state.pads.hash_at("busy", "big.txt").unwrap();
+    let edit = || {
+        let insert = serde_json::json!([{ "at": 0, "remove": 0, "insert": "y" }]);
+        write(
+            "busy",
+            &[],
+            serde_json::json!([{ "path": "big.txt", "base": hash, "edits": insert }]),
+        )
+    };
+    let file = ("busy".to_string(), "big.txt".to_string());
+    // Somebody's long save under way: to an account's pad, and an edit of a
+    // large file in an open one.
+    let turns = (
+        crate::shared(&relay.state.account_writes, me, Default::default)
+            .lock_owned()
+            .await,
+        crate::shared(&relay.state.file_edits, file, Default::default)
+            .lock_owned()
+            .await,
+    );
+    // More behind them than there are permits, half to each.
+    let waiting: Vec<_> = (0..crate::WRITE_PERMITS + 10)
+        .map(|i| {
+            let mut request = match i % 2 {
+                0 => one(&mine.name, &[("cookie", &cookie)]),
+                _ => edit(),
+            };
+            // From one address, or all of them from their own.
+            let from = if i < 40 {
+                "198.51.100.200".to_string()
+            } else {
+                format!("203.0.113.{i}")
+            };
+            request
+                .headers_mut()
+                .insert("x-forwarded-for", from.parse().unwrap());
+            send(&relay, request)
+        })
+        .collect();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(waiting.iter().all(|save| !save.is_finished()));
+    assert_eq!(
+        relay.state.writing.available_permits(),
+        crate::WRITE_PERMITS,
+        "saves waiting for their turn held permits"
+    );
+    let saved = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        relay.call_from("198.51.100.200", one("other", &[])),
+    )
+    .await
+    .expect("a save waited for others', from its own address or another");
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    // Nor does whoever has another file of that pad.
+    let saved = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        relay.call_from("192.0.2.2", one("busy", &[])),
+    )
+    .await
+    .expect("a save to one file waited for an edit of another");
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    drop(turns);
+    // The account's go in one after another. Of the edits, all made against
+    // one version, the first does, and the rest find it gone when their turn
+    // comes.
+    let mut answers = Vec::new();
+    for save in waiting {
+        answers.push(save.await.unwrap());
+    }
+    let edits: Vec<_> = answers.iter().skip(1).step_by(2).collect();
+    let count = |status| edits.iter().filter(|s| ***s == status).count();
+    assert_eq!(count(StatusCode::OK), 1);
+    assert_eq!(count(StatusCode::CONFLICT), edits.len() - 1);
+    assert!(answers.iter().step_by(2).all(|s| *s == StatusCode::OK));
+}
+
+#[tokio::test]
+async fn one_address_s_saves_leave_half_the_permits_to_the_rest() {
+    let mut relay = Relay::new("");
+    relay.state.trust_forwarded = true;
+    let body = |i: usize| serde_json::json!([{ "path": "a.txt", "content": i.to_string() }]);
+    // Its share taken: as many saves of its own being stored.
+    let busy: std::net::IpAddr = "198.51.100.200".parse().unwrap();
+    let share = crate::shared(&relay.state.writing_from, busy, || {
+        tokio::sync::Semaphore::new(crate::ADDRESS_WRITE_PERMITS)
+    });
+    let held = share
+        .clone()
+        .acquire_many_owned(crate::ADDRESS_WRITE_PERMITS as u32)
+        .await
+        .unwrap();
+    let mut another = write("p", &[], body(0));
+    another
+        .headers_mut()
+        .insert("x-forwarded-for", busy.to_string().parse().unwrap());
+    let another = send(&relay, another);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(
+        !another.is_finished(),
+        "an address past its share was not made to wait"
+    );
+    let saved = relay.call_from("192.0.2.1", write("q", &[], body(1))).await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    drop(held);
+    // Waited for, and not refused: a class saving at once is this.
+    assert_eq!(another.await.unwrap(), StatusCode::OK);
+    let class: Vec<_> = (0..100)
+        .map(|i| send(&relay, write(&format!("pupil-{i}"), &[], body(i))))
+        .collect();
+    for save in class {
+        assert_eq!(save.await.unwrap(), StatusCode::OK);
+    }
+}
+
+#[tokio::test]
+async fn a_body_is_read_off_the_threads_that_carry_sessions() {
+    // Two on the box: 33 MB of JSON parsed on one held up half of
+    // everybody's keystrokes. Here there is one, which is this test's.
+    let relay = Relay::new("");
+    let carrying = std::thread::current().id();
+    let (_, read_on) = crate::store_writes(
+        &relay.state,
+        &HeaderMap::new(),
+        CALLER,
+        "p",
+        crate::PARSE_HERE + 1,
+        move || Ok((vec![put("a.txt", "x")], std::thread::current().id())),
+    )
+    .await
+    .unwrap();
+    assert_ne!(read_on, carrying);
+}
+
+// ------------------------------------------ a lapsed pad, and its name since
+
+#[tokio::test]
+async fn a_pad_made_at_a_lapsed_one_s_name_has_none_of_its_files() {
+    // The name is free once the pad has lapsed, and its files are there until
+    // the hourly sweep: pinned as the new owner's, they came back.
+    let relay = Relay::new("");
+    let pads = &relay.state.pads;
+    pads.write("demo", &[put("old.txt", "a stranger's words")])
+        .unwrap();
+    pads.keep_now("demo", crate::plan::Tier::Open).unwrap();
+    pads.set_touched(
+        "demo",
+        crate::pad::LEASE + std::time::Duration::from_secs(60),
+    );
+    let (_, cookie) = relay.signed_in("1");
+    let made = relay
+        .call(request(
+            "POST",
+            "/api/my/pads",
+            &[
+                ("cookie", &cookie),
+                ("x-ajar", "1"),
+                ("content-type", "application/json"),
+            ],
+            Body::from(r#"{"name":"demo"}"#),
+        ))
+        .await;
+    assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+    let mine = [("cookie", cookie.as_str())];
+    let read = relay.call(get("/api/pad/demo", &mine)).await;
+    assert_eq!(read.json()["exists"], false, "{}", read.body);
+    let history = relay.call(get("/api/pad/demo/history", &mine)).await;
+    assert!(!history.body.contains("\"id\""), "{}", history.body);
+}
+
+#[tokio::test]
+async fn a_page_is_not_told_a_pad_begun_again_is_the_one_it_has() {
+    let relay = Relay::new("");
+    let pads = &relay.state.pads;
+    for i in 0..5 {
+        pads.write("p", &[put("a.txt", &format!("old {i}"))])
+            .unwrap();
+    }
+    let had = relay
+        .call(get("/api/pad/p", &[("x-pad-open", "1")]))
+        .await
+        .json();
+    let since = format!("5.{}", had["created_ms"]);
+    let again = [("x-pad-seq", "5"), ("x-pad-since", since.as_str())];
+    let same = relay.call(get("/api/pad/p", &again)).await;
+    assert_eq!(same.json()["unchanged"], true, "{}", same.body);
+
+    // Lapsed while the tab slept, and somebody else's since.
+    pads.set_touched("p", crate::pad::LEASE + std::time::Duration::from_secs(60));
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    pads.write("p", &[put("b.txt", "somebody else's")]).unwrap();
+    for headers in [&again[..], &again[..1]] {
+        let theirs = relay.call(get("/api/pad/p", headers)).await;
+        assert!(theirs.json().get("unchanged").is_none(), "{}", theirs.body);
+        assert!(theirs.body.contains("somebody else's"), "{}", theirs.body);
+    }
+    // At the same number of saves too.
+    for i in 0..4 {
+        pads.write("p", &[put("b.txt", &i.to_string())]).unwrap();
+    }
+    let theirs = relay.call(get("/api/pad/p", &again)).await;
+    assert_eq!(theirs.json()["seq"], 5);
+    assert!(theirs.json().get("unchanged").is_none(), "{}", theirs.body);
+}
+
+// --------------------------------------------- what the server's own faults say
+
+#[tokio::test]
+async fn a_store_that_fails_says_so_in_the_journal_and_not_to_whoever_asked() {
+    #[derive(Clone, Default)]
+    struct Journal(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Journal {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let journal = Journal::default();
+    let writer = journal.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .finish();
+    let (status, told) = tracing::subscriber::with_default(subscriber, || {
+        crate::refuse(crate::pad::Error::Io("blob 12ab: disk I/O error".into()))
+    });
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        !told.contains("blob") && told.contains("try again"),
+        "{told}"
+    );
+    let journal = String::from_utf8(journal.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        journal.contains("ERROR") && journal.contains("blob 12ab: disk I/O error"),
+        "{journal}"
+    );
+
+    // And a file whose blob is gone is a 500 in those words, not a stream
+    // that stops.
+    let relay = Relay::new("");
+    relay.state.pads.write("p", &[put("a.txt", "x")]).unwrap();
+    std::fs::remove_dir_all(relay.dir.0.join("pads").join("blobs")).unwrap();
+    let answer = relay.call(get("/api/pad/p/files/a.txt", &[])).await;
+    assert_eq!(answer.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(answer.body, told);
 }

@@ -1,6 +1,7 @@
 # The EFF large wordlist, by the Electronic Frontier Foundation, CC BY 3.0 US:
 # https://www.eff.org/dice — with the four words that contain a dash removed,
-# since a dash joins the words of a pad name. One word per line.
+# since a dash joins the words of a pad name, and 22 that read badly beside
+# two others nobody chose, on an address somebody shares. One word per line.
 abacus
 abdomen
 abdominal
@@ -752,7 +753,6 @@ bullish
 bullpen
 bullring
 bullseye
-bullwhip
 bully
 bunch
 bundle
@@ -1593,7 +1593,6 @@ decaf
 decal
 decathlon
 decay
-deceased
 deceit
 deceiver
 deceiving
@@ -2276,7 +2275,6 @@ enquirer
 enrage
 enrich
 enroll
-enslave
 ensnare
 ensure
 entail
@@ -2547,7 +2545,6 @@ fester
 festival
 festive
 festivity
-fetal
 fetch
 fever
 fiber
@@ -2662,8 +2659,6 @@ folic
 folk
 follicle
 follow
-fondling
-fondly
 fondness
 fondue
 font
@@ -3024,12 +3019,10 @@ gristle
 grit
 groggily
 groggy
-groin
 groom
 groove
 grooving
 groovy
-grope
 ground
 grouped
 grout
@@ -3106,7 +3099,6 @@ handcart
 handclap
 handclasp
 handcraft
-handcuff
 handed
 handful
 handgrip
@@ -3742,7 +3734,6 @@ livestock
 lividly
 living
 lizard
-lubricant
 lubricate
 lucid
 luckily
@@ -3773,11 +3764,7 @@ lurk
 lushly
 lushness
 luster
-lustfully
-lustily
-lustiness
 lustrous
-lusty
 luxurious
 luxury
 lying
@@ -4464,7 +4451,6 @@ panther
 pantomime
 pantry
 pants
-pantyhose
 paparazzi
 papaya
 paper
@@ -5635,7 +5621,6 @@ saturday
 sauciness
 saucy
 sauna
-savage
 savanna
 saved
 savings
@@ -6409,7 +6394,6 @@ strainer
 straining
 strangely
 stranger
-strangle
 strategic
 strategy
 stratus
@@ -6611,7 +6595,6 @@ swimmer
 swimming
 swimsuit
 swimwear
-swinger
 swinging
 swipe
 swirl
@@ -6736,7 +6719,6 @@ thirsting
 thirsty
 thirteen
 thirty
-thong
 thorn
 those
 thousand
@@ -7017,7 +6999,6 @@ uncle
 unclip
 uncloak
 unclog
-unclothed
 uncoated
 uncoiled
 uncolored
@@ -7079,7 +7060,6 @@ undocked
 undoing
 undone
 undrafted
-undress
 undrilled
 undusted
 undying
@@ -7686,7 +7666,6 @@ womankind
 womanless
 womanlike
 womanly
-womb
 woof
 wooing
 wool

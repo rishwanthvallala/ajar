@@ -90,10 +90,24 @@ pub struct Auth {
     trusted: Vec<String>,
     providers: Vec<Provider>,
     http: ureq::Agent,
+    /// A place for each callback being finished ([`FINISHING_AT_ONCE`]).
+    finishing: tokio::sync::Semaphore,
     /// Who sees /admin: `AJAR_ADMINS`, comma-separated, each an email or
     /// `provider:id`. Empty means nobody.
     admins: Vec<String>,
 }
+
+/// Sign-ins being finished at once. Each is two requests to Google or GitHub
+/// with this server's secret, on a thread that every pad's reads and saves
+/// want too, and anybody can send a callback: the cookie it is checked
+/// against is one they can write themselves. Without a limit, 560 sent
+/// together while the provider was slow held every thread there is, and an
+/// ordinary pad took 12.5 s to open (December 2026). Signing in takes well
+/// under a second, so eight is several people a second.
+const FINISHING_AT_ONCE: usize = 8;
+/// How long a callback waits for one of those places.
+const FINISHING_WAIT: std::time::Duration =
+    std::time::Duration::from_millis(if cfg!(test) { 300 } else { 5_000 });
 
 fn agent() -> ureq::Agent {
     ureq::Agent::new_with_config(
@@ -224,6 +238,7 @@ impl Auth {
             trusted,
             providers,
             http: agent(),
+            finishing: tokio::sync::Semaphore::new(FINISHING_AT_ONCE),
             admins: var("AJAR_ADMINS")
                 .unwrap_or_default()
                 .split(',')
@@ -253,8 +268,33 @@ impl Auth {
             trusted: trusted_origins(origin, ""),
             providers: Vec::new(),
             http: agent(),
+            finishing: tokio::sync::Semaphore::new(FINISHING_AT_ONCE),
             admins: Vec::new(),
         }
+    }
+
+    /// The same, with GitHub offered and played by whatever answers at `api`.
+    #[cfg(test)]
+    pub fn with_github_at(mut self, api: &str) -> Self {
+        self.providers.push(Provider {
+            id: "github",
+            client_id: "id".into(),
+            client_secret: "secret".into(),
+            authorize: format!("{api}/authorize"),
+            token: format!("{api}/token"),
+            userinfo: format!("{api}/user"),
+            scope: "read:user",
+        });
+        self
+    }
+
+    /// A place to finish a sign-in in, held until it is done with; `None`
+    /// when none came free in time.
+    pub async fn place(&self) -> Option<tokio::sync::SemaphorePermit<'_>> {
+        tokio::time::timeout(FINISHING_WAIT, self.finishing.acquire())
+            .await
+            .ok()?
+            .ok()
     }
 
     /// Providers someone can sign in with here.
@@ -288,11 +328,13 @@ impl Auth {
     /// owner's cookie along — and with it the owner's place in a private
     /// pad's room (audit B02, 17 October). So a cookie counts only from a page
     /// of ours: no `Origin` at all, which is a program rather than a page, or a
-    /// browser's same-origin read; an `Origin` we serve; or a request the
-    /// browser itself says is same-origin, which a page cannot claim — that
-    /// covers a browser that sends `Origin: null` for one of our own pages
-    /// because of its referrer policy. Anything else is answered as if
-    /// nobody were signed in, which is still whatever the pad lets anyone do.
+    /// browser's same-origin read — but not one the browser says came from
+    /// another site, as an `<img>` on that page would; an `Origin` we serve;
+    /// or a request the browser itself says is same-origin, which a page
+    /// cannot claim — that covers a browser that sends `Origin: null` for one
+    /// of our own pages because of its referrer policy. Anything else is
+    /// answered as if nobody were signed in, which is still whatever the pad
+    /// lets anyone do.
     ///
     /// With no public origin — a development relay, and most of the checks —
     /// there is nothing to compare with, and every cookie counts as it always
@@ -302,7 +344,7 @@ impl Auth {
             return true;
         }
         let Some(origin) = origin else {
-            return true;
+            return matches!(fetch_site, None | Some("none" | "same-origin"));
         };
         let origin = origin.trim().trim_end_matches('/').to_ascii_lowercase();
         self.trusted.contains(&origin) || fetch_site == Some("same-origin")
@@ -554,6 +596,12 @@ mod tests {
         assert!(auth.trusts_cookie_from(Some("https://ajar.rishwanth.dev"), Some("same-site")));
         // No Origin: a program, or a browser's same-origin read.
         assert!(auth.trusts_cookie_from(None, None));
+        assert!(auth.trusts_cookie_from(None, Some("same-origin")));
+        // An address typed or opened from a bookmark.
+        assert!(auth.trusts_cookie_from(None, Some("none")));
+        // An `<img>` or a script tag sends no Origin, wherever it is.
+        assert!(!auth.trusts_cookie_from(None, Some("same-site")));
+        assert!(!auth.trusts_cookie_from(None, Some("cross-site")));
         // The preview origin is the same site and still not ours.
         assert!(!auth.trusts_cookie_from(Some("https://preview.rishwanth.dev"), Some("same-site")));
         assert!(!auth.trusts_cookie_from(Some("https://preview.rishwanth.dev"), None));

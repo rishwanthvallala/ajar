@@ -38,10 +38,20 @@ pub fn kind_of(method: &Method, path: &str) -> usize {
         return 4;
     }
     if let Some(rest) = path.strip_prefix("/api/pad/") {
-        // A pad itself, not its history or its last run.
-        if !rest.contains('/') {
-            return if method == Method::PUT { 1 } else { 0 };
+        // A pad itself, or its files one at a time (http_files.rs), not its
+        // history or its last run.
+        let part = rest.split_once('/').map(|(_, part)| part);
+        if part.is_none_or(|p| p == "files" || p.starts_with("files/")) {
+            return if method == Method::PUT || method == Method::DELETE {
+                1
+            } else {
+                0
+            };
         }
+    }
+    // A link's preview reads the pad it is of.
+    if path.starts_with("/api/unfurl/") {
+        return 0;
     }
     if path == "/api/me" || path.starts_with("/api/my/") || path.starts_with("/auth/") {
         return 2;
@@ -224,6 +234,12 @@ mod tests {
         assert_eq!(kind_of(&Method::GET, "/api/pad/some-pad"), 0);
         assert_eq!(kind_of(&Method::PUT, "/api/pad/some-pad"), 1);
         assert_eq!(kind_of(&Method::GET, "/api/pad/some-pad/history"), 3);
+        // A program's, a file at a time.
+        assert_eq!(kind_of(&Method::GET, "/api/pad/some-pad/files"), 0);
+        assert_eq!(kind_of(&Method::GET, "/api/pad/some-pad/files/a/b.py"), 0);
+        assert_eq!(kind_of(&Method::PUT, "/api/pad/some-pad/files/a.py"), 1);
+        assert_eq!(kind_of(&Method::DELETE, "/api/pad/some-pad/files/a.py"), 1);
+        assert_eq!(kind_of(&Method::GET, "/api/unfurl/some-pad"), 0);
         assert_eq!(kind_of(&Method::GET, "/api/me"), 2);
         assert_eq!(kind_of(&Method::POST, "/api/my/pads"), 2);
         assert_eq!(kind_of(&Method::GET, "/auth/github/callback"), 2);

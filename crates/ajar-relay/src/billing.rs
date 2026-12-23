@@ -10,14 +10,15 @@
 //! `/api/billing/return` with Razorpay's signature, and Razorpay tells
 //! `/api/billing/webhook` as well; whichever arrives first credits the
 //! payment, and the other finds it done. One that neither reached — the tab
-//! closed, no webhook set up — is asked after when its owner next looks.
+//! closed, no webhook set up — is asked after when its owner next looks, and
+//! hourly once its link has expired, until Razorpay says how it ended.
 //!
 //! Not a subscription: nothing is taken again by itself. A payment adds its
 //! days to whatever the account has left (`users.paid_until`), and the
 //! account is on the paid plan until then (`Accounts::standing`).
 
 use base64::Engine;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, ToSql};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -42,9 +43,13 @@ pub const AHEAD_DAYS: i64 = 365;
 /// How often an unfinished payment is asked after at Razorpay, at most.
 const CHECK_EVERY: i64 = 5;
 
-/// How long after it began an unfinished payment is still asked after. The
-/// link has expired long before; Razorpay's own answer is in by then.
-const CHECK_FOR: i64 = 24 * 60 * 60;
+/// How many unfinished payments the relay asks after in its hourly round,
+/// those asked longest ago first.
+const CHECKED_A_ROUND: usize = 50;
+
+/// How long a payment without its link yet is one Razorpay is still being
+/// asked for: past [`RAZORPAY_TIMEOUT`], the relay went down while it asked.
+const STARTING_SECS: i64 = 20;
 
 const DAY: i64 = 24 * 60 * 60;
 
@@ -122,6 +127,19 @@ pub struct Recorded {
     pub payment: Payment,
 }
 
+/// What came of a wish to pay.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Begin {
+    /// Recorded, and Razorpay is to be asked for its link.
+    Begun,
+    /// One begun before is still open: pay that one.
+    Open { reference: String, url: String },
+    /// Another press got here first, and Razorpay is making its link now.
+    Starting,
+    /// [`BEGUN_AN_HOUR`] already.
+    TooMany,
+}
+
 /// What crediting a payment did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Credit {
@@ -165,56 +183,78 @@ pub fn extended(until: Option<i64>, days: u32, now: i64) -> i64 {
     until.unwrap_or(0).max(now) + i64::from(days) * DAY
 }
 
+/// A payment of this account's begun at `price` and still open long enough
+/// to be finished: offered again, rather than a second link.
+fn open_payment(
+    db: &Connection,
+    user: i64,
+    price: Price,
+    now: i64,
+) -> rusqlite::Result<Option<Payment>> {
+    db.query_row(
+        &format!(
+            "SELECT {COLUMNS} FROM payments
+             WHERE user_id = ?1 AND status = 'created' AND link_url IS NOT NULL
+               AND expires > ?2 AND amount = ?3 AND currency = ?4 AND days = ?5
+             ORDER BY created DESC LIMIT 1"
+        ),
+        params![
+            user,
+            now + REUSE_MARGIN,
+            price.amount as i64,
+            price.currency,
+            price.days
+        ],
+        payment_row,
+    )
+    .optional()
+}
+
+/// How many payments this account has begun since `since`, made or not.
+fn payments_begun(db: &Connection, user: i64, since: i64) -> rusqlite::Result<usize> {
+    let n: i64 = db.query_row(
+        "SELECT COUNT(*) FROM payments WHERE user_id = ?1 AND created >= ?2",
+        params![user, since],
+        |r| r.get(0),
+    )?;
+    Ok(n as usize)
+}
+
 impl Accounts {
-    /// A payment of this account's begun at `price` and still open long
-    /// enough to be finished: offered again, rather than a second link.
-    pub fn open_payment(
-        &self,
-        user: i64,
-        price: Price,
-        now: i64,
-    ) -> Result<Option<Payment>, AccountError> {
-        let db = self.db.lock();
-        Ok(db
-            .query_row(
-                &format!(
-                    "SELECT {COLUMNS} FROM payments
-                     WHERE user_id = ?1 AND status = 'created' AND link_url IS NOT NULL
-                       AND expires > ?2 AND amount = ?3 AND currency = ?4 AND days = ?5
-                     ORDER BY created DESC LIMIT 1"
-                ),
-                params![
-                    user,
-                    now + REUSE_MARGIN,
-                    price.amount as i64,
-                    price.currency,
-                    price.days
-                ],
-                payment_row,
-            )
-            .optional()?)
-    }
-
-    /// How many payments this account has begun since `since`, made or not.
-    pub fn payments_begun(&self, user: i64, since: i64) -> Result<usize, AccountError> {
-        let db = self.db.lock();
-        let n: i64 = db.query_row(
-            "SELECT COUNT(*) FROM payments WHERE user_id = ?1 AND created >= ?2",
-            params![user, since],
-            |r| r.get(0),
-        )?;
-        Ok(n as usize)
-    }
-
-    /// A payment, before Razorpay has been asked for its link.
+    /// Begin a payment, before Razorpay has been asked for its link — or
+    /// say why not to, all in one look at the account's payments. Looked up
+    /// one after another, thirty presses at once each found none open and
+    /// none begun, and made ten links.
     pub fn begin_payment(
         &self,
         user: i64,
         reference: &str,
         price: Price,
         now: i64,
-    ) -> Result<(), AccountError> {
-        self.db.lock().execute(
+    ) -> Result<Begin, AccountError> {
+        let mut db = self.db.lock();
+        let tx = db.transaction()?;
+        if let Some(Payment {
+            reference,
+            url: Some(url),
+            ..
+        }) = open_payment(&tx, user, price, now)?
+        {
+            return Ok(Begin::Open { reference, url });
+        }
+        let starting: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM payments
+             WHERE user_id = ?1 AND status = 'created' AND link_id IS NULL AND created > ?2)",
+            params![user, now - STARTING_SECS],
+            |r| r.get(0),
+        )?;
+        if starting {
+            return Ok(Begin::Starting);
+        }
+        if payments_begun(&tx, user, now - 3600)? >= BEGUN_AN_HOUR {
+            return Ok(Begin::TooMany);
+        }
+        tx.execute(
             "INSERT INTO payments (user_id, reference, amount, currency, days, status, created, expires)
              VALUES (?1, ?2, ?3, ?4, ?5, 'created', ?6, ?7)",
             params![
@@ -227,7 +267,8 @@ impl Accounts {
                 now + LINK_SECS
             ],
         )?;
-        Ok(())
+        tx.commit()?;
+        Ok(Begin::Begun)
     }
 
     /// Razorpay made its link.
@@ -351,24 +392,46 @@ impl Accounts {
     }
 
     /// An account's unfinished payments that are due to be asked after at
-    /// Razorpay — reference and link id — each marked asked as it is
-    /// handed out, so two looks at once do not both ask.
+    /// Razorpay: reference and link id. However long ago they began: a
+    /// payment stopped being asked after a day later, and money that had
+    /// come in for one, unheard of until then, never counted.
     pub fn payments_to_check(
         &self,
         user: i64,
         now: i64,
     ) -> Result<Vec<(String, String)>, AccountError> {
+        self.to_ask(
+            "user_id = ?1 AND checked <= ?2 ORDER BY created DESC LIMIT 3",
+            &[&user, &(now - CHECK_EVERY)],
+            now,
+        )
+    }
+
+    /// Anybody's, once their links can no longer be paid: Razorpay knows how
+    /// each ended, and whoever began it may not be back to have it asked.
+    pub fn payments_never_heard_of(&self, now: i64) -> Result<Vec<(String, String)>, AccountError> {
+        self.to_ask(
+            "expires <= ?1 AND checked <= ?2 ORDER BY checked, created LIMIT ?3",
+            &[&now, &(now - CHECK_EVERY), &(CHECKED_A_ROUND as i64)],
+            now,
+        )
+    }
+
+    /// The unfinished payments of which `which` is true, each marked asked as
+    /// it is handed out, so two looks at once do not both ask.
+    fn to_ask(
+        &self,
+        which: &str,
+        with: &[&dyn ToSql],
+        now: i64,
+    ) -> Result<Vec<(String, String)>, AccountError> {
         let db = self.db.lock();
         let due: Vec<(String, String)> = {
-            let mut q = db.prepare(
+            let mut q = db.prepare(&format!(
                 "SELECT reference, link_id FROM payments
-                 WHERE user_id = ?1 AND status = 'created' AND link_id IS NOT NULL
-                   AND created > ?2 AND checked <= ?3
-                 ORDER BY created DESC LIMIT 3",
-            )?;
-            let rows = q.query_map(params![user, now - CHECK_FOR, now - CHECK_EVERY], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })?;
+                 WHERE status = 'created' AND link_id IS NOT NULL AND {which}"
+            ))?;
+            let rows = q.query_map(with, |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect::<Result<_, _>>()?
         };
         for (reference, _) in &due {
@@ -460,7 +523,7 @@ pub fn plain_id(id: &str) -> bool {
 
 // ------------------------------------------------------------- Razorpay
 
-/// How long a request to Razorpay may take. The page waits on it.
+/// How long a request to Razorpay may take. Beginning a payment waits on it.
 const RAZORPAY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Razorpay's API, with this relay's keys. Configured from the environment,
@@ -504,9 +567,6 @@ pub struct LinkRequest<'a> {
     pub expire_by: i64,
     pub callback: &'a str,
     pub description: &'a str,
-    pub name: &'a str,
-    pub email: Option<&'a str>,
-    pub account: i64,
 }
 
 impl Razorpay {
@@ -554,11 +614,10 @@ impl Razorpay {
     }
 
     /// A link for one payment, which takes UPI and nothing else. Blocking.
+    ///
+    /// It says nothing of who is paying: Razorpay's page shows a link's
+    /// customer to whoever opens it, and the link is all it takes to open.
     pub fn create_link(&self, req: &LinkRequest) -> Result<Link, String> {
-        let mut customer = serde_json::json!({ "name": req.name });
-        if let Some(email) = req.email {
-            customer["email"] = email.into();
-        }
         let body = serde_json::json!({
             "amount": req.price.amount,
             "currency": req.price.currency,
@@ -566,11 +625,12 @@ impl Razorpay {
             "expire_by": req.expire_by,
             "reference_id": req.reference,
             "description": req.description,
-            "customer": customer,
             // The page says what happens next; Razorpay sends nothing.
             "notify": { "sms": false, "email": false },
             "reminder_enable": false,
-            "notes": { "account": req.account.to_string() },
+            // Ours, which names nobody by itself and is never another's; an
+            // account's id is the next account's once its own is deleted.
+            "notes": { "reference": req.reference },
             "callback_url": req.callback,
             "callback_method": "get",
             // UPI only. Razorpay's page offers what this leaves on.
@@ -823,22 +883,23 @@ mod tests {
 
         a.begin_payment(ana, "ajar-one", price, now).unwrap();
         assert_eq!(
-            a.open_payment(ana, price, now).unwrap(),
+            open_payment(&a.db.lock(), ana, price, now).unwrap(),
             None,
             "no link yet"
         );
         a.payment_linked("ajar-one", "plink_1", "https://rzp.io/i/1")
             .unwrap();
-        let open = a.open_payment(ana, price, now).unwrap().unwrap();
+        let open = open_payment(&a.db.lock(), ana, price, now)
+            .unwrap()
+            .unwrap();
         assert_eq!(open.url.as_deref(), Some("https://rzp.io/i/1"));
         assert_eq!(
-            a.open_payment(ana, Price::inr(149, 30), now).unwrap(),
+            open_payment(&a.db.lock(), ana, Price::inr(149, 30), now).unwrap(),
             None,
             "a link at another price is not offered"
         );
         assert_eq!(
-            a.open_payment(ana, price, now + LINK_SECS - REUSE_MARGIN + 1)
-                .unwrap(),
+            open_payment(&a.db.lock(), ana, price, now + LINK_SECS - REUSE_MARGIN + 1).unwrap(),
             None,
             "nor one about to expire"
         );
@@ -866,7 +927,7 @@ mod tests {
         assert_eq!(standing.paid_until, Some(until));
         assert!(!standing.listed);
         assert_eq!(
-            a.open_payment(ana, price, now).unwrap(),
+            open_payment(&a.db.lock(), ana, price, now).unwrap(),
             None,
             "paid is not open"
         );
@@ -906,6 +967,7 @@ mod tests {
         a.begin_payment(ana, "ajar-one", price, now).unwrap();
         // Not asked after before Razorpay has made its link.
         assert!(a.payments_to_check(ana, now).unwrap().is_empty());
+        assert!(a.payments_never_heard_of(now + 2 * DAY).unwrap().is_empty());
         a.payment_linked("ajar-one", "plink_1", "https://rzp.io/i/1")
             .unwrap();
         assert_eq!(
@@ -920,11 +982,29 @@ mod tests {
             a.payments_to_check(ana, now + CHECK_EVERY).unwrap().len(),
             1
         );
-        assert_eq!(a.payments_begun(ana, now - 3600).unwrap(), 1);
+        assert_eq!(payments_begun(&a.db.lock(), ana, now - 3600).unwrap(), 1);
+        // For as long as Razorpay has not said: by its owner's next look,
+        // however late that is, and by the relay itself once the link is over.
+        assert_eq!(a.payments_to_check(ana, now + 40 * DAY).unwrap().len(), 1);
+        assert!(a
+            .payments_never_heard_of(now + LINK_SECS - 1)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            a.payments_never_heard_of(now + 80 * DAY).unwrap(),
+            vec![("ajar-one".to_string(), "plink_1".to_string())]
+        );
+        assert!(
+            a.payments_never_heard_of(now + 80 * DAY + 1)
+                .unwrap()
+                .is_empty(),
+            "not again at once"
+        );
 
         a.payment_ended("ajar-one", EXPIRED).unwrap();
+        assert!(a.payments_to_check(ana, now + 90 * DAY).unwrap().is_empty());
         assert!(a
-            .payments_to_check(ana, now + 2 * CHECK_EVERY)
+            .payments_never_heard_of(now + 90 * DAY)
             .unwrap()
             .is_empty());
         assert_eq!(a.payments_of(ana).unwrap()[0].status, EXPIRED);
@@ -938,6 +1018,52 @@ mod tests {
             a.payments_of(ana).unwrap()[0].status,
             PAID,
             "paid stays paid"
+        );
+    }
+
+    #[test]
+    fn one_payment_is_begun_at_a_time_and_five_in_an_hour() {
+        let (_dir, a) = accounts();
+        let ana = a.sign_in("github", "1", None, "ana").unwrap().id;
+        let price = Price::inr(99, 30);
+        let now = crate::accounts::now();
+        assert_eq!(
+            a.begin_payment(ana, "ajar-0", price, now).unwrap(),
+            Begin::Begun
+        );
+        // A second press, before Razorpay has answered the first.
+        assert_eq!(
+            a.begin_payment(ana, "ajar-1", price, now).unwrap(),
+            Begin::Starting
+        );
+        a.payment_linked("ajar-0", "plink_0", "https://rzp.io/i/0")
+            .unwrap();
+        assert_eq!(
+            a.begin_payment(ana, "ajar-1", price, now).unwrap(),
+            Begin::Open {
+                reference: "ajar-0".into(),
+                url: "https://rzp.io/i/0".into()
+            }
+        );
+        assert_eq!(a.payments_of(ana).unwrap().len(), 1);
+        // One whose link never came, the relay having gone down, is not
+        // waited for past the time Razorpay had to answer in.
+        a.payment_ended("ajar-0", CANCELLED).unwrap();
+        for n in 1..BEGUN_AN_HOUR as i64 {
+            let at = now + n * (STARTING_SECS + 1);
+            assert_eq!(
+                a.begin_payment(ana, &format!("ajar-{n}"), price, at)
+                    .unwrap(),
+                Begin::Begun
+            );
+        }
+        assert_eq!(
+            a.begin_payment(ana, "ajar-9", price, now + 200).unwrap(),
+            Begin::TooMany
+        );
+        assert_eq!(
+            a.begin_payment(ana, "ajar-9", price, now + 3700).unwrap(),
+            Begin::Begun
         );
     }
 

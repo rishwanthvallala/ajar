@@ -177,6 +177,48 @@ impl Session {
         self.host.is_none() && self.guests.is_empty()
     }
 
+    /// Whether `tx` is the socket `participant` is here on. By the socket and
+    /// not only the number: a host that took its place back keeps its number,
+    /// and guests' and peers' start again when a session of the same name is
+    /// made again, while a socket put out of the last one may still be open.
+    pub fn holds(&self, participant: &Participant, tx: &Tx) -> bool {
+        let conn = match participant.role {
+            Role::Host => self.host.as_ref(),
+            Role::Guest | Role::Peer => self.guests.get(&participant.id),
+        };
+        conn.is_some_and(|c| c.participant.id == participant.id && c.tx.same(tx))
+    }
+
+    /// Take somebody out, and tell whoever is left. `None` when they are not
+    /// here. The two together, under the one lock a newcomer's welcome is
+    /// written under: apart, a page arriving between them was told of a leave
+    /// first and then given a list with the leaver in it, and showed somebody
+    /// who was not there until it next reconnected.
+    fn remove(&mut self, pid: u32) -> Option<Conn> {
+        let conn = self.guests.remove(&pid)?;
+        self.owners.remove(&pid);
+        self.passes.remove(&pid);
+        let left = ajar_proto::Control::Left {
+            participant_id: pid,
+        };
+        if let Ok(f) =
+            ajar_proto::Frame::json(ajar_proto::Channel::Control, ajar_proto::TARGET_ALL, &left)
+        {
+            let bytes = Bytes::from(f.encode());
+            self.send_host(&bytes);
+            self.send_all_guests(&bytes);
+        }
+        Some(conn)
+    }
+
+    /// The session is over: everyone in it is told why, and their sockets
+    /// close once they have been.
+    fn end(&self, notice: &Bytes) {
+        for c in self.guests.values() {
+            c.tx.finish(notice.clone());
+        }
+    }
+
     pub fn send_one(&self, id: u32, bytes: &Bytes) {
         if let Some(c) = self.guests.get(&id) {
             let _ = c.tx.send(bytes.clone());
@@ -318,11 +360,17 @@ impl Registry {
         // Recorded on every handshake for the same reason as the lock: after a
         // relay restart a guest must still learn which version it is talking to.
         entry.host_protocol = protocol;
-        for hash in admitted.iter().filter_map(|h| decode_hex(h)) {
-            if entry.admitted.len() >= MAX_ADMITTED {
-                break;
-            }
-            entry.admitted.insert(hash);
+        // Only for a session this relay does not know. One it kept, it let
+        // everybody in to itself, and knows who was kicked; what the agent
+        // vouches for is what its guests told it, and one who had told it a
+        // second secret got back into a locked session with that, kicked, the
+        // next time the agent reconnected.
+        if created {
+            entry.admitted = admitted
+                .iter()
+                .filter_map(|h| decode_hex(h))
+                .take(MAX_ADMITTED)
+                .collect();
         }
         let participant = Participant {
             id: 1,
@@ -461,8 +509,7 @@ impl Registry {
         let Some(mut s) = self.sessions.get_mut(id) else {
             return false;
         };
-        s.owners.remove(&pid);
-        match s.guests.remove(&pid) {
+        match s.remove(pid) {
             Some(conn) => {
                 conn.tx.finish(notice);
                 true
@@ -471,26 +518,37 @@ impl Registry {
         }
     }
 
+    /// Whether an agent's session is open under this name: its room is that
+    /// session's for as long as it lasts, so a pad made there could not have it.
+    pub fn hosted(&self, id: &str) -> bool {
+        self.sessions
+            .get(id)
+            .is_some_and(|s| s.shape == Shape::Hosted)
+    }
+
     /// True when this id is already in use, whatever its shape.
     pub fn exists(&self, id: &str) -> bool {
         self.sessions.contains_key(id)
     }
 
-    /// A peer left. The session goes when the last one does — there is no
-    /// grace period, because there is nothing running to come back to and the
-    /// files are not kept here.
-    pub fn drop_peer(&self, id: &str, pid: u32) {
-        let empty = match self.sessions.get_mut(id) {
-            Some(mut s) => {
-                s.guests.remove(&pid);
-                s.owners.remove(&pid);
-                s.is_empty()
+    /// A guest's or a peer's socket ended. If it was still theirs, they have
+    /// left, and the others hear so; one already put out has nothing left to
+    /// take with it, and its number may be somebody else's by now.
+    ///
+    /// A guest's secret stays admitted: leaving is not being kicked, and a
+    /// blip looks exactly like leaving. A peer session goes when its last
+    /// peer does — there is no grace period, because there is nothing running
+    /// to come back to and the files are not kept here. Whether it was the
+    /// last is asked as the session is removed: asked before, somebody who
+    /// came in between lost the room they had just been let into.
+    pub fn leave(&self, id: &str, participant: &Participant, tx: &Tx) {
+        if let Some(mut s) = self.sessions.get_mut(id) {
+            if s.holds(participant, tx) {
+                s.remove(participant.id);
             }
-            None => return,
-        };
-        if empty {
-            self.sessions.remove(id);
         }
+        self.sessions
+            .remove_if(id, |_, s| s.shape == Shape::Peer && s.is_empty());
     }
 
     /// Close every peer in a pad's room — or every one but its owners — after
@@ -512,7 +570,7 @@ impl Registry {
             .filter(|pid| everyone || !s.owners.contains_key(pid))
             .collect();
         for pid in &leaving {
-            if let Some(conn) = s.guests.remove(pid) {
+            if let Some(conn) = s.remove(*pid) {
                 conn.tx.finish(notice.clone());
             }
         }
@@ -533,8 +591,7 @@ impl Registry {
                 .map(|(pid, _)| *pid)
                 .collect();
             for pid in leaving {
-                s.owners.remove(&pid);
-                if let Some(conn) = s.guests.remove(&pid) {
+                if let Some(conn) = s.remove(pid) {
                     conn.tx.finish(notice.clone());
                     closed += 1;
                 }
@@ -587,35 +644,14 @@ impl Registry {
         self.sessions.get(id).map(|s| f(&s))
     }
 
-    /// Whether this socket still owns a participant entry. Kicking removes
-    /// that entry first; the next frame from the old socket then closes it
-    /// without granting one last action.
     /// Whether this socket is still the one the session knows `participant`
-    /// by. A replaced host socket keeps the host's id, and must not keep
-    /// speaking with it.
+    /// by. Kicking removes the entry first, so the next frame from the old
+    /// socket closes it without granting one last action; and a replaced host
+    /// socket keeps the host's id, and must not keep speaking with it.
     pub fn holds(&self, id: &str, participant: &Participant, tx: &Tx) -> bool {
         self.sessions
             .get(id)
-            .is_some_and(|s| match participant.role {
-                Role::Host => s
-                    .host
-                    .as_ref()
-                    .is_some_and(|h| h.participant.id == participant.id && h.tx.same(tx)),
-                Role::Guest | Role::Peer => s.guests.contains_key(&participant.id),
-            })
-    }
-
-    #[cfg(test)]
-    pub fn contains_participant(&self, id: &str, participant: &Participant) -> bool {
-        self.sessions
-            .get(id)
-            .is_some_and(|s| match participant.role {
-                Role::Host => s
-                    .host
-                    .as_ref()
-                    .is_some_and(|h| h.participant.id == participant.id),
-                Role::Guest | Role::Peer => s.guests.contains_key(&participant.id),
-            })
+            .is_some_and(|s| s.holds(participant, tx))
     }
 
     /// Seal or unseal a session. Returns the new state, or `None` if the
@@ -668,15 +704,6 @@ impl Registry {
         }
     }
 
-    pub fn drop_guest(&self, id: &str, pid: u32) {
-        if let Some(mut s) = self.sessions.get_mut(id) {
-            s.guests.remove(&pid);
-            // Their secret stays admitted: leaving is not being kicked, and
-            // a blip looks exactly like leaving.
-            s.passes.remove(&pid);
-        }
-    }
-
     /// Revoke membership and close the participant's socket after a final
     /// control notice has drained.
     pub fn kick_guest(&self, id: &str, pid: u32, notice: Vec<u8>) -> bool {
@@ -685,7 +712,7 @@ impl Registry {
             if let Some(pass) = s.passes.remove(&pid) {
                 s.admitted.remove(&pass);
             }
-            s.guests.remove(&pid)
+            s.remove(pid)
         });
         let Some(conn) = conn else { return false };
         conn.tx.finish(notice);
@@ -693,34 +720,49 @@ impl Registry {
     }
 
     /// The host's socket ended — if it is still the host's socket. One that
-    /// was replaced by the agent reconnecting says nothing about the session.
-    pub fn host_gone_from(&self, id: &str, why: HostExit, notice: &[u8], tx: &Tx) {
-        let current = self
-            .sessions
-            .get(id)
-            .is_some_and(|s| s.host.as_ref().is_some_and(|h| h.tx.same(tx)));
-        if current {
-            self.host_gone(id, why, notice);
-        }
+    /// was replaced by the agent reconnecting says nothing about the session,
+    /// and `false` is returned for it. `Deliberate` tears the session down
+    /// now; `Dropped` starts the grace period and tells guests to hold on.
+    pub fn host_gone_from(&self, id: &str, why: HostExit, notice: &[u8], tx: &Tx) -> bool {
+        self.host_gone_if(id, why, notice, |s| {
+            s.host.as_ref().is_some_and(|h| h.tx.same(tx))
+        })
     }
 
-    /// The host's socket ended. `Deliberate` tears the session down now;
-    /// `Dropped` starts the grace period and tells guests to hold on.
+    /// The host gone, whichever socket it was on.
+    #[cfg(test)]
     pub fn host_gone(&self, id: &str, why: HostExit, notice: &[u8]) {
+        self.host_gone_if(id, why, notice, |_| true);
+    }
+
+    /// Whether it is still so is asked under the lock the change is made
+    /// under: an agent reconnecting between the two was marked away, or had
+    /// its session removed, by the end of the socket it had just replaced.
+    fn host_gone_if(
+        &self,
+        id: &str,
+        why: HostExit,
+        notice: &[u8],
+        still: impl Fn(&Session) -> bool,
+    ) -> bool {
         let notice = &Bytes::copy_from_slice(notice);
         match why {
-            HostExit::Deliberate => {
-                if let Some((_, session)) = self.sessions.remove(id) {
-                    session.send_all_guests(notice);
+            HostExit::Deliberate => match self.sessions.remove_if(id, |_, s| still(s)) {
+                Some((_, session)) => {
+                    session.end(notice);
+                    true
                 }
-            }
-            HostExit::Dropped => {
-                if let Some(mut s) = self.sessions.get_mut(id) {
+                None => false,
+            },
+            HostExit::Dropped => match self.sessions.get_mut(id) {
+                Some(mut s) if still(&s) => {
                     s.host = None;
                     s.host_left_at = Some(Instant::now());
                     s.send_all_guests(notice);
+                    true
                 }
-            }
+                _ => false,
+            },
         }
     }
 
@@ -728,18 +770,22 @@ impl Registry {
     /// the caller can log them.
     pub fn reap(&self, grace: Duration, notice: &[u8]) -> Vec<String> {
         let notice = &Bytes::copy_from_slice(notice);
-        let expired: Vec<String> = self
+        let expired = |s: &Session| s.host_left_at.is_some_and(|t| t.elapsed() > grace);
+        let mut ids: Vec<String> = self
             .sessions
             .iter()
-            .filter(|s| s.host_left_at.is_some_and(|t| t.elapsed() > grace))
+            .filter(|s| expired(s))
             .map(|s| s.key().clone())
             .collect();
-        for id in &expired {
-            if let Some((_, session)) = self.sessions.remove(id) {
-                session.send_all_guests(notice);
+        // Asked again as each is removed: a host may have come back since.
+        ids.retain(|id| match self.sessions.remove_if(id, |_, s| expired(s)) {
+            Some((_, session)) => {
+                session.end(notice);
+                true
             }
-        }
-        expired
+            None => false,
+        });
+        ids
     }
 }
 
@@ -870,9 +916,9 @@ mod tests {
         let (h, _rh) = tx();
         r.open("s", h).unwrap();
         let (a, _ra) = tx();
-        let ana = r.join_with("s", a, Some("ana-secret")).unwrap();
+        let ana = r.join_with("s", a.clone(), Some("ana-secret")).unwrap();
         r.set_locked("s", true);
-        r.drop_guest("s", ana.id); // a blip
+        r.leave("s", &ana, &a); // a blip
         let (b, _rb) = tx();
         assert!(
             r.join_with("s", b, Some("ana-secret")).is_ok(),
@@ -1140,12 +1186,12 @@ mod tests {
         let r = Registry::new();
         let (a, _ra) = tx();
         let (b, _rb) = tx();
-        let (first, _) = r.join_peer("s", a, None).unwrap();
-        let (second, _) = r.join_peer("s", b, None).unwrap();
+        let (first, _) = r.join_peer("s", a.clone(), None).unwrap();
+        let (second, _) = r.join_peer("s", b.clone(), None).unwrap();
 
-        r.drop_peer("s", first.id);
+        r.leave("s", &first, &a);
         assert!(r.exists("s"), "one peer left, the room should stand");
-        r.drop_peer("s", second.id);
+        r.leave("s", &second, &b);
         assert!(!r.exists("s"), "an empty peer session should be forgotten");
     }
 
@@ -1282,10 +1328,146 @@ mod tests {
         let (host, _rh) = tx();
         let (guest, _rg) = tx();
         r.open("s", host).unwrap();
-        let participant = r.join("s", guest).unwrap();
-        assert!(r.contains_participant("s", &participant));
-        r.drop_guest("s", participant.id);
-        assert!(!r.contains_participant("s", &participant));
+        let participant = r.join("s", guest.clone()).unwrap();
+        assert!(r.holds("s", &participant, &guest));
+        r.leave("s", &participant, &guest);
+        assert!(!r.holds("s", &participant, &guest));
+    }
+
+    #[test]
+    fn a_number_given_again_is_not_the_old_socket_s() {
+        // Numbers start again with a session of the same name, and a guest
+        // was known by theirs alone: an old socket's frames were the new
+        // guest's, and its end put them out.
+        let r = Registry::new();
+        let (h, _rh) = tx();
+        let (old, _ro) = tx();
+        r.open("s", h.clone()).unwrap();
+        let before = r.join("s", old.clone()).unwrap();
+        assert!(r.kick_guest("s", before.id, Vec::new()));
+        assert!(r.host_gone_from("s", HostExit::Deliberate, b"", &h));
+
+        let (h, mut rh) = tx();
+        let (new, mut rn) = tx();
+        r.open("s", h).unwrap();
+        let after = r.join("s", new.clone()).unwrap();
+        assert_eq!(before.id, after.id);
+        assert!(!r.holds("s", &before, &old) && r.holds("s", &after, &new));
+        r.leave("s", &before, &old);
+        assert!(r.holds("s", &after, &new));
+        assert!(
+            rh.try_next().is_none() && rn.try_next().is_none(),
+            "nobody left"
+        );
+
+        // And in a pad's room.
+        let (old, _ro) = tx();
+        let (before, _) = r.join_peer("pad", old.clone(), None).unwrap();
+        assert_eq!(r.evict_peers("pad", true, Vec::new()), 1);
+        r.leave("pad", &before, &old);
+        assert!(!r.exists("pad"), "a room emptied by its owner stays");
+        let (new, _rn) = tx();
+        let (after, _) = r.join_peer("pad", new.clone(), None).unwrap();
+        assert_eq!(before.id, after.id);
+        assert!(!r.holds("pad", &before, &old));
+        r.leave("pad", &before, &old);
+        assert!(r.holds("pad", &after, &new));
+    }
+
+    #[test]
+    fn a_host_that_came_back_is_neither_marked_away_nor_reaped() {
+        let r = Registry::new();
+        let (old, _ro) = tx();
+        let key = Some("k");
+        let v = ajar_proto::PROTOCOL_VERSION;
+        r.open_locked("s", old.clone(), false, v, key).unwrap();
+        let (new, _rn) = tx();
+        r.open_locked("s", new, false, v, key).unwrap();
+        for why in [HostExit::Dropped, HostExit::Deliberate] {
+            assert!(!r.host_gone_from("s", why, b"", &old));
+        }
+        assert!(r.reap(Duration::ZERO, b"").is_empty());
+        assert_eq!(r.with("s", |s| s.host_left_at.is_none()), Some(true));
+    }
+
+    #[test]
+    fn nobody_loses_the_room_they_have_just_come_into() {
+        // Asked whether it was empty, or its host still away, and removed
+        // after: somebody in between was in a room that no longer existed.
+        let r = Registry::new();
+        let key = Some("k");
+        let v = ajar_proto::PROTOCOL_VERSION;
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    for _ in 0..5_000 {
+                        let (t, _r) = tx();
+                        let (me, _) = r.join_peer("pad", t.clone(), None).unwrap();
+                        assert!(r.holds("pad", &me, &t), "the last to leave took it");
+                        r.leave("pad", &me, &t);
+                    }
+                });
+            }
+            let host = s.spawn(|| {
+                for _ in 0..5_000 {
+                    let (t, _r) = tx();
+                    let (me, _) = r.open_locked("s", t.clone(), false, v, key).unwrap();
+                    assert!(r.holds("s", &me, &t), "reaped as its host came back");
+                    r.host_gone("s", HostExit::Dropped, b"");
+                }
+            });
+            while !host.is_finished() {
+                r.reap(Duration::ZERO, b"");
+            }
+        });
+        assert!(!r.exists("pad"));
+    }
+
+    #[test]
+    fn an_agent_vouches_only_for_a_session_the_relay_does_not_know() {
+        // It vouches for what its guests tell it. One who had told it a
+        // second secret was kicked, and was back in the locked session with
+        // that one the next time the agent reconnected.
+        let r = Registry::new();
+        let v = ajar_proto::PROTOCOL_VERSION;
+        let hash = |secret: &[u8]| -> String {
+            Sha256::digest(secret)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        };
+        let vouched = [hash(b"hers"), hash(b"her-second")];
+        let (h, _rh) = tx();
+        r.open_hosted("s", h, true, v, Some("k"), &vouched[..1])
+            .unwrap();
+        let (g, _rg) = tx();
+        let guest = r.join_with("s", g, Some("hers")).unwrap();
+        assert!(r.kick_guest("s", guest.id, Vec::new()));
+        r.host_gone("s", HostExit::Dropped, b"");
+        let (h, _rh) = tx();
+        r.open_hosted("s", h, true, v, Some("k"), &vouched).unwrap();
+        for secret in ["hers", "her-second"] {
+            let (g, _rg) = tx();
+            assert_eq!(
+                r.join_with("s", g, Some(secret)).err(),
+                Some(JoinError::Locked),
+                "{secret}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_that_ends_closes_its_guests_once_they_have_heard() {
+        let r = Registry::new();
+        let (h, _rh) = tx();
+        let (g, mut rg) = tx();
+        r.open("s", h).unwrap();
+        r.join("s", g.clone()).unwrap();
+        r.host_gone("s", HostExit::Dropped, b"away");
+        assert_eq!(r.reap(Duration::ZERO, b"over").len(), 1);
+        assert_eq!(rg.try_next().as_deref(), Some(&b"away"[..]));
+        assert_eq!(rg.try_next().as_deref(), Some(&b"over"[..]));
+        assert!(g.send(&b"more"[..]).is_err(), "still taking frames");
     }
 
     #[test]

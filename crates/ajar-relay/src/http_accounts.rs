@@ -30,6 +30,33 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/my/pads/{name}/links", post(new_link))
         .route("/api/my/pads/{name}/links/{id}", delete(revoke_link))
+        .route_layer(axum::middleware::map_response(kept_nowhere))
+}
+
+/// Who somebody is, their pads' link codes, what they paid: for the page that
+/// asked, and for no browser's cache or proxy on the way.
+pub(crate) async fn kept_nowhere(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .entry(header::CACHE_CONTROL)
+        .or_insert(header::HeaderValue::from_static("no-store"));
+    response
+}
+
+/// An account's write turn: a save to one of its pads holds it, and asks who
+/// may save once it has it. So whatever takes that from anyone does so first,
+/// and then waits for the turn: the saves queued before it are refused as
+/// their turns come rather than waited for, and once the turn is here the one
+/// that was being written is in, and none can follow it. Said to the owner,
+/// or the files taken away, after that.
+pub(crate) async fn write_turn(state: &AppState, account: i64) -> tokio::sync::OwnedMutexGuard<()> {
+    let turn = state
+        .account_writes
+        .lock()
+        .entry(account)
+        .or_default()
+        .clone();
+    turn.lock_owned().await
 }
 
 /// Run account-store work off the async workers. Every call is a few rows by
@@ -173,10 +200,17 @@ pub(crate) fn refuse(e: AccountError) -> Refusal {
         AccountError::TooManyPads(_) | AccountError::OverQuota(_) => {
             StatusCode::INSUFFICIENT_STORAGE
         }
-        AccountError::TooManyNamed(_) => StatusCode::FORBIDDEN,
-        AccountError::NameTaken(_) => StatusCode::CONFLICT,
+        AccountError::TooManyNamed(_) | AccountError::TooManyNamings(..) => StatusCode::FORBIDDEN,
+        AccountError::NameTaken(_) | AccountError::TooManyLinks(_) => StatusCode::CONFLICT,
         AccountError::BadName(_) | AccountError::NotALinkRole => StatusCode::BAD_REQUEST,
-        AccountError::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        // What went wrong inside is for the journal, not for whoever asked.
+        AccountError::Db(_) => {
+            tracing::error!(error = %e.message(), "the account store could not answer a request");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the server could not do that just now — try again in a moment".into(),
+            );
+        }
     };
     (status, e.message())
 }
@@ -290,8 +324,13 @@ async fn callback(
     };
     let auth = state.auth.clone();
     let cookie_value = started.clone();
-    let finished =
-        blocking(move || auth.finish(&provider, &code, &nonce, cookie_value.as_deref())).await;
+    let finished = {
+        let Some(_place) = state.auth.place().await else {
+            tracing::warn!("a sign-in was turned away: too many being finished at once");
+            return back("busy");
+        };
+        blocking(move || auth.finish(&provider, &code, &nonce, cookie_value.as_deref())).await
+    };
     let (who, next) = match finished {
         Ok(done) => done,
         Err(why) => {
@@ -307,8 +346,21 @@ async fn callback(
     .await;
     let token = match token {
         Ok(t) => t,
-        Err(e) => return refuse(e).into_response(),
+        Err(e) => {
+            tracing::error!(error = %e.message(), "a sign-in could not be recorded");
+            return back("store");
+        }
     };
+    // The sign-in this one takes the place of in this browser ends with it:
+    // its cookie is about to be written over, and it was good for the rest of
+    // its thirty days with nobody left holding it who could sign it out. The
+    // cookie itself, not `session_token`: this request comes from the
+    // provider's page, and is only here because this browser began it.
+    if let Some(replaced) = cookie(&headers, cookie_name(&state)) {
+        if let Err(e) = end_session(&state, replaced).await {
+            tracing::warn!(error = %e.message(), "the sign-in another took the place of could not be ended");
+        }
+    }
     let session = set_cookie(
         &state,
         cookie_name(&state),
@@ -329,20 +381,31 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
         return r.into_response();
     }
     if let Some(token) = session_token(&state, &headers) {
-        // Ended first, and then the rooms this sign-in made someone owner in
-        // hear of it, in every tab, rather than when their sockets next
-        // happen to drop. In that order: a socket opened on this sign-in and
-        // still on its way into a room asks whether it is live as the room
-        // takes it in (`Registry::join_peer_checked`), so it is either refused
-        // or in the room before it is looked for here. The other way round,
-        // one that came in between the two was missed (audit B06).
-        let key = crate::accounts::session_key(&token);
-        let accounts = state.accounts.clone();
-        blocking(move || accounts.end_session(&token)).await;
-        state.registry.evict_session(&key, closed("signed out"));
+        // The cookie is left as it was when this fails, and the page told:
+        // cleared, it looked signed out while the sign-in went on working.
+        if let Err(e) = end_session(&state, token).await {
+            return refuse(e).into_response();
+        }
     }
     let cleared = set_cookie(&state, cookie_name(&state), None, 0);
     (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cleared)]).into_response()
+}
+
+/// End a sign-in, and close what it was owner in.
+///
+/// Ended first, and then the rooms this sign-in made someone owner in hear of
+/// it, in every tab, rather than when their sockets next happen to drop. In
+/// that order: a socket opened on this sign-in and still on its way into a
+/// room asks whether it is live as the room takes it in
+/// (`Registry::join_peer_checked`), so it is either refused or in the room
+/// before it is looked for here. The other way round, one that came in
+/// between the two was missed (audit B06).
+async fn end_session(state: &AppState, token: String) -> Result<(), AccountError> {
+    let key = crate::accounts::session_key(&token);
+    let accounts = state.accounts.clone();
+    blocking(move || accounts.end_session(&token)).await?;
+    state.registry.evict_session(&key, closed("signed out"));
+    Ok(())
 }
 
 /// Delete the signed-in account and every pad it owns, for everyone.
@@ -354,38 +417,66 @@ async fn delete_me(State(state): State<AppState>, headers: HeaderMap) -> Respons
         Ok(me) => me,
         Err(r) => return r.into_response(),
     };
-    // The account's write turn: a write to one of its pads either lands
-    // before the files go, or finds the pad deleted.
-    let turn = state
-        .account_writes
-        .lock()
-        .entry(me.id)
-        .or_default()
-        .clone();
-    let _turn = turn.lock_owned().await;
-    let (accounts, pads) = (state.accounts.clone(), state.pads.clone());
-    let deleted = blocking(move || {
-        let live = accounts.delete_account(me.id)?;
-        for name in &live {
-            if let Err(e) = pads.remove(name) {
-                // The pad is deleted either way: it opens for nobody, and its
-                // file is no longer pinned, so it lapses like any other.
-                tracing::warn!(pad = %name, error = %e.message(), "a deleted account's pad kept its file");
-            }
-        }
-        Ok::<_, AccountError>(live)
-    })
-    .await;
-    match deleted {
+    let accounts = state.accounts.clone();
+    match blocking(move || accounts.delete_account(me.id)).await {
         Ok(live) => {
             for name in &live {
                 reconsider(&state, name, true);
             }
             tracing::info!(pads = live.len(), "an account was deleted");
+            take_files_out(&state, me.id, live).await;
             let cleared = set_cookie(&state, cookie_name(&state), None, 0);
             (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cleared)]).into_response()
         }
         Err(e) => refuse(e).into_response(),
+    }
+}
+
+/// Take the files of an account's deleted pads out of the store, once the
+/// save that was being written to one of them is in. In a task of its own: a
+/// page closed as soon as Delete was pressed does not leave them there.
+async fn take_files_out(state: &AppState, account: i64, deleted: Vec<String>) {
+    let state = state.clone();
+    let _ = tokio::spawn(async move {
+        let _turn = write_turn(&state, account).await;
+        let (accounts, pads) = (state.accounts.clone(), state.pads.clone());
+        blocking(move || {
+            for name in &deleted {
+                remove_files(&accounts, &pads, name);
+            }
+        })
+        .await;
+    })
+    .await;
+}
+
+/// Take a deleted pad's files out of the store. The pad is deleted whether or
+/// not this works — it opens for nobody — so a failure is for the journal,
+/// and for [`tidy`] to put right.
+fn remove_files(accounts: &crate::accounts::Accounts, pads: &crate::pad::Store, name: &str) {
+    match pads.remove(name) {
+        Ok(()) => {
+            if let Err(e) = accounts.files_gone(name) {
+                tracing::warn!(pad = %name, error = %e.message(), "could not note that a deleted pad's files are gone");
+            }
+        }
+        Err(e) => {
+            tracing::warn!(pad = %name, error = %e.message(), "a deleted pad's files are still in the store; tried again within the hour")
+        }
+    }
+}
+
+/// What the account store has to have done to it now and then, hourly from
+/// `main`: files a deleted pad kept, and sign-ins that have run out. Blocking.
+pub fn tidy(accounts: &crate::accounts::Accounts, pads: &crate::pad::Store) {
+    match accounts.deleted_with_files() {
+        Ok(names) => names.iter().for_each(|n| remove_files(accounts, pads, n)),
+        Err(e) => {
+            tracing::warn!(error = %e.message(), "could not look for files deleted pads left behind")
+        }
+    }
+    if let Err(e) = accounts.forget_ended_sessions() {
+        tracing::warn!(error = %e.message(), "could not forget the sign-ins that have run out");
     }
 }
 
@@ -490,17 +581,36 @@ async fn create_pad(
         .name
         .map(|n| n.trim().to_ascii_lowercase())
         .filter(|n| !n.is_empty());
+    // Alone, for a name somebody might be saving to this moment as an open
+    // pad: their files would be this account's (`AppState::claims`). Three
+    // minted words are nobody's address yet.
+    let _alone = match &wanted {
+        Some(_) => Some(state.claims.clone().write_owned().await),
+        None => None,
+    };
+    // A name an agent's session is open under is taken too: the pad would be
+    // made, and its own people refused its room for as long as that lasted.
+    // Asked here and not in `taken`, which runs holding the account store: a
+    // socket joining a room holds the room while it asks the store.
+    let hosted = wanted.as_deref().is_some_and(|n| state.registry.hosted(n));
     let (accounts, pads) = (state.accounts.clone(), state.pads.clone());
     let pad = blocking(move || {
         // Taken, when the store cannot say: a pad made over an anonymous one
         // would hand somebody else's files to this account.
-        let taken = |name: &str| pads.exists(name).unwrap_or(true);
+        let taken = |name: &str| hosted || pads.exists(name).unwrap_or(true);
         let pad = accounts.create_pad(me.id, &taken, wanted.as_deref())?;
+        // A name is free once its pad has lapsed, and the pad's files are
+        // there until the hourly sweep. Pinned over them, they came back: the
+        // new owner's pad opened with a stranger's files in it.
+        pads.expire_if_lapsed(&pad.name);
         pads.pin(&pad.name);
         Ok(pad)
     })
     .await
     .map_err(refuse)?;
+    // Whoever has been sitting at this address came in when it was nobody's,
+    // as an editor. They come back as what they are in somebody's pad.
+    reconsider(&state, &pad.name, true);
     Ok((StatusCode::CREATED, Json(pad)))
 }
 
@@ -521,17 +631,18 @@ async fn name_free(
     require_user(&state, &headers).await?;
     let (accounts, pads) = (state.accounts.clone(), state.pads.clone());
     let name = name.trim().to_ascii_lowercase();
+    let hosted = state.registry.hosted(&name);
     let answer = blocking(move || {
-        let taken = |n: &str| pads.exists(n).unwrap_or(true);
-        Ok(accounts.name_free(&name, &taken))
+        let taken = |n: &str| hosted || pads.exists(n).unwrap_or(true);
+        accounts.name_free(&name, &taken)
     })
-    .await
-    .map_err(refuse)?;
+    .await;
     Ok(Json(match answer {
         Ok(()) => NameAnswer {
             free: true,
             why: None,
         },
+        Err(e @ AccountError::Db(_)) => return Err(refuse(e)),
         Err(e) => NameAnswer {
             free: false,
             why: Some(e.message()),
@@ -563,6 +674,7 @@ async fn set_access(
     .await
     .map_err(refuse)?;
     reconsider(&state, &name, false);
+    drop(write_turn(&state, me.id).await);
     Ok(Json(pad))
 }
 
@@ -573,16 +685,13 @@ async fn delete_pad(
 ) -> Result<StatusCode, Refusal> {
     intended(&headers)?;
     let me = require_user(&state, &headers).await?;
-    let (accounts, pads) = (state.accounts.clone(), state.pads.clone());
+    let accounts = state.accounts.clone();
     let pad_name = name.clone();
-    blocking(move || {
-        accounts.delete_pad(me.id, &pad_name)?;
-        pads.remove(&pad_name)
-            .map_err(|e| AccountError::Db(e.message()))
-    })
-    .await
-    .map_err(refuse)?;
+    blocking(move || accounts.delete_pad(me.id, &pad_name))
+        .await
+        .map_err(refuse)?;
     reconsider(&state, &name, true);
+    take_files_out(&state, me.id, vec![name]).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -616,6 +725,7 @@ async fn new_link(
     // Whoever came in on a link that has just stopped working leaves now.
     if body.replace {
         reconsider(&state, &name, false);
+        drop(write_turn(&state, me.id).await);
     }
     Ok((StatusCode::CREATED, Json(link)))
 }
@@ -633,6 +743,7 @@ async fn revoke_link(
         .await
         .map_err(refuse)?;
     reconsider(&state, &name, false);
+    drop(write_turn(&state, me.id).await);
     Ok(StatusCode::NO_CONTENT)
 }
 

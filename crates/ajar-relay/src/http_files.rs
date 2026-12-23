@@ -20,7 +20,7 @@
 
 use std::net::SocketAddr;
 
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -67,22 +67,24 @@ pub fn tell_room(state: &AppState, name: &str, seq: u64) {
 async fn reader(
     state: &AppState,
     headers: &HeaderMap,
+    peer: SocketAddr,
     name: &str,
-) -> Result<(), (StatusCode, &'static str)> {
-    if pad::check_name(name).is_err() {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "a pad's name is 1 to 64 of a-z, 0-9 and -",
-        ));
-    }
-    let access = crate::http_accounts::access(state, headers, name).await?;
+) -> Result<(), (StatusCode, String)> {
+    pad::check_name(name).map_err(crate::refuse)?;
+    let caller = crate::caller_ip(headers, peer.ip(), state.trust_forwarded);
+    let access = crate::look_up(state, headers, caller, name)
+        .await
+        .map_err(|(code, why)| (code, why.to_string()))?;
     if access.deleted {
-        return Err((StatusCode::GONE, "this pad was deleted by its owner"));
+        return Err((
+            StatusCode::GONE,
+            "this pad was deleted by its owner".to_string(),
+        ));
     }
     if access.role == accounts::Role::None {
         return Err((
             StatusCode::FORBIDDEN,
-            "this pad is private: send its link's code as the header x-pad-code",
+            "this pad is private: send its link's code as the header x-pad-code".to_string(),
         ));
     }
     Ok(())
@@ -152,7 +154,7 @@ async fn list(
         Ok(held) => held,
         Err(refused) => return refused.into_response(),
     };
-    if let Err(refused) = reader(&state, &headers, &name).await {
+    if let Err(refused) = reader(&state, &headers, peer, &name).await {
         return refused.into_response();
     }
     let pads = state.pads.clone();
@@ -179,29 +181,25 @@ async fn read(
     headers: HeaderMap,
     State(state): State<AppState>,
 ) -> Response {
-    let _held = match crate::admit_read(&state, &headers, peer).await {
+    let held = match crate::admit_read(&state, &headers, peer).await {
         Ok(held) => held,
         Err(refused) => return refused.into_response(),
     };
-    if let Err(refused) = reader(&state, &headers, &name).await {
+    if let Err(refused) = reader(&state, &headers, peer, &name).await {
         return refused.into_response();
     }
     let pads = state.pads.clone();
+    // The first piece with it, so that a file which cannot be read is said to
+    // be, and a small one is done with here.
     let found = tokio::task::spawn_blocking(move || {
-        pads.file(&name, &path)?
-            .map(|(file, hash)| {
-                let bytes = match file.encoding {
-                    pad::Encoding::Utf8 => file.content.into_bytes(),
-                    pad::Encoding::Base64 => base64::engine::general_purpose::STANDARD
-                        .decode(file.content)
-                        .map_err(|e| pad::Error::Io(format!("a stored file is not base64: {e}")))?,
-                };
-                Ok::<_, pad::Error>((bytes, file.encoding == pad::Encoding::Utf8, hash, file.seq))
-            })
-            .transpose()
+        let Some(mut file) = pads.open_file(&name, &path)? else {
+            return Ok(None);
+        };
+        let first = file.next(crate::READ_CHUNK)?;
+        Ok::<_, pad::Error>(Some((file, first)))
     })
     .await;
-    let (bytes, text, hash, seq) = match found {
+    let (file, first) = match found {
         Ok(Ok(Some(found))) => found,
         Ok(Ok(None)) => return (StatusCode::NOT_FOUND, "no such file in this pad").into_response(),
         Ok(Err(e)) => return crate::refuse(e).into_response(),
@@ -209,7 +207,13 @@ async fn read(
             return (StatusCode::INTERNAL_SERVER_ERROR, "reading the file failed").into_response()
         }
     };
-    let mut response = bytes.into_response();
+    let (text, hash, seq, length) = (
+        file.encoding == pad::Encoding::Utf8,
+        file.hash.clone(),
+        file.seq,
+        file.bytes,
+    );
+    let mut response = Body::from_stream(pieces(file, first, held)).into_response();
     let h = response.headers_mut();
     h.insert(
         header::CONTENT_TYPE,
@@ -228,6 +232,7 @@ async fn read(
         HeaderValue::from_static("default-src 'none'; sandbox"),
     );
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
     if let Ok(tag) = HeaderValue::from_str(&format!("\"{hash}\"")) {
         h.insert(header::ETAG, tag);
     }
@@ -238,13 +243,128 @@ async fn read(
     response
 }
 
-/// What `If-Match` names, without its quotes: the hash a write replaces.
-fn if_match(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get(header::IF_MATCH)
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.trim().trim_matches('"').to_string())
-        .filter(|v| !v.is_empty() && v != "*")
+/// A file's bytes, `first` and then the rest, each piece read when the one
+/// before it has been sent, so that a read costs a piece however big the file
+/// and however slow its reader.
+///
+/// `held` — the address's read slot, and the permit — is kept until the last
+/// piece has gone or the reader has: it went back when the handler returned,
+/// before a byte was sent, and with the whole file in memory for each read
+/// nothing bounded how many of those there were.
+fn pieces(
+    file: pad::OpenedFile,
+    first: Vec<u8>,
+    held: impl Send + 'static,
+) -> impl futures_util::Stream<Item = std::io::Result<Bytes>> + Send {
+    let left = file.bytes;
+    futures_util::stream::try_unfold(
+        (file, Some(first), left, held),
+        |(mut file, first, left, held)| async move {
+            if left == 0 {
+                return Ok(None);
+            }
+            let (piece, file) = match first {
+                Some(first) => (Ok(first), file),
+                None => tokio::task::spawn_blocking(move || {
+                    let piece = file.next(crate::READ_CHUNK);
+                    (piece, file)
+                })
+                .await
+                .map_err(std::io::Error::other)?,
+            };
+            let piece = piece.and_then(|piece| match piece.len() as u64 {
+                n if n > 0 && n <= left => Ok(piece),
+                _ => Err(pad::Error::Io(format!(
+                    "blob {} is not the size the store says",
+                    file.hash
+                ))),
+            });
+            match piece {
+                Ok(piece) => {
+                    let left = left - piece.len() as u64;
+                    Ok(Some((Bytes::from(piece), (file, None, left, held))))
+                }
+                // The answer has begun, so all its reader sees is that it
+                // stopped short of the length it was told.
+                Err(e) => {
+                    let why = e.message();
+                    tracing::error!(error = %why, "a file being sent could not be read to its end");
+                    Err(std::io::Error::other(why))
+                }
+            }
+        },
+    )
+}
+
+/// What a request holds the file at `path` to being, as the store's `base`
+/// (`pad::Write::base`): the hash `If-Match` names, any file at all for
+/// `If-Match: *`, and none for `If-None-Match: *`.
+///
+/// A hash in quotes or bare, and weak or not: a front that compresses an
+/// answer marks its `ETag` weak (`W/"…"`), and a program sending back the tag
+/// it was given was told every time that the file had changed.
+async fn held_to(
+    state: &AppState,
+    headers: &HeaderMap,
+    name: &str,
+    path: &str,
+) -> Result<Option<String>, (StatusCode, String)> {
+    let named = |header| -> Vec<String> {
+        headers
+            .get_all(header)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .map(|tag| {
+                let tag = tag.trim();
+                let tag = tag.strip_prefix("W/").unwrap_or(tag);
+                tag.trim_matches('"').to_string()
+            })
+            .collect()
+    };
+    if named(header::IF_NONE_MATCH).iter().any(|tag| tag == "*") {
+        return Ok(Some(String::new()));
+    }
+    let mut tags = named(header::IF_MATCH);
+    if tags.iter().any(|tag| tag == pad::ANY) {
+        return Ok(Some(pad::ANY.to_string()));
+    }
+    // A script whose variable was empty means to be held to something.
+    if tags.iter().any(String::is_empty) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "If-Match is empty: it takes a file's hash, or * for any".to_string(),
+        ));
+    }
+    if tags.len() > 1 {
+        // Whichever of them the file is, and then exactly that one.
+        let (pads, name, path) = (state.pads.clone(), name.to_string(), path.to_string());
+        let stored = tokio::task::spawn_blocking(move || pads.hash_at(&name, &path))
+            .await
+            .map_err(|_| unread())?
+            .map_err(crate::refuse)?;
+        if let Some(stored) = stored.filter(|stored| tags.contains(stored)) {
+            return Ok(Some(stored));
+        }
+    }
+    Ok((!tags.is_empty()).then(|| tags.swap_remove(0)))
+}
+
+/// The store's answer to a file that is not what `held_to` said, in the
+/// request's own words: the page's are about a page.
+fn not_held((code, why): (StatusCode, String)) -> (StatusCode, String) {
+    if code == StatusCode::CONFLICT {
+        let why = "the file is not the one If-Match or If-None-Match asked for — read it again";
+        return (code, why.to_string());
+    }
+    (code, why)
+}
+
+fn unread() -> (StatusCode, String) {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "reading the pad failed".to_string(),
+    )
 }
 
 /// The request's body as a file at `path`: text when it is text, and as it
@@ -257,29 +377,37 @@ async fn write(
     body: axum::body::Body,
 ) -> Result<Response, (StatusCode, String)> {
     let received = crate::receive_bytes(&state, &headers, body, MAX_FILE_BODY).await?;
-    let _permit = crate::write_permit(&state, received.len()).await?;
-    let bytes: &[u8] = &received.bytes;
-    // The page's rule (`textOf`): UTF-8, and no NUL, which text does not
-    // have and nearly every other format does.
-    let text = (!bytes.contains(&0))
-        .then(|| std::str::from_utf8(bytes).ok())
-        .flatten();
-    let (content, encoding, counted) = match text {
-        Some(text) => (text.to_string(), pad::Encoding::Utf8, bytes.len()),
-        None => {
-            let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
-            let counted = encoded.len();
-            (encoded, pad::Encoding::Base64, counted)
-        }
+    let len = received.len();
+    let base = held_to(&state, &headers, &name, &path).await?;
+    let at = path.clone();
+    let read = move || {
+        let bytes: &[u8] = &received.bytes;
+        // The page's rule (`textOf`): UTF-8, and no NUL, which text does not
+        // have and nearly every other format does.
+        let text = (!bytes.contains(&0))
+            .then(|| std::str::from_utf8(bytes).ok())
+            .flatten();
+        let (content, encoding) = match text {
+            Some(text) => (text.to_string(), pad::Encoding::Utf8),
+            None => (
+                base64::engine::general_purpose::STANDARD.encode(bytes),
+                pad::Encoding::Base64,
+            ),
+        };
+        let counted = content.len();
+        let write = pad::Write {
+            path: at,
+            content: Some(content),
+            encoding,
+            base,
+            edits: None,
+        };
+        Ok((vec![write], (received, encoding, counted)))
     };
-    let writes = vec![pad::Write {
-        path: path.clone(),
-        content: Some(content),
-        encoding,
-        base: if_match(&headers),
-        edits: None,
-    }];
-    let wrote = crate::store_writes(&state, &headers, peer, &name, writes).await?;
+    let (wrote, (_received, encoding, counted)) =
+        crate::store_writes(&state, &headers, peer, &name, len, read)
+            .await
+            .map_err(not_held)?;
     tell_room(&state, &name, wrote.seq);
     Ok(Json(json!({
         "path": path,
@@ -299,36 +427,29 @@ async fn remove(
     headers: HeaderMap,
     State(state): State<AppState>,
 ) -> Result<Response, (StatusCode, String)> {
-    reader(&state, &headers, &name)
-        .await
-        .map_err(|(code, why)| (code, why.to_string()))?;
+    reader(&state, &headers, peer, &name).await?;
     let (pads, pad, file) = (state.pads.clone(), name.clone(), path.clone());
-    let there = tokio::task::spawn_blocking(move || {
-        pads.entries(&pad)
-            .map(|found| found.is_some_and(|(_, files)| files.iter().any(|f| f.path == file)))
-    })
-    .await
-    .map_err(|_| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "reading the pad failed".to_string(),
-        )
-    })?
-    .map_err(crate::refuse)?;
-    if !there {
+    let there = tokio::task::spawn_blocking(move || pads.hash_at(&pad, &file))
+        .await
+        .map_err(|_| unread())?
+        .map_err(crate::refuse)?;
+    if there.is_none() {
         return Err((
             StatusCode::NOT_FOUND,
             "no such file in this pad".to_string(),
         ));
     }
-    let writes = vec![pad::Write {
+    let write = pad::Write {
         path: path.clone(),
         content: None,
         encoding: pad::Encoding::Utf8,
-        base: None,
+        base: held_to(&state, &headers, &name, &path).await?,
         edits: None,
-    }];
-    let wrote = crate::store_writes(&state, &headers, peer, &name, writes).await?;
+    };
+    let (wrote, ()) =
+        crate::store_writes(&state, &headers, peer, &name, 0, || Ok((vec![write], ())))
+            .await
+            .map_err(not_held)?;
     tell_room(&state, &name, wrote.seq);
     Ok(Json(json!({ "path": path, "seq": wrote.seq, "removed": true })).into_response())
 }

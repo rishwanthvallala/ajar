@@ -277,7 +277,7 @@ fn width(lead: u8) -> Result<(usize, usize), Error> {
 
 /// One escape, backslash and all: its bytes, how many, the character, and its
 /// UTF-16 units. A surrogate pair is one character of two.
-fn escape(src: &mut impl Read) -> Result<([u8; 12], usize, char, usize), Error> {
+pub(super) fn escape(src: &mut impl Read) -> Result<([u8; 12], usize, char, usize), Error> {
     let mut raw = [0u8; 12];
     src.read_exact(&mut raw[..2])?;
     let simple = match raw[1] {

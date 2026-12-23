@@ -71,8 +71,9 @@ pub fn now() -> i64 {
 
 pub struct Usage {
     db: Mutex<Connection>,
-    /// Runs counted per address in the current minute, emptied as the minute
-    /// turns — so it holds only the addresses of the last minute.
+    /// Runs counted per address in the current minute. Emptied by the first
+    /// run of another minute, or the next look at who is online
+    /// ([`Usage::sample`]), so no address stays here for long after it ran one.
     throttle: Mutex<(i64, HashMap<IpAddr, u32>)>,
 }
 
@@ -112,6 +113,10 @@ impl Usage {
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        // A day's hashes and its key are written over when they go, not only
+        // let go of: with the key still in the file, whoever has the file can
+        // say which names were opened that day.
+        conn.pragma_update(None, "secure_delete", "ON")?;
         migrate(&conn)?;
         Ok(Usage {
             db: Mutex::new(conn),
@@ -183,6 +188,12 @@ impl Usage {
     /// minutes, and for the day.
     pub fn sample(&self, people: i64, pads: i64, sessions: i64, now: i64) -> rusqlite::Result<()> {
         let at = now - now.rem_euclid(SAMPLE_SECS);
+        {
+            let mut throttle = self.throttle.lock();
+            if throttle.0 != now.div_euclid(60) {
+                throttle.1 = HashMap::new();
+            }
+        }
         let db = self.db.lock();
         db.execute(
             "INSERT INTO online (at, people, pads, sessions) VALUES (?1, ?2, ?3, ?4)
@@ -213,7 +224,8 @@ impl Usage {
             "DELETE FROM counts WHERE day < ?1",
             [today - COUNTS_KEPT_DAYS],
         )?;
-        Ok(())
+        // And out of the log, which holds them until as much again is written.
+        crate::accounts::empty_log(&db)
     }
 
     /// The last `days` days of it, every day there even when nothing happened.
@@ -459,6 +471,31 @@ mod tests {
     }
 
     #[test]
+    fn a_days_key_is_nowhere_in_the_files_once_it_is_over() {
+        // With it, a day's hashes say which names were opened.
+        let dir = std::env::temp_dir().join(format!("ajar-usage-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let u = Usage::open(&dir.join("usage.db")).unwrap();
+        u.opened("alpha", T).unwrap();
+        let key: Vec<u8> =
+            u.db.lock()
+                .query_row("SELECT salt FROM salts", [], |r| r.get(0))
+                .unwrap();
+        let kept = || {
+            std::fs::read_dir(&dir).unwrap().any(|f| {
+                let bytes = std::fs::read(f.unwrap().path()).unwrap();
+                bytes.windows(key.len()).any(|w| w == key)
+            })
+        };
+        assert!(kept(), "the key this is about");
+        u.prune(T + DAY).unwrap();
+        let after = kept();
+        drop(u);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!after);
+    }
+
+    #[test]
     fn runs_are_counted_by_known_language_only_and_a_minute_at_a_time() {
         let u = Usage::in_memory();
         assert!(u.ran("python", "run", HOME, T).unwrap());
@@ -481,6 +518,11 @@ mod tests {
             u.ran("python", "typed", HOME, T + 60).unwrap(),
             "and the next minute is new"
         );
+        // The addresses are for the allowance alone, and go with its minute.
+        u.sample(0, 0, 0, T + 90).unwrap();
+        assert_eq!(u.throttle.lock().1.len(), 1);
+        u.sample(0, 0, 0, T + 120).unwrap();
+        assert!(u.throttle.lock().1.is_empty());
         let s = u.stats(30, T + 60).unwrap();
         assert_eq!(s.runs.last().unwrap().n, i64::from(RUNS_PER_MINUTE) + 2);
         assert_eq!(s.languages[0].key, "python");

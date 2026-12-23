@@ -3,6 +3,8 @@
 //! It holds a session map and forwards bytes. It does not know what a
 //! terminal is, what a file is, or what any payload contains.
 
+#[cfg(test)]
+mod account_tests;
 mod accounts;
 mod auth;
 mod billing;
@@ -19,6 +21,8 @@ mod serving_tests;
 mod session;
 mod traffic;
 mod usage;
+#[cfg(test)]
+mod wire_tests;
 mod ws;
 
 use std::net::SocketAddr;
@@ -53,7 +57,7 @@ use crate::session::Registry;
 /// arrived at once. Four of them exceed the service's own `MemoryMax=512M`.
 const MAX_PAD_HTTP_BODY: usize = 33 * 1024 * 1024;
 
-/// Pad writes parsed and stored at once, and in whole bodies, what every body
+/// Pad writes stored at once, and in whole bodies, what every body
 /// being read off the wire may hold between them ([`PAD_BODY_BUDGET`]).
 ///
 /// The body limit bounds one request; this bounds the sum. Without it the two
@@ -69,8 +73,8 @@ const MAX_PAD_HTTP_BODY: usize = 33 * 1024 * 1024;
 /// every save behind them waited for as long as they cared to (audit B04).
 /// Now a body takes room in [`PAD_BODY_BUDGET`] as its bytes arrive, so one
 /// that has stopped holds only what it sent, and only for [`BODY_IDLE`]; and
-/// the permit is taken once the body is in, for parsing and storing it,
-/// which waits on nobody's network.
+/// the permit is taken once the body is in, parsed, and next to be stored,
+/// which waits on nobody's network and no other save to the same account.
 ///
 /// Two since pads went to 60 MiB (it was four at 25): the assertion below is
 /// what the two numbers have to satisfy together.
@@ -83,12 +87,24 @@ const MAX_PAD_HTTP_BODY: usize = 33 * 1024 * 1024;
 /// on a t4g.small's disk, a save each was 170 a second.
 const LARGEST_WRITES_AT_ONCE: usize = 2;
 
-/// What one write permit stands for: this much of a body being parsed.
+/// What one write permit stands for: this much of a body being stored.
 const WRITE_UNIT: usize = 1024 * 1024;
 
 /// The write permits: [`PAD_BODY_BUDGET`] in [`WRITE_UNIT`]s — as many small
 /// saves at once as that, or [`LARGEST_WRITES_AT_ONCE`] of the largest.
 const WRITE_PERMITS: usize = PAD_BODY_BUDGET / WRITE_UNIT;
+
+/// The most of them one address may have, as many small saves at once or one
+/// of the largest: half, so whatever comes from one address, the rest is
+/// there for everybody else. More wait, rather than being refused.
+///
+/// Reads had a bound of the kind and writes did not. Sixty-six edits of one
+/// character to one 46 MB file, each of which copies the file, took every
+/// permit from one address, and a one-byte save to somebody else's pad waited
+/// twelve seconds (review of 23 December). A classroom behind one address has
+/// thirty-three saves going in at a time, each a few milliseconds.
+const ADDRESS_WRITE_PERMITS: usize = WRITE_PERMITS / 2;
+const _: () = assert!(ADDRESS_WRITE_PERMITS >= MAX_PAD_HTTP_BODY.div_ceil(WRITE_UNIT));
 
 /// Bytes of request bodies the relay holds at once — pad writes and kept runs,
 /// arriving or being stored — taken as they arrive and given back when the
@@ -100,8 +116,8 @@ const PAD_BODY_BUDGET: usize = MAX_PAD_HTTP_BODY * LARGEST_WRITES_AT_ONCE;
 // what they have to fit inside — along with every session, outbox and snapshot
 // the relay is also holding. Raising either one alone is how a limit stops being
 // one, so the product is stated here rather than left to be worked out after an
-// OOM. Every body held is inside the budget, and only a write with a permit
-// parses its body into text no bigger than it, so bodies and text together
+// OOM. Every body held is inside the budget until its request is done with, and
+// is parsed into text no bigger than it, so bodies and text together
 // are at most twice the budget: 132 MiB against 512 MiB leaves room for the
 // rest of the process. What the store does with a write after that streams,
 // whatever the file's size. The changes and edits a body may hold are capped
@@ -126,8 +142,8 @@ const BODY_LONGEST: std::time::Duration = std::time::Duration::from_secs(10 * 60
 /// How long a write waits for room — for its body's bytes in
 /// [`PAD_BODY_BUDGET`], or for a permit once they are in — before it is told
 /// the server is busy, which the page tries again after. A permit is held for
-/// parsing and storing only, a second at most even for the largest write, so
-/// this is a long queue.
+/// storing only, a second at most even for the largest write, so this is a
+/// long queue.
 const PAD_WRITE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// The largest body a kept run is read from: [`pad::LAST_RUN_MAX`] of output
@@ -331,6 +347,28 @@ struct Args {
     export_pads: Option<String>,
 }
 
+/// Locks by whatever they are for: an account, a pad, an address.
+type Shared<K, V> = Arc<parking_lot::Mutex<std::collections::HashMap<K, Arc<V>>>>;
+
+/// The one for `key`, made if there is none. Those nobody holds or waits on
+/// are let go as there come to be many, and hourly ([`unshare`]): every
+/// account that had ever written kept one until the relay restarted.
+fn shared<K: Eq + std::hash::Hash, V>(
+    all: &Shared<K, V>,
+    key: K,
+    make: impl FnOnce() -> V,
+) -> Arc<V> {
+    let mut all = all.lock();
+    if all.len() >= 1024 && all.len().is_power_of_two() {
+        all.retain(|_, one| Arc::strong_count(one) > 1);
+    }
+    all.entry(key).or_insert_with(|| Arc::new(make())).clone()
+}
+
+fn unshare<K: Eq + std::hash::Hash, V>(all: &Shared<K, V>) {
+    all.lock().retain(|_, one| Arc::strong_count(one) > 1);
+}
+
 #[derive(Clone)]
 struct AppState {
     registry: Arc<Registry>,
@@ -355,8 +393,24 @@ struct AppState {
     /// One write at a time per account, so the room an account has left is
     /// read and spent as one step. Without it, writes in parallel each saw
     /// the same room and together went past it.
-    account_writes:
-        Arc<parking_lot::Mutex<std::collections::HashMap<i64, Arc<tokio::sync::Mutex<()>>>>>,
+    account_writes: Shared<i64, tokio::sync::Mutex<()>>,
+    /// And one edit at a time to a file, by its pad and its path, of a pad
+    /// nobody owns. An edit is checked against what is stored and then copies
+    /// the whole file, so of many sent at once against one version each made
+    /// its copy before all but the first were refused as stale: one after
+    /// another, the rest are refused uncopied. Only the same file's, where
+    /// one alone can win: a class saving a file each in one pad goes in
+    /// together, in one commit (`pad::Store::write_shared`).
+    file_edits: Shared<(String, String), tokio::sync::Mutex<()>>,
+    /// Each address's [`ADDRESS_WRITE_PERMITS`].
+    writing_from: Shared<std::net::IpAddr, tokio::sync::Semaphore>,
+    /// The names each address has asked after (quota.rs).
+    names: Arc<quota::Names>,
+    /// Shared by the saves to pads nobody owns, and held alone by an account
+    /// taking a name of its choosing: a save let in while the name was
+    /// nobody's is in the store before the name is looked for there, or finds
+    /// it somebody's.
+    claims: Arc<tokio::sync::RwLock<()>>,
     /// When the relay started, for the operator's view.
     started: std::time::Instant,
     /// How the pad is used, counted as it happens: counts only (usage.rs).
@@ -530,6 +584,10 @@ async fn main() -> anyhow::Result<()> {
         accounts,
         auth,
         account_writes: Default::default(),
+        file_edits: Default::default(),
+        writing_from: Default::default(),
+        names: Default::default(),
+        claims: Default::default(),
         started: std::time::Instant::now(),
         usage: usage.clone(),
         billing,
@@ -569,6 +627,22 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
+    // The addresses that asked for a pad or wrote to one, once their asking and
+    // writing is over: the relay keeps no list of who came.
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
+            loop {
+                tick.tick().await;
+                state.names.forget(std::time::Instant::now());
+                unshare(&state.writing_from);
+                unshare(&state.file_edits);
+                unshare(&state.account_writes);
+            }
+        });
+    }
+
     // Pads past their lease. Hourly rather than every few seconds: a lease is
     // ninety days, and nothing goes wrong if a dead pad lingers an extra hour.
     // Reads check the lease too, so nobody is ever served an expired one.
@@ -576,6 +650,7 @@ async fn main() -> anyhow::Result<()> {
     // people's keystrokes.
     {
         let pads = pads.clone();
+        let days = args.pad_lease_days;
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
             loop {
@@ -585,8 +660,28 @@ async fn main() -> anyhow::Result<()> {
                     continue;
                 };
                 for name in expired {
-                    info!(pad = %name, "expired after 90 days untouched; the name is free again");
+                    info!(pad = %name, "expired after {days} days untouched; the name is free again");
                 }
+            }
+        });
+    }
+
+    // And hourly too: what accounts left behind (`http_accounts::tidy`),
+    // addresses whose day is over, and payments Razorpay has not told us the
+    // end of, asked after whether or not whoever began one comes back.
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
+            loop {
+                tick.tick().await;
+                let now = std::time::Instant::now();
+                state.quota.forget_idle(now);
+                state.growth.forget_closed(now);
+                let (accounts, pads) = (state.accounts.clone(), state.pads.clone());
+                let _ = tokio::task::spawn_blocking(move || http_accounts::tidy(&accounts, &pads))
+                    .await;
+                http_billing::ask_after_unfinished(&state).await;
             }
         });
     }
@@ -912,11 +1007,13 @@ fn router(state: AppState, web: Option<&str>) -> Router {
 /// A path under `/assets/` that names no file is answered with the page, as
 /// any unknown path is. That is not kept: a browser that asked for a script a
 /// deploy has since removed must not hold the page in its place for a year.
+///
+/// And with the page, [`PAGE_POLICY`].
 async fn keep_page_files(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    use axum::http::header::{HeaderValue, CACHE_CONTROL, CONTENT_TYPE};
+    use axum::http::header::{HeaderValue, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE};
     let named_for_its_contents = request.uri().path().starts_with("/assets/");
     let mut response = next.run(request).await;
     if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
@@ -932,9 +1029,27 @@ async fn keep_page_files(
         response
             .headers_mut()
             .insert(CACHE_CONTROL, HeaderValue::from_static(keep));
+        if page {
+            response.headers_mut().insert(
+                CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static(PAGE_POLICY),
+            );
+        }
     }
     response
 }
+
+/// What the web client's page may do: run its own scripts and no others.
+///
+/// Only production's front said so (`deploy/nginx/ajar-headers.conf`), so a
+/// relay somebody runs themselves, which this is for, had nothing behind the
+/// page's own care with what a host and its guests send it. That front takes
+/// this one off and sends its own, which names its socket: a relay does not
+/// know the name it is reached by, and Safari's `'self'` has not always meant
+/// a socket to the page's own host, so any is allowed here.
+const PAGE_POLICY: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; \
+     style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; \
+     connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'none'";
 
 /// How long a readiness check waits for the databases to answer.
 const READY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -992,8 +1107,12 @@ async fn health(
     }
 }
 
+/// What a path under `/api/` that names nothing says — and what the
+/// operator's view says to anyone who is not one.
+const NO_SUCH_ROUTE: &str = "no such API route";
+
 async fn no_such_route() -> (StatusCode, &'static str) {
-    (StatusCode::NOT_FOUND, "no such API route")
+    (StatusCode::NOT_FOUND, NO_SUCH_ROUTE)
 }
 
 /// Every accepted connection: sent without Nagle's delay, and closed by the
@@ -1055,6 +1174,17 @@ struct Wrote {
 }
 
 fn refuse(e: pad::Error) -> (StatusCode, String) {
+    // The server's fault: what it was goes in the journal, where a disk that
+    // is failing has to show, and not to whoever asked, who was told of blobs
+    // and database errors, and that the relay "could not store that" when
+    // they were reading.
+    if let pad::Error::Io(why) = &e {
+        tracing::error!(error = %why, "the pad store failed a request");
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the server could not read or save this pad just now — try again in a moment".into(),
+        );
+    }
     let code = match e {
         pad::Error::TooBig { .. }
         | pad::Error::TooManyFiles(_)
@@ -1062,11 +1192,10 @@ fn refuse(e: pad::Error) -> (StatusCode, String) {
         | pad::Error::TooManyEdits => StatusCode::PAYLOAD_TOO_LARGE,
         // Not the request's fault and worth retrying, which is what this status
         // means and what PAYLOAD_TOO_LARGE would wrongly deny.
-        pad::Error::StoreFull => StatusCode::INSUFFICIENT_STORAGE,
+        pad::Error::StoreFull | pad::Error::OverRoom => StatusCode::INSUFFICIENT_STORAGE,
         // The caller's own daily allowance: theirs to wait out, not the server's
         // fault, and retryable later — which is what 429 says.
         pad::Error::OverAllowance => StatusCode::TOO_MANY_REQUESTS,
-        pad::Error::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
         // Edits against a version the store no longer holds: the browser sends
         // the whole file instead.
         pad::Error::Stale => StatusCode::CONFLICT,
@@ -1110,8 +1239,68 @@ async fn admit_read(
     Ok((slot, permit))
 }
 
+/// Whether a caller may be told of the pad at `name`: always, when they hold
+/// more of it than its name — it is theirs, or they were given a link — and
+/// otherwise unless their address has been trying names ([`quota::Names`]).
+fn may_be_told(
+    names: &quota::Names,
+    caller: std::net::IpAddr,
+    name: &str,
+    access: &accounts::Access,
+) -> bool {
+    access.role == accounts::Role::Owner
+        || access.link_role.is_some()
+        || names.may_ask(caller, name, std::time::Instant::now())
+}
+
+/// What an address is told that has been.
+const TOO_MANY_NAMES: (StatusCode, &str) = (
+    StatusCode::TOO_MANY_REQUESTS,
+    "too many pads that do not exist were asked for from this address — wait a minute and try again",
+);
+
+/// What a caller may do with a pad ([`http_accounts::access`]), for a request
+/// that would tell them whether there is one: refused past the names an
+/// address may try, and counted among them when there is none. A read of the
+/// whole pad does the same as it opens it ([`read_pad`]).
+async fn look_up(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+    caller: std::net::IpAddr,
+    name: &str,
+) -> Result<accounts::Access, (StatusCode, &'static str)> {
+    let code = headers
+        .get("x-pad-code")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let (pads, names, pad) = (state.pads.clone(), state.names.clone(), name.to_string());
+    let looked = http_accounts::as_caller(state, headers, move |accounts, user| {
+        let access = accounts.access(&pad, user.map(|u| u.id), code.as_deref())?;
+        if !may_be_told(&names, caller, &pad, &access) {
+            return Ok(None);
+        }
+        // Not a name a pad may have: refused by the store, and told nothing.
+        if let Ok(there) = pads.exists(&pad) {
+            let found = there || access.owner.is_some();
+            names.told(caller, &pad, std::time::Instant::now(), found);
+        }
+        Ok::<_, accounts::AccountError>(Some(access))
+    })
+    .await;
+    match looked {
+        Ok(Some(access)) => Ok(access),
+        Ok(None) => Err(TOO_MANY_NAMES),
+        Err(e) => {
+            tracing::error!(pad = %name, error = %e.message(), "could not look up who may open a pad; refused");
+            Err(http_accounts::UNCHECKED)
+        }
+    }
+}
+
 /// What a pad read found, past who may read it.
 enum Looked {
+    /// From an address that has tried too many names.
+    TooMany,
     /// Not theirs to read; the access says why.
     Refused,
     /// What the page has is the pad still, at this sequence.
@@ -1163,19 +1352,30 @@ async fn read_pad(
     // opening the pad, which are filesystem calls — in one trip to the
     // blocking pool: three trips were more of a small read's cost than the
     // work (12 November, docs/dev/scaling.md).
-    let (pads, pad) = (state.pads.clone(), name.clone());
+    let (pads, names, pad) = (state.pads.clone(), state.names.clone(), name.clone());
+    let caller = caller_ip(&headers, peer.ip(), state.trust_forwarded);
     let looked = http_accounts::as_caller(&state, &headers, move |accounts, user| {
         let access = accounts.access(&pad, user.map(|u| u.id), code.as_deref())?;
         let answer = |looked| Ok::<_, accounts::AccountError>((access.clone(), looked));
+        if !may_be_told(&names, caller, &pad, &access) {
+            return answer(Looked::TooMany);
+        }
+        let told = |found| names.told(caller, &pad, std::time::Instant::now(), found);
         if access.deleted || access.role == accounts::Role::None {
+            told(true);
             return answer(Looked::Refused);
         }
         if let Some(since) = since {
-            if let Ok(Some(seq)) = pads.unchanged_since(&pad, since) {
+            if let Ok(Some(seq)) = pads.unchanged_since(&pad, since, had) {
+                told(true);
                 return answer(Looked::Unchanged(seq));
             }
         }
-        answer(Looked::Opened(pads.open_since(&pad, had)))
+        let opened = pads.open_since(&pad, had);
+        if let Ok(opened) = &opened {
+            told(opened.is_some() || access.owner.is_some());
+        }
+        answer(Looked::Opened(opened))
     })
     .await;
     let (access, looked) = match looked {
@@ -1185,6 +1385,9 @@ async fn read_pad(
             return http_accounts::UNCHECKED.into_response();
         }
     };
+    if matches!(looked, Looked::TooMany) {
+        return TOO_MANY_NAMES.into_response();
+    }
     // Deleted is not private: the page says which, so an owner who deleted
     // it in another tab is not told to sign in as someone else.
     if access.deleted {
@@ -1216,7 +1419,7 @@ async fn read_pad(
                 .into_response(),
             )
         }
-        Looked::Refused => unreachable!("refusals are answered above"),
+        Looked::Refused | Looked::TooMany => unreachable!("refusals are answered above"),
         Looked::Opened(opened) => opened,
     };
     if let (Some(pad), Ok(_)) = (counted, &opened) {
@@ -1255,12 +1458,14 @@ async fn read_pad(
 async fn history_access(
     state: &AppState,
     headers: &axum::http::HeaderMap,
+    peer: SocketAddr,
     name: &str,
     write: bool,
 ) -> Result<(), (StatusCode, &'static str)> {
     pad_access(
         state,
         headers,
+        peer,
         name,
         write,
         "only someone who can edit this pad can keep a version of it",
@@ -1273,11 +1478,13 @@ async fn history_access(
 async fn pad_access(
     state: &AppState,
     headers: &axum::http::HeaderMap,
+    peer: SocketAddr,
     name: &str,
     write: bool,
     cannot: &'static str,
 ) -> Result<(), (StatusCode, &'static str)> {
-    let access = http_accounts::access(state, headers, name).await?;
+    let caller = caller_ip(headers, peer.ip(), state.trust_forwarded);
+    let access = look_up(state, headers, caller, name).await?;
     if access.deleted {
         return Err((StatusCode::GONE, "this pad was deleted by its owner"));
     }
@@ -1303,10 +1510,11 @@ async fn pad_access(
 /// not been run.
 async fn last_run(
     Path(name): Path<String>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: axum::http::HeaderMap,
     State(state): State<AppState>,
 ) -> axum::response::Response {
-    if let Err(refused) = pad_access(&state, &headers, &name, false, "").await {
+    if let Err(refused) = pad_access(&state, &headers, peer, &name, false, "").await {
         return refused.into_response();
     }
     let pads = state.pads.clone();
@@ -1346,6 +1554,7 @@ async fn keep_last_run(
     if let Err(refused) = pad_access(
         &state,
         &headers,
+        peer,
         &name,
         true,
         "only someone who can edit this pad can keep its output",
@@ -1356,17 +1565,11 @@ async fn keep_last_run(
     }
     let caller = caller_ip(&headers, peer.ip(), state.trust_forwarded);
     let now = std::time::Instant::now();
-    // What the store counts a run as, names and all; a store at its ceiling
-    // refuses it below as it refuses a write (audit B09).
-    if run.bytes()
-        > state
-            .growth
-            .remaining(caller, now, caller_plan(&state, &headers).await)
-    {
-        return refuse(pad::Error::OverAllowance).into_response();
-    }
+    let allowance = state
+        .growth
+        .remaining(caller, now, caller_plan(&state, &headers).await);
     let pads = state.pads.clone();
-    match tokio::task::spawn_blocking(move || pads.set_last_run(&name, &run)).await {
+    match tokio::task::spawn_blocking(move || pads.keep_run(&name, &run, allowance)).await {
         Ok(Ok(Some(grew))) => {
             state.growth.charge(caller, now, grew);
             StatusCode::NO_CONTENT.into_response()
@@ -1388,10 +1591,11 @@ async fn keep_last_run(
 /// A pad's kept versions, newest first: when, how many files, how big.
 async fn history(
     Path(name): Path<String>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: axum::http::HeaderMap,
     State(state): State<AppState>,
 ) -> axum::response::Response {
-    if let Err(refused) = history_access(&state, &headers, &name, false).await {
+    if let Err(refused) = history_access(&state, &headers, peer, &name, false).await {
         return refused.into_response();
     }
     let pads = state.pads.clone();
@@ -1423,7 +1627,7 @@ async fn version(
         Ok(held) => held,
         Err(refused) => return refused.into_response(),
     };
-    if let Err(refused) = history_access(&state, &headers, &name, false).await {
+    if let Err(refused) = history_access(&state, &headers, peer, &name, false).await {
         return refused.into_response();
     }
     let pads = state.pads.clone();
@@ -1444,20 +1648,32 @@ async fn version(
 }
 
 /// The pad as it is now kept as a version, before a restore replaces it,
-/// so the restore can be undone the same way.
+/// so the restore can be undone the same way. Charged to the address for what
+/// it adds, as a write is: its rows, its text being the pad's.
 async fn keep_version(
     Path(name): Path<String>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: axum::http::HeaderMap,
     State(state): State<AppState>,
 ) -> axum::response::Response {
-    if let Err(refused) = history_access(&state, &headers, &name, true).await {
+    if let Err(refused) = history_access(&state, &headers, peer, &name, true).await {
         return refused.into_response();
     }
     // Kept as the pad's plan keeps history.
     let plan = pad_plan(&state, &headers, &name).await;
+    let caller = caller_ip(&headers, peer.ip(), state.trust_forwarded);
+    let now = std::time::Instant::now();
+    let allowance = state
+        .growth
+        .remaining(caller, now, caller_plan(&state, &headers).await);
     let pads = state.pads.clone();
-    match tokio::task::spawn_blocking(move || pads.keep_now(&name, plan)).await {
-        Ok(Ok(id)) => Json(serde_json::json!({ "id": id })).into_response(),
+    match tokio::task::spawn_blocking(move || pads.keep_within(&name, plan, allowance)).await {
+        Ok(Ok(kept)) => {
+            state
+                .growth
+                .charge(caller, now, kept.map_or(0, |(_, grew)| grew));
+            Json(serde_json::json!({ "id": kept.map(|(id, _)| id) })).into_response()
+        }
         Ok(Err(e)) => refuse(e).into_response(),
         Err(_) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1469,8 +1685,8 @@ async fn keep_version(
 
 /// What a chat app shows for a pad link: a page of Open Graph tags.
 ///
-/// Caddy sends link-preview bots here instead of to the page, which they
-/// cannot run (deploy/Caddyfile, `@unfurl`). Asked as nobody: no cookie and
+/// The front sends link-preview bots here instead of to the page, which they
+/// cannot run (`$unfurl` in deploy/nginx/sites.conf). Asked as nobody: no cookie and
 /// no link code go into the access check, so a preview says what anyone
 /// with the bare link may see, whoever fetches it. A pad only some people
 /// may view gets a card saying it is private and nothing of its contents —
@@ -1507,8 +1723,9 @@ async fn unfurl(
             "A pad: files you can edit together and run in the browser, nothing to install.",
         );
     }
-    let access = match http_accounts::access(&state, &axum::http::HeaderMap::new(), &name).await {
+    let access = match look_up(&state, &axum::http::HeaderMap::new(), caller, &name).await {
         Ok(access) => access,
+        Err(refused) if refused == TOO_MANY_NAMES => return refused.into_response(),
         // Who may see it is not known, so nothing of it is said.
         Err(_) => {
             return card(
@@ -1664,14 +1881,6 @@ fn card(host: &str, name: &str, title: &str, description: &str) -> axum::respons
         .into_response()
 }
 
-/// A stored document — a pad, or a version of one — sent from its files with
-/// `head` put in front: `{` and whatever fields the caller adds.
-///
-/// `held` is what has to last as long as the sending: the address's read slot
-/// and the global permit. It rides inside the body stream, so it is released
-/// when the last byte goes or the client disappears — not when this function
-/// returns, which is before a single byte of the body has moved. Held by the
-/// handler instead, the bound would cover nothing but opening the file.
 /**
  * A pad read, saying that this relay holds a whole file or a deletion to the
  * version its `base` names, and an empty `base` to a file not being there
@@ -1685,6 +1894,14 @@ fn with_bases(mut response: axum::response::Response) -> axum::response::Respons
     response
 }
 
+/// A stored document — a pad, or a version of one — sent from its files with
+/// `head` put in front: `{` and whatever fields the caller adds.
+///
+/// `held` is what has to last as long as the sending: the address's read slot
+/// and the global permit. It rides inside the body stream, so it is released
+/// when the last byte goes or the client disappears — not when this function
+/// returns, which is before a single byte of the body has moved. Held by the
+/// handler instead, the bound would cover nothing but opening the file.
 fn stream_json(
     head: String,
     opened: pad::Opened,
@@ -1734,6 +1951,10 @@ fn stream_json(
     )
     .map(move |chunk| {
         let _held = (&held, &reading);
+        // The answer has begun, so all its reader sees is that it stopped.
+        if let Err(e) = &chunk {
+            tracing::error!(error = %e, "a pad being sent could not be read to its end");
+        }
         chunk
     });
     axum::response::Response::builder()
@@ -1961,31 +2182,96 @@ fn json_content_type(headers: &axum::http::HeaderMap) -> bool {
         || (essence.starts_with("application/") && essence.ends_with("+json"))
 }
 
-/// The [`WRITE_PERMITS`] to parse and store a write of `len` bytes — one a
-/// [`WRITE_UNIT`], at least one — waiting at most [`PAD_WRITE_WAIT`] for
-/// them. Taken once the body is in: they were taken before, and held while
-/// the body arrived, however slowly (audit B04).
-async fn write_permit(
+/// A body no bigger than this is parsed where it is, which is quicker than
+/// handing it to another thread: microseconds, and nearly every save.
+const PARSE_HERE: usize = 64 * 1024;
+
+/// A write that may be stored: its changes, whatever else was read with them,
+/// and what it holds until it is in.
+struct Placed<T> {
+    writes: Vec<pad::Write>,
+    with: T,
+    _held: (
+        Vec<tokio::sync::OwnedMutexGuard<()>>,
+        tokio::sync::OwnedSemaphorePermit,
+        tokio::sync::OwnedSemaphorePermit,
+    ),
+}
+
+/// What a write waits for before it is stored, all of it within
+/// [`PAD_WRITE_WAIT`]: its turn, at the account's pads when the pad is an
+/// account's, and otherwise at each file it edits; its share of what its
+/// address may have going at once; and the [`WRITE_PERMITS`] for its `len`
+/// bytes, one a [`WRITE_UNIT`]. `read` makes the changes out of those bytes,
+/// first of all, to know which files they are.
+///
+/// In that order, everywhere, so nothing waits for what is waiting on it, and
+/// a save holds nothing of anybody else's while it waits: a turn is only for
+/// those saving to the same thing, a share for those at the same address, and
+/// the permits are everybody's. They were taken first until 23 December:
+/// sixty-six saves to one account's pads, which go in one at a time, held
+/// every permit while they queued. Before that they were taken before the
+/// body had arrived (audit B04).
+async fn write_place<T: Send + 'static>(
     state: &AppState,
+    caller: std::net::IpAddr,
+    name: &str,
+    owner: Option<i64>,
     len: usize,
-) -> Result<tokio::sync::OwnedSemaphorePermit, (StatusCode, String)> {
+    read: impl FnOnce() -> Result<(Vec<pad::Write>, T), (StatusCode, String)> + Send + 'static,
+) -> Result<Placed<T>, (StatusCode, String)> {
     let units = len.div_ceil(WRITE_UNIT).clamp(1, WRITE_PERMITS) as u32;
-    match tokio::time::timeout(
-        PAD_WRITE_WAIT,
-        state.writing.clone().acquire_many_owned(units),
-    )
-    .await
-    {
-        Ok(Ok(permit)) => Ok(permit),
-        Ok(Err(_)) => Err((
+    let closing = |_| {
+        (
             StatusCode::SERVICE_UNAVAILABLE,
             "the server is shutting down".to_string(),
-        )),
-        Err(_) => Err((
-            StatusCode::SERVICE_UNAVAILABLE,
-            "the server is busy saving other pads — try again in a moment".to_string(),
-        )),
-    }
+        )
+    };
+    let share = shared(&state.writing_from, caller, || {
+        tokio::sync::Semaphore::new(ADDRESS_WRITE_PERMITS)
+    });
+    let placed = async {
+        let (writes, with) = if len <= PARSE_HERE {
+            read()?
+        } else {
+            tokio::task::spawn_blocking(read).await.map_err(|_| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "reading the request failed".to_string(),
+                )
+            })??
+        };
+        let mut turns = Vec::new();
+        match owner {
+            Some(owner) => {
+                let turn = shared(&state.account_writes, owner, Default::default);
+                turns.push(turn.lock_owned().await);
+            }
+            None => {
+                for path in pad::edited(&writes) {
+                    let file = (name.to_string(), path.to_string());
+                    let turn = shared(&state.file_edits, file, Default::default);
+                    turns.push(turn.lock_owned().await);
+                }
+            }
+        }
+        let share = share.acquire_many_owned(units).await.map_err(closing)?;
+        let permit = state.writing.clone().acquire_many_owned(units);
+        let permit = permit.await.map_err(closing)?;
+        Ok(Placed {
+            writes,
+            with,
+            _held: (turns, share, permit),
+        })
+    };
+    tokio::time::timeout(PAD_WRITE_WAIT, placed)
+        .await
+        .unwrap_or_else(|_| {
+            Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the server is busy saving other pads — try again in a moment".to_string(),
+            ))
+        })
 }
 
 async fn write_pad(
@@ -1996,9 +2282,12 @@ async fn write_pad(
     body: axum::body::Body,
 ) -> Result<Json<Wrote>, (StatusCode, String)> {
     let received = receive(&state, &headers, body, MAX_PAD_HTTP_BODY).await?;
-    let _permit = write_permit(&state, received.len()).await?;
-    let body: WriteBody = received.parse()?;
-    let wrote = store_writes(&state, &headers, peer, &name, body.writes).await?;
+    let (wrote, _received) =
+        store_writes(&state, &headers, peer, &name, received.len(), move || {
+            let body: WriteBody = received.parse()?;
+            Ok((body.writes, received))
+        })
+        .await?;
     // A page tells its room itself, with what it knows of the change (a
     // rename's two names). A program has no room to tell: it asks, and
     // whoever has the pad open sees what it wrote (http_files.rs).
@@ -2008,23 +2297,13 @@ async fn write_pad(
     Ok(Json(wrote))
 }
 
-/// Writes into a pad, for whoever the request is from: refused unless they
-/// may change it, held to the pad's tier and to what the caller and the
-/// pad's account may still add, and counted against both once in.
-async fn store_writes(
-    state: &AppState,
-    headers: &axum::http::HeaderMap,
-    peer: SocketAddr,
-    name: &str,
-    writes: Vec<pad::Write>,
-) -> Result<Wrote, (StatusCode, String)> {
-    let name = name.to_string();
-    let caller = caller_ip(headers, peer.ip(), state.trust_forwarded);
-    // Writing needs an edit link or the pad itself; viewing is not enough.
-    // An anonymous pad lets everyone write, as it always has.
-    let access = http_accounts::access(state, headers, &name)
-        .await
-        .map_err(|(code, why)| (code, why.to_string()))?;
+/// Who somebody is to a pad they mean to write to, or why they may not.
+/// Writing needs an edit link or the pad itself; viewing is not enough. An
+/// anonymous pad lets everyone write, as it always has.
+fn may_write(
+    access: Result<accounts::Access, (StatusCode, &'static str)>,
+) -> Result<accounts::Access, (StatusCode, String)> {
+    let access = access.map_err(|(code, why)| (code, why.to_string()))?;
     if access.deleted {
         return Err((
             StatusCode::GONE,
@@ -2041,18 +2320,49 @@ async fn store_writes(
             },
         ));
     }
-    let _account_turn = match access.owner {
-        Some(owner) => {
-            let lock = state
-                .account_writes
-                .lock()
-                .entry(owner)
-                .or_default()
-                .clone();
-            Some(lock.lock_owned().await)
-        }
-        None => None,
+    Ok(access)
+}
+
+/// Writes into a pad, for whoever the request is from: refused unless they
+/// may change it, held to the pad's tier and to what the caller and the
+/// pad's account may still add, and counted against both once in.
+///
+/// `read` makes the writes out of the request's `len` bytes, and hands back
+/// with them whatever is to last until they are in — the body's room among it
+/// — or is wanted after. Off the async workers unless it is small: there are
+/// two on the box, and 33 MB of JSON or 24 of base64 held up every session's
+/// frames while it was read.
+async fn store_writes<T: Send + 'static>(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+    peer: SocketAddr,
+    name: &str,
+    len: usize,
+    read: impl FnOnce() -> Result<(Vec<pad::Write>, T), (StatusCode, String)> + Send + 'static,
+) -> Result<(Wrote, T), (StatusCode, String)> {
+    let name = name.to_string();
+    let caller = caller_ip(headers, peer.ip(), state.trust_forwarded);
+    let mut access = may_write(look_up(state, headers, caller, &name).await)?;
+    let placed = write_place(state, caller, &name, access.owner, len, read).await?;
+    // Held to the end by a save to a pad nobody owns: `AppState::claims`. Not
+    // while it waited above: an account taking a name would wait as long, and
+    // every other save behind it.
+    let _unclaimed = match access.owner {
+        Some(_) => None,
+        None => Some(state.claims.clone().read_owned().await),
     };
+    // Asked again now that it is this write's turn: the first answer is as old
+    // as the wait was, and the pad may have been deleted, or closed to them, or
+    // become somebody's in the meantime.
+    let placed_for = access.owner;
+    access = may_write(http_accounts::access(state, headers, &name).await)?;
+    if access.owner != placed_for {
+        // An account's now, whose turn this has not waited for.
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "this pad has just become somebody's — try again in a moment".to_string(),
+        ));
+    }
     let now = std::time::Instant::now();
     // The pad is held to its owner's plan; what may be added today, to the
     // writer's.
@@ -2085,12 +2395,20 @@ async fn store_writes(
         }
         None => u64::MAX,
     };
-    let allowance = by_address.min(by_account);
+    let allowance = pad::Allowance {
+        address: by_address,
+        account: by_account,
+    };
 
     // Read, modify and rename under a lock: blocking work, kept off the workers
     // that carry every session's frames.
     let pads = state.pads.clone();
     let pad_name = name.clone();
+    let Placed {
+        writes,
+        with,
+        _held,
+    } = placed;
     let written = tokio::task::spawn_blocking(move || {
         pads.write_shared(&pad_name, writes.into(), allowance, tier)
     })
@@ -2104,7 +2422,7 @@ async fn store_writes(
     .map_err(|e| {
         // Refused for the account's room rather than the address's
         // day: say which, or the advice is wrong.
-        if e == pad::Error::OverAllowance && by_account < by_address {
+        if e == pad::Error::OverRoom {
             (
                 StatusCode::INSUFFICIENT_STORAGE,
                 accounts::AccountError::OverQuota(state.accounts.limits_of(plan).bytes).message(),
@@ -2126,10 +2444,15 @@ async fn store_writes(
             tracing::error!(pad = %name, error = %e.message(), "could not record an owned pad's size");
         }
     }
-    Ok(Wrote {
+    // There now, whatever its address asks after next.
+    if written.seq > 0 {
+        state.names.told(caller, &name, now, true);
+    }
+    let wrote = Wrote {
         seq: written.seq,
         hashes: written.hashes,
-    })
+    };
+    Ok((wrote, with))
 }
 
 /// `curl -sSf https://ajar.rishwanth.dev/run.sh | sh`
@@ -2216,8 +2539,12 @@ fn caller_ip(
     if !trust_forwarded {
         return peer;
     }
+    // The last header as well as the last hop in it: a proxy may add a line
+    // of its own after one the caller sent.
     headers
-        .get("x-forwarded-for")
+        .get_all("x-forwarded-for")
+        .iter()
+        .next_back()
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.rsplit(',').next())
         .and_then(|v| v.trim().parse().ok())
@@ -2349,6 +2676,53 @@ mod tests {
         }
     }
 
+    #[test]
+    fn nginx_s_access_logs_leave_it_out_too() {
+        // The front since 14 November. It logs what a format names and
+        // nothing else, so the format is what to look at: none of those
+        // headers, nor a query string, which on the way back from Google or
+        // GitHub holds a sign-in's one-time code.
+        let conf = include_str!("../../../deploy/nginx/nginx.conf");
+        let sites = include_str!("../../../deploy/nginx/sites.conf");
+        let lines = |of: &'static str, what: &'static str| {
+            of.lines()
+                .map(str::trim)
+                .filter(move |l| l.starts_with(what))
+        };
+        let formats: Vec<&str> = lines(conf, "log_format")
+            .chain(lines(sites, "log_format"))
+            .collect();
+        assert_eq!(formats.len(), 1, "one format, checked here: {formats:?}");
+        let format = formats[0]
+            .strip_prefix("log_format ajar escape=json ")
+            .unwrap();
+        for kept in [
+            "pad_code",
+            "cookie",
+            "authorization",
+            "$args",
+            "$query_string",
+            "$request_uri",
+            "$request\"",
+            "$http_referer",
+            "$arg_",
+        ] {
+            assert!(!format.contains(kept), "the log keeps {kept}: {format}");
+        }
+        // Every site logs in it, and in nothing nginx defines for itself:
+        // `combined`, the default, has the whole address.
+        let logs: Vec<&str> = lines(conf, "access_log")
+            .chain(lines(sites, "access_log"))
+            .collect();
+        assert_eq!(logs.len(), 4, "off, and one a site: {logs:?}");
+        for log in logs {
+            assert!(
+                log == "access_log off;" || log.ends_with(" ajar;"),
+                "a log in another format: {log}"
+            );
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_peer_that_stops_reading_is_cut_off() {
@@ -2392,6 +2766,18 @@ mod tests {
         // limits must charge the real one. Reading the leftmost here is what
         // made every per-address limit in the relay decorative.
         let headers = forwarded("1.2.3.4, 203.0.113.9");
+        assert_eq!(
+            caller_ip(&headers, ip("127.0.0.1"), true),
+            ip("203.0.113.9")
+        );
+    }
+
+    #[test]
+    fn a_forged_header_beside_the_proxy_s_is_not_the_one_read() {
+        // A proxy may add a header of its own after the caller's, rather than
+        // to it. Ours replaces it; somebody else's may not.
+        let mut headers = forwarded("1.2.3.4");
+        headers.append("x-forwarded-for", "203.0.113.9".parse().unwrap());
         assert_eq!(
             caller_ip(&headers, ip("127.0.0.1"), true),
             ip("203.0.113.9")

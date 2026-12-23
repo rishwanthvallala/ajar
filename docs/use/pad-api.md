@@ -14,7 +14,7 @@ wrong, and is meant to be read.
 
 ```sh
 H=https://code.rishwanth.dev
-NAME=$(curl -sS -X POST $H/api/pads | jq -r .name)        # a name nobody has: three words
+NAME=$(curl -sS -X POST $H/api/pads | jq -r .name)        # a name nobody has, nor will guess: three words
 curl -sS -X PUT --data-binary @report.pdf $H/api/pad/$NAME/files/docs/report.pdf
 curl -sS -X PUT --data-binary 'print("hi")' $H/api/pad/$NAME/files/main.py
 curl -sS $H/api/pad/$NAME/files                           # what is in it
@@ -25,13 +25,17 @@ echo "$H/$NAME"                                           # the link to give a p
 
 ## A pad
 
-- **Its name is its address**: 1 to 64 of `a-z`, `0-9` and `-`. A pad
-  exists once something has been written to it; there is nothing to create
-  first. `POST /api/pads` only hands back a name that is free —
-  `{"name", "url", "files"}` — and you may as well choose your own.
+- **Its name is its address**: 1 to 64 of `a-z`, `0-9` and `-`, with no `-`
+  at either end, and none of the few words the site uses itself (`api`,
+  `help`). A pad exists once something has been written to it; there is
+  nothing to create first. `POST /api/pads` only hands back a name that is
+  free, `{"name", "url", "files"}`: three words at random, of some 460
+  billion. You may choose your own, and then so may anyone else.
 - **Anyone with the name can read and change it**, unless somebody signed
-  in owns it and has said otherwise. Treat the name as the secret, and do
-  not put secrets in a pad.
+  in owns it and has said otherwise. Treat the name as the secret, so take
+  one from `POST /api/pads` for anything you would mind a stranger finding
+  — `test` and `demo` are the first anybody tries — and do not put secrets in a
+  pad.
 - **A pad somebody owns** may need a link's code to read or to change:
   send it as the header `x-pad-code: <code>`, the part after `#` in the
   link they gave you. Without it the answer is `403`, and says which —
@@ -39,7 +43,8 @@ echo "$H/$NAME"                                           # the link to give a p
 - **What it holds**: `GET /api/limits?pad=<name>` says, as `pad.files` and
   `pad.bytes`. 500 files and 50 MB when nobody owns it; 1,500 files in a
   pad of an account; more on the paid plan. A pad nobody owns lasts 90
-  days after it was last opened or written.
+  days after it was last opened, read or written, through this API or in a
+  browser.
 
 ## Files, one at a time
 
@@ -50,8 +55,8 @@ removed: a file's path implies them.
 | | |
 |---|---|
 | `PUT` | The body is the file, as it is — any bytes, any type, up to 24 MB. Makes it or replaces it. Answers `{"path", "seq", "hash", "bytes", "text"}` |
-| `GET` | The file, as it is. `ETag` is its hash; `x-pad-text: 1` when it is text |
-| `DELETE` | Removes it. `404` if it is not there |
+| `GET` | The file, as it is. `ETag` is its hash, `x-pad-seq` the pad's sequence when it last changed; `x-pad-text: 1` when it is text |
+| `DELETE` | Removes it. Answers `{"path", "seq", "removed"}`; `404` if it is not there |
 | `GET /api/pad/<name>/files` | The listing: `{"exists", "seq", "files": [{"path", "bytes", "text", "hash", "seq"}]}`, no contents |
 
 - **Text or not is decided by the bytes**: valid UTF-8 with no NUL in it is
@@ -60,19 +65,26 @@ removed: a file's path implies them.
   as it came.
 - **`bytes`** is what a file takes of the pad's room: its size when it is
   text, and a third more than its size when it is not.
-- **To replace only what you read**, send `If-Match: <hash>` with a `PUT`:
-  it is refused with `409` if the file has changed since. Without it, the
-  last write wins.
-- A path the pad cannot keep — empty parts, `..`, a backslash, a control
-  character, over 512 bytes — is refused with `400` and the reason.
-  `node_modules/`, `.git/`, `__pycache__/` and `.pyc` files are taken, but
-  the page does not show them and removes them when somebody next runs a
-  command in the pad: do not put them in one.
+- **To replace or remove only what you read**, send `If-Match: <hash>` with
+  the `PUT` or the `DELETE` — the `ETag` as you were given it will do, or
+  several with commas between — and it is refused with `409` if the file has
+  changed since. `If-Match: *` is any file, but one that is there, and
+  `If-None-Match: *` one that is not: to make a file and never write over
+  somebody's. Without any, the last write wins.
+- A path the pad cannot keep is refused with `400` and the reason: empty
+  parts, `..`, a backslash, a control character or one that turns the text's
+  direction around, over 512 bytes; anything in a `.git/` folder, which is a
+  repository's own and not the project; and `.ajar/` and `.deps/` at the
+  top, which are the page's.
+- Files under names the page leaves out — `node_modules/`, `__pycache__/`,
+  `.pyc` — are taken and kept, but the page neither shows them nor puts them
+  in the sandbox: do not put them in a pad.
 
 ## Many files at once
 
 `PUT /api/pad/<name>` with JSON takes many changes as one — all of them or
-none — which is what to use for a project:
+none — which is what to use for a project. One file it cannot keep refuses
+them all, so leave out `.git/` and the rest above:
 
 ```sh
 curl -sS -X PUT -H 'content-type: application/json' -H 'x-pad-notify: 1' \
@@ -83,8 +95,11 @@ curl -sS -X PUT -H 'content-type: application/json' -H 'x-pad-notify: 1' \
   ]}' $H/api/pad/$NAME
 ```
 
-- `content` is the file's text, or its base64 with `"encoding":"base64"`;
-  `null` removes the file. The answer is `{"seq", "hashes"}`.
+- `content` is the file's text, or its base64 with `"encoding":"base64"`,
+  padded with `=` to whole groups of four; `null` removes the file. The
+  answer is `{"seq", "hashes"}`.
+- `"base"` beside `content` is `If-Match` for that one file: a hash, `"*"`,
+  or `""` for a file that must not be there yet.
 - One request is at most 33 MB of JSON, and at most four changes for every
   file the pad may hold.
 - `x-pad-notify: 1` tells whoever has the pad open that it changed (below).
@@ -111,14 +126,20 @@ code, and no output to fetch but what a person's run last printed
 
 | | |
 |---|---|
-| `400` | A name or path that will not do; the text says why |
+| `400` | A name, a path or a file's base64 that will not do, or a body that is not JSON where it should be; the text says why |
 | `403` | The pad is private, or yours to view and not to change |
 | `404` | No such file, or no such route |
-| `409` | `If-Match` did not match: the file changed |
+| `405` | A route there is, but not by that method |
+| `408` | The body stopped arriving for 20 seconds, or took over ten minutes. Send it again |
+| `409` | `If-Match`, `If-None-Match` or a `base` did not hold: read the file again |
 | `410` | The pad was deleted by its owner |
-| `413` | Too big for the pad: more bytes or files than it holds. The text has the numbers |
-| `429` | Too much from this address — too many reads at once, or more added today than an address may (256 MB). Wait, and try again |
-| `503`, `507` | The server is busy, or out of room: try again later |
+| `413` | Too big: for the pad, more bytes or files than it holds, or for one request. The text has the numbers |
+| `415` | JSON sent without `content-type: application/json` |
+| `422` | JSON, but not of the shape above. The text says where |
+| `429` | Too much from this address, and the text says which: too many reads at once, more added today than an address may (256 MB), or, in a minute, too many names asked for that no pad has. Wait, and try again |
+| `500` | The server's own fault. Try again in a moment |
+| `503` | The server is busy: try again in a few seconds |
+| `507` | No room: in the account the pad belongs to, for its owner to make, or on the server. The text says which |
 
 ## Being a good guest
 

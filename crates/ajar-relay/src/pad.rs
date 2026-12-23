@@ -36,6 +36,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+mod plain;
 mod splice;
 
 /// Total bytes one pad may hold, by default ([`Limits::bytes`]).
@@ -253,6 +254,15 @@ pub const RESERVED: &[&str] = &[
     "terms",
     "privacy",
     "pricing",
+    // Where somebody would write to, pay or sign in: a stranger's pad there
+    // would pass for ours. Reserved on 23 December, before anyone had one.
+    "billing",
+    "support",
+    "security",
+    "signin",
+    "contact",
+    "legal",
+    "preview",
     "docs",
     "help",
     "status",
@@ -354,6 +364,8 @@ pub enum Error {
     /// This write would add more than the caller's address has left for the
     /// day. See `quota::MAX_PAD_GROWTH_PER_IP`.
     OverAllowance,
+    /// It would add more than the account that owns the pad has room for.
+    OverRoom,
     /// Edits sent against a version of a file the store no longer holds. The
     /// browser sends the whole file instead.
     Stale,
@@ -371,6 +383,13 @@ impl Error {
             // Quoted as Rust quotes a string, so a tab or a line break in the
             // name shows as `\t` or `\n` rather than breaking the message.
             Error::Unstorable { path, why } => format!("{path:?} cannot be stored: {why}"),
+            // A run's output is held to 32 KB, and in megabytes that was "0.0
+            // MB is over the 0 MB limit".
+            Error::TooBig { bytes, limit } if *limit < 1024 * 1024 => format!(
+                "{:.1} KB is over the {} KB limit",
+                *bytes as f64 / 1024.0,
+                limit / 1024
+            ),
             Error::TooBig { bytes, limit } => format!(
                 "{:.1} MB is over the {} MB limit",
                 *bytes as f64 / (1024.0 * 1024.0),
@@ -395,9 +414,12 @@ impl Error {
                  or remove something first"
                     .into()
             }
+            Error::OverRoom => "the account this pad belongs to has no room for that".into(),
             Error::Stale => "a file changed since this page last read it".into(),
             Error::BadEdit(why) => format!("that edit will not apply: {why}"),
-            Error::Io(e) => format!("could not store that: {e}"),
+            // For the journal: whoever asked is told something they can use
+            // (`refuse` in main.rs).
+            Error::Io(e) => e.clone(),
         }
     }
 }
@@ -482,7 +504,10 @@ pub fn check_path(path: &str) -> Result<(), Error> {
 ///
 /// No control characters — a tab, a line break, an escape: a name that
 /// reaches other people's file trees, terminals and archives must not be
-/// able to rearrange them, and nothing a person names a file has one. And
+/// able to rearrange them, and nothing a person names a file has one. U+009B
+/// is a terminal's `ESC [` in one character, and the ones that turn the
+/// direction of text around make `invoice…fdp.py` read as a PDF; until 23
+/// December only the first thirty-two and DEL were refused. And
 /// nothing under `.ajar/` or `.deps/` or in a `.git` folder: the page's own
 /// machinery, the packages pip installed, and a repository's, which the page
 /// never saves (`IGNORED` in pad/src/sync.ts) and never shows — so a file
@@ -497,13 +522,20 @@ fn check_storable(path: &str) -> Result<(), Error> {
             why,
         })
     };
-    if path.chars().any(|c| c < '\u{20}' || c == '\u{7f}') {
+    if path.chars().any(char::is_control) {
         return refuse("its name has a control character in it — a tab, a line break or the like");
     }
-    if path.starts_with(".ajar/") {
+    if path
+        .chars()
+        .any(|c| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+    {
+        return refuse("its name has a character in it that shows the rest of it backwards");
+    }
+    // The folder, or a file of its name, which would be in the folder's way.
+    if path == ".ajar" || path.starts_with(".ajar/") {
         return refuse("the .ajar folder is the page's own machinery, which a pad never keeps");
     }
-    if path.starts_with(".deps/") {
+    if path == ".deps" || path.starts_with(".deps/") {
         return refuse(
             "installed packages are never kept with a pad — requirements.txt carries them",
         );
@@ -515,15 +547,17 @@ fn check_storable(path: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// Whether text is base64 the way a browser writes it (`btoa`), so far: the
-/// standard alphabet, and `=` only as the last one or two characters of a
-/// whole group. Fed in pieces, as a file being streamed is.
+/// Whether text is base64 the way a browser writes it (`btoa`): the standard
+/// alphabet in whole groups of four, `=` only as the last one or two
+/// characters. Fed in pieces, as a file being streamed is.
 ///
-/// Not that it is whole groups. A file too big for one request arrives as
-/// its first part, cut wherever the request ran out (`pieces` in
-/// pad/src/store.ts), and the rest is added by edits — so text without
-/// padding may stop part-way through a group. Padding says it is the end,
-/// and then it has to be.
+/// Whole groups since 23 December. A file too big for one request arrives as
+/// its first part with the rest added by edits, and the parts were cut
+/// wherever the request ran out until the page began cutting them between
+/// groups on 3 December (`pieces` in pad/src/store.ts). Text one character
+/// over a group is what `atob` throws on, in the middle of filling the
+/// sandbox: nobody who opened the pad could run anything until the file was
+/// deleted.
 #[derive(Debug, Default)]
 pub(crate) struct Base64Shape {
     len: u64,
@@ -544,7 +578,7 @@ impl Base64Shape {
     }
 
     pub(crate) fn ok(&self) -> bool {
-        !self.bad && (self.padding == 0 || self.len.is_multiple_of(4))
+        !self.bad && self.len.is_multiple_of(4)
     }
 }
 
@@ -555,7 +589,7 @@ fn base64_shaped(text: &str) -> bool {
 }
 
 /// What a binary file's content is refused for when it is not base64.
-const NOT_BASE64: &str = "it is sent as base64 and is not base64";
+const NOT_BASE64: &str = "it is sent as base64 and is not base64, padded to whole groups of four";
 
 /// One change to a file's text: `remove` characters at `at`, then `insert`
 /// there. Counted in UTF-16 code units, as a browser counts a string.
@@ -579,12 +613,17 @@ pub struct Write {
     pub encoding: Encoding,
     /// The hash of the stored file `edits` apply to — or, beside `content`,
     /// of the one the whole file replaces, and the write is refused (stale)
-    /// when that is not what is stored.
+    /// when that is not what is stored. Empty for a file that must not be
+    /// there yet, and [`ANY`] for one that must, whatever it holds.
     #[serde(default)]
     pub base: Option<String>,
     #[serde(default, deserialize_with = "edits")]
     pub edits: Option<Vec<Edit>>,
 }
+
+/// A [`Write::base`] for a file that has to be there, whatever it holds:
+/// `If-Match: *`.
+pub const ANY: &str = "*";
 
 /// What one request's list of writes is read up to, whatever a pad may hold:
 /// it is parsed before the store is asked, so it cannot follow the configured
@@ -795,19 +834,22 @@ impl LastRun {
 const RUN_SIZE: &str = "length(CAST(output AS BLOB)) + length(CAST(command AS BLOB)) \
                         + length(CAST(path AS BLOB))";
 
+/// A path's bytes in a row, as [`row_cost`] counts them, in SQL.
+const PATH_SIZE: &str = "length(CAST(path AS BLOB))";
+
 /// How many paths a preview names.
 pub const SUMMARY_PATHS: usize = 6;
 /// The largest file a preview reads, to quote its first lines.
 pub const SUMMARY_LEAD_MAX: u64 = 64 * 1024;
 
-/// The file a preview quotes: the one a reader would open first, if it is
-/// text and small enough to read for a preview.
 /// A path in a hidden folder, or a hidden file: `.deps/…`, `.ajar/…`, `.keep`.
 fn hidden(path: &str) -> bool {
     path.split('/')
         .any(|part| part.starts_with('.') || part == "__pycache__")
 }
 
+/// The file a preview quotes: the one a reader would open first, if it is
+/// text and small enough to read for a preview.
 fn lead_file(rows: &BTreeMap<String, Row>) -> Option<(String, Row)> {
     const FIRST: [&str; 8] = [
         "main.py",
@@ -868,6 +910,41 @@ pub struct Opened {
     /// The blobs in `parts`, kept from being deleted until this is dropped,
     /// which a caller does when it has sent them or given up.
     pub reading: Reading,
+}
+
+/// One file of a pad, opened to be sent as itself rather than as the JSON
+/// it is kept as: see [`plain`] and [`Store::open_file`].
+pub struct OpenedFile {
+    pub encoding: Encoding,
+    /// The pad's sequence when it last changed.
+    pub seq: u64,
+    pub hash: String,
+    /// How many bytes it comes to.
+    pub bytes: u64,
+    plain: plain::Plain,
+    /// Its blob, kept from being deleted until this is dropped.
+    _reading: Reading,
+}
+
+impl OpenedFile {
+    /// The next `size` bytes or so of it; none when there are no more.
+    pub fn next(&mut self, size: usize) -> Result<Vec<u8>, Error> {
+        self.plain.next(size).map_err(|e| self.unreadable(e))
+    }
+
+    fn unreadable(&self, e: splice::Error) -> Error {
+        unreadable(&self.hash, e)
+    }
+}
+
+/// What a blob that will not be read is put down as.
+fn unreadable(blob: &str, e: splice::Error) -> Error {
+    Error::Io(match e {
+        splice::Error::Io(e) => format!("reading blob {blob}: {e}"),
+        splice::Error::Corrupt | splice::Error::Edit(_) => {
+            format!("blob {blob} is not what the store writes")
+        }
+    })
 }
 
 /// Blobs in use — being sent to a reader, or edited — and by how many.
@@ -945,11 +1022,23 @@ struct Job {
     edited: Vec<usize>,
     /// Whether each write is the last to its path in the request.
     last: Vec<bool>,
-    allowance: u64,
+    allowance: Allowance,
     limits: Limits,
     /// The versions the edits were made against, kept from being deleted
     /// until the commit — held for that, never read.
     _bases: Option<Reading>,
+}
+
+/// What a write may add: to the store, from the address it came from, and to
+/// the pads of the account that owns the pad.
+///
+/// Apart, because they count different things. An address is charged for the
+/// rows a file takes as well as its text ([`row_cost`]); an account is told
+/// how big its files are, and its room is held to that.
+#[derive(Clone, Copy)]
+pub struct Allowance {
+    pub address: u64,
+    pub account: u64,
 }
 
 /// A save in the queue, and what became of it.
@@ -964,6 +1053,59 @@ struct Applied {
     written: Written,
     /// The store's bytes it adds, or gives back.
     held: i64,
+}
+
+/// What a file's row in the database takes, besides its path, and a kept
+/// version's for each file it names: 200 to 270 bytes with the row in `blobs`,
+/// and 120 to 180, measured on 23 December with names of 20 to 500 letters.
+///
+/// Counted since then. A file was charged for its text alone, so pads of empty
+/// files with long names cost an address next to nothing of its day, and as
+/// little again for every version kept of them: 1.4 MB sent grew `store.db` by
+/// 22 MB, outside the allowance and the ceiling both.
+const ROW: u64 = 256;
+
+fn row_cost(path: &str) -> u64 {
+    path.len() as u64 + ROW
+}
+
+/// What the rows of a pad's files take.
+fn rows_cost(rows: &BTreeMap<String, Row>) -> u64 {
+    rows.keys().map(|path| row_cost(path)).sum()
+}
+
+/// What a change does to the bytes the store holds: the blobs held and let
+/// go, and the rows naming them.
+#[derive(Clone, Copy, Default)]
+struct Held {
+    blobs: i64,
+    rows: i64,
+}
+
+impl Held {
+    fn all(self) -> i64 {
+        self.blobs + self.rows
+    }
+}
+
+impl std::ops::AddAssign for Held {
+    fn add_assign(&mut self, other: Held) {
+        self.blobs += other.blobs;
+        self.rows += other.rows;
+    }
+}
+
+/// Whether a write is edits to the file it names, rather than the whole of it
+/// or its removal: beside `content`, `edits` are nothing.
+fn is_edit(w: &Write) -> bool {
+    w.content.is_none() && w.edits.is_some()
+}
+
+/// The files these writes edit, each once, in order: for taking a turn at
+/// each, which nobody then does in another order.
+pub fn edited(writes: &[Write]) -> std::collections::BTreeSet<&str> {
+    let edits = writes.iter().filter(|w| is_edit(w));
+    edits.map(|w| w.path.as_str()).collect()
 }
 
 /// Whether `row` is the version `w`'s edits were made against.
@@ -1062,8 +1204,9 @@ pub struct Store {
     /// checks and its transaction are one step, so two writes to one pad
     /// cannot both start from the same version and lose one another.
     db: Mutex<Connection>,
-    /// Bytes of the blobs some file holds, and of the last runs kept in the
-    /// database, maintained rather than measured.
+    /// Bytes of the blobs some file holds, of the last runs kept in the
+    /// database, and of the rows of files and versions ([`row_cost`]),
+    /// maintained rather than measured.
     ///
     /// A blob is counted once however many pads hold it, which is what it
     /// costs the disk. One held by nothing stops counting at once, though its
@@ -1218,7 +1361,9 @@ impl Store {
             .query_row(
                 &format!(
                     "SELECT (SELECT COALESCE(SUM(stored), 0) FROM blobs WHERE refs > 0)
-                          + (SELECT COALESCE(SUM({RUN_SIZE}), 0) FROM last_runs)"
+                          + (SELECT COALESCE(SUM({RUN_SIZE}), 0) FROM last_runs)
+                          + (SELECT COALESCE(SUM({ROW} + {PATH_SIZE}), 0) FROM files)
+                          + (SELECT COALESCE(SUM({ROW} + {PATH_SIZE}), 0) FROM version_files)"
                 ),
                 [],
                 |r| r.get(0),
@@ -1336,8 +1481,6 @@ impl Store {
         Ok(())
     }
 
-    /// Bytes of the blobs some pad holds right now, and of the last runs
-    /// pads keep.
     /// The paid plan's pad limits, beside the free ones `open` was given.
     pub fn with_paid(mut self, paid: Limits) -> Self {
         self.paid = paid;
@@ -1360,6 +1503,8 @@ impl Store {
         }
     }
 
+    /// Bytes of the blobs some pad holds right now, of the last runs pads
+    /// keep, and of the rows that say which file is where ([`row_cost`]).
     pub fn used(&self) -> u64 {
         self.used.load(Ordering::Relaxed)
     }
@@ -1459,6 +1604,24 @@ impl Store {
             .optional()?)
     }
 
+    /// One file's row, looked up by its path.
+    fn row(db: &Connection, name: &str, path: &str) -> Result<Option<Row>, Error> {
+        Ok(db
+            .prepare_cached(
+                "SELECT blob, encoding, seq, size, stored FROM files WHERE pad = ?1 AND path = ?2",
+            )?
+            .query_row([name, path], |r| {
+                Ok(Row {
+                    blob: r.get(0)?,
+                    encoding: encoding_from(r.get(1)?),
+                    seq: r.get::<_, i64>(2)? as u64,
+                    size: r.get::<_, i64>(3)? as u64,
+                    stored: r.get::<_, i64>(4)? as u64,
+                })
+            })
+            .optional()?)
+    }
+
     fn rows(db: &Connection, name: &str) -> Result<BTreeMap<String, Row>, Error> {
         let mut q = db.prepare_cached(
             "SELECT path, blob, encoding, seq, size, stored FROM files WHERE pad = ?1 ORDER BY path",
@@ -1480,7 +1643,8 @@ impl Store {
 
     /// Move a pad's files from `old` to `new`, for the paths in `changed` and
     /// any `old` has that `new` does not, counting each blob's holders as it
-    /// goes. Returns the change in bytes held, for `used`.
+    /// goes. Returns the change in bytes held, for `used`: the blobs' and the
+    /// rows'.
     fn apply_rows(
         tx: &Connection,
         name: &str,
@@ -1503,6 +1667,7 @@ impl Store {
                 count(&row.blob, row.stored, -1)?;
             }
         }
+        let rows = rows_cost(new) as i64 - rows_cost(old) as i64;
         for path in changed {
             let Some(row) = new.get(path) else { continue };
             count(&row.blob, row.stored, 1)?;
@@ -1523,7 +1688,7 @@ impl Store {
                 ],
             )?;
         }
-        Ok(held)
+        Ok(held + rows)
     }
 
     /// A blob's holders — files and versions — changed by `by`. Returns what
@@ -1568,7 +1733,7 @@ impl Store {
         rows: &BTreeMap<String, Row>,
         seq: u64,
         now: u64,
-    ) -> Result<i64, Error> {
+    ) -> Result<Held, Error> {
         let id: i64 = tx.query_row(
             "SELECT COALESCE(MAX(id), 0) + 1 FROM versions WHERE pad = ?1",
             [name],
@@ -1579,15 +1744,19 @@ impl Store {
             "INSERT INTO versions (pad, id, at_ms, seq, files, bytes) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![name, id, now as i64, seq as i64, rows.len() as i64, bytes as i64],
         )?;
-        let mut held = 0;
+        let mut held = Held {
+            blobs: 0,
+            rows: rows_cost(rows) as i64,
+        };
         for (path, row) in rows {
             tx.execute(
                 "INSERT INTO version_files (pad, version, path, blob, encoding, size, stored) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![name, id, path, row.blob, encoding_code(row.encoding), row.size as i64, row.stored as i64],
             )?;
-            held += Self::count_ref(tx, &row.blob, row.stored, 1, now)?;
+            held.blobs += Self::count_ref(tx, &row.blob, row.stored, 1, now)?;
         }
-        Ok(held + Self::prune_versions(tx, limits, name, now)?)
+        held += Self::prune_versions(tx, limits, name, now)?;
+        Ok(held)
     }
 
     /// Versions past [`Limits::versions`], [`Limits::history_bytes`] or [`Limits::version_age`],
@@ -1598,7 +1767,7 @@ impl Store {
         limits: &Limits,
         name: &str,
         now: u64,
-    ) -> Result<i64, Error> {
+    ) -> Result<Held, Error> {
         let versions: Vec<(i64, u64, u64)> = {
             let mut q = tx.prepare_cached(
                 "SELECT id, at_ms, bytes FROM versions WHERE pad = ?1 ORDER BY id DESC",
@@ -1614,7 +1783,7 @@ impl Store {
         };
         let oldest = now.saturating_sub(limits.version_age.as_millis() as u64);
         let mut total = 0u64;
-        let mut held = 0;
+        let mut held = Held::default();
         for (i, (id, at, bytes)) in versions.into_iter().enumerate() {
             total += bytes;
             if i == 0 || (i < limits.versions && total <= limits.history_bytes && at >= oldest) {
@@ -1625,19 +1794,20 @@ impl Store {
         Ok(held)
     }
 
-    fn drop_version(tx: &Connection, name: &str, id: i64, now: u64) -> Result<i64, Error> {
-        let files: Vec<(String, u64)> = {
+    fn drop_version(tx: &Connection, name: &str, id: i64, now: u64) -> Result<Held, Error> {
+        let files: Vec<(String, String, u64)> = {
             let mut q = tx.prepare_cached(
-                "SELECT blob, stored FROM version_files WHERE pad = ?1 AND version = ?2",
+                "SELECT path, blob, stored FROM version_files WHERE pad = ?1 AND version = ?2",
             )?;
             let rows = q.query_map(params![name, id], |r| {
-                Ok((r.get(0)?, r.get::<_, i64>(1)? as u64))
+                Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? as u64))
             })?;
             rows.collect::<Result<_, _>>()?
         };
-        let mut held = 0;
-        for (blob, stored) in files {
-            held += Self::count_ref(tx, &blob, stored, -1, now)?;
+        let mut held = Held::default();
+        for (path, blob, stored) in files {
+            held.rows -= row_cost(&path) as i64;
+            held.blobs += Self::count_ref(tx, &blob, stored, -1, now)?;
         }
         tx.execute(
             "DELETE FROM version_files WHERE pad = ?1 AND version = ?2",
@@ -1659,7 +1829,7 @@ impl Store {
         };
         let mut held = 0;
         for id in ids {
-            held += Self::drop_version(tx, name, id, now)?;
+            held += Self::drop_version(tx, name, id, now)?.all();
         }
         Ok(held)
     }
@@ -1845,8 +2015,17 @@ impl Store {
     /// Keep the pad as it is now as a version, unless the newest already is
     /// it: asked for before a restore, so whatever the restore replaces can be
     /// had back. Returns the version that is the pad now, if it has files —
-    /// and none for a lapsed pad, which is nobody's to keep.
-    pub fn keep_now(&self, name: &str, plan: Tier) -> Result<Option<u64>, Error> {
+    /// and none for a lapsed pad, which is nobody's to keep — and the bytes it
+    /// added, which is what whoever asked is charged: a version's text is the
+    /// pad's, and its rows are its own ([`row_cost`]). Past `allowance`, or a
+    /// store with no room, it is refused; one that takes the place of as big
+    /// a version adds nothing, and always goes in.
+    pub fn keep_within(
+        &self,
+        name: &str,
+        plan: Tier,
+        allowance: u64,
+    ) -> Result<Option<(u64, u64)>, Error> {
         check_name(name)?;
         let mut db = self.db.lock();
         let Some(head) = Self::head(&db, name)? else {
@@ -1867,19 +2046,34 @@ impl Store {
                     db.query_row("SELECT MAX(id) FROM versions WHERE pad = ?1", [name], |r| {
                         r.get(0)
                     })?;
-                return Ok(Some(id as u64));
+                return Ok(Some((id as u64, 0)));
             }
         }
         let now = now_ms();
         let tx = db.transaction()?;
         let held = Self::keep_version(&tx, self.limits_of(plan), name, &rows, head.seq, now)?;
+        // Refused, `tx` is dropped, and nothing was kept.
+        let grew = held.rows.max(0) as u64;
+        if grew > allowance {
+            return Err(Error::OverAllowance);
+        }
+        if held.all() > 0 && self.used() + held.all() as u64 > self.ceiling {
+            return Err(Error::StoreFull);
+        }
         tx.commit()?;
-        self.adjust(held);
+        self.adjust(held.all());
         self.release(&db);
         let id: i64 = db.query_row("SELECT MAX(id) FROM versions WHERE pad = ?1", [name], |r| {
             r.get(0)
         })?;
-        Ok(Some(id as u64))
+        Ok(Some((id as u64, grew)))
+    }
+
+    /// [`Store::keep_within`] with no allowance, for the tests: every real
+    /// one is asked for from an address that has one.
+    #[cfg(test)]
+    pub fn keep_now(&self, name: &str, plan: Tier) -> Result<Option<u64>, Error> {
+        Ok(self.keep_within(name, plan, u64::MAX)?.map(|(id, _)| id))
     }
 
     /// Delete a pad outright — its owner said so. The name is the accounts
@@ -1977,6 +2171,9 @@ impl Store {
     /// name is free. For a program that works on a pad a file at a time
     /// (http_files.rs): reading the pad whole to learn its names is every
     /// byte of it.
+    ///
+    /// Renews the lease, as a page's read does: a script that looks at a pad
+    /// every day is somebody using it.
     pub fn entries(&self, name: &str) -> Result<Option<(u64, Vec<Entry>)>, Error> {
         check_name(name)?;
         let db = self.db.lock();
@@ -1986,6 +2183,7 @@ impl Store {
         if self.lapsed(name, head.touched_ms) {
             return Ok(None);
         }
+        Self::renew(&db, name, head.touched_ms)?;
         let entries = Self::rows(&db, name)?
             .into_iter()
             .map(|(path, row)| Entry {
@@ -1999,11 +2197,23 @@ impl Store {
         Ok(Some((head.seq, entries)))
     }
 
-    /// One file of a pad: its content as stored — text, or base64 — and its
-    /// hash. `Ok(None)` when the pad or the file is not there.
-    pub fn file(&self, name: &str, path: &str) -> Result<Option<(File, String)>, Error> {
+    /// One file's hash, looked up without the rest of the pad; none when the
+    /// pad or the file is not there.
+    pub fn hash_at(&self, name: &str, path: &str) -> Result<Option<String>, Error> {
         check_name(name)?;
-        let (row, _reading) = {
+        let db = self.db.lock();
+        if !self.live(&db, name)? {
+            return Ok(None);
+        }
+        Ok(Self::row(&db, name, path)?.map(|row| row.blob))
+    }
+
+    /// One file of a pad, opened to be sent as itself a piece at a time
+    /// ([`OpenedFile::next`]). `Ok(None)` when the pad or the file is not
+    /// there. Renews the lease, as [`Store::entries`] does.
+    pub fn open_file(&self, name: &str, path: &str) -> Result<Option<OpenedFile>, Error> {
+        check_name(name)?;
+        let (row, reading) = {
             let db = self.db.lock();
             let Some(head) = Self::head(&db, name)? else {
                 return Ok(None);
@@ -2011,20 +2221,28 @@ impl Store {
             if self.lapsed(name, head.touched_ms) {
                 return Ok(None);
             }
-            let Some(row) = Self::rows(&db, name)?.remove(path) else {
+            Self::renew(&db, name, head.touched_ms)?;
+            let Some(row) = Self::row(&db, name, path)? else {
                 return Ok(None);
             };
             let reading = self.hold(&db, vec![row.blob.clone()]);
             (row, reading)
         };
-        Ok(Some((
-            File {
-                content: self.blob_text(&row.blob)?,
-                encoding: row.encoding,
-                seq: row.seq,
-            },
-            row.blob,
-        )))
+        let (plain, bytes) = std::fs::File::open(self.blob_path(&row.blob))
+            .map_err(splice::Error::Io)
+            .and_then(|file| {
+                let base64 = row.encoding == Encoding::Base64;
+                plain::Plain::open(file, base64, row.size, row.stored)
+            })
+            .map_err(|e| unreadable(&row.blob, e))?;
+        Ok(Some(OpenedFile {
+            encoding: row.encoding,
+            seq: row.seq,
+            hash: row.blob,
+            bytes,
+            plain,
+            _reading: reading,
+        }))
     }
 
     /// What a link preview shows of a pad: how many files, which, and the first
@@ -2076,6 +2294,11 @@ impl Store {
     /// bytes it adds, which is what the writer is charged. `Ok(None)` for a
     /// pad that is not there, which has nothing to keep it with.
     ///
+    /// Refused with [`Error::OverAllowance`] when what it adds is more than
+    /// `allowance`. The whole run was held to that until 23 December, so with
+    /// the day's allowance spent a program run again was refused its output,
+    /// though it took the place of as much.
+    ///
     /// Counted against the store's ceiling as a file is, and refused with
     /// [`Error::StoreFull`] when what it adds would go past it — a smaller one
     /// in place of a bigger one always goes in. Not counted against the
@@ -2086,7 +2309,12 @@ impl Store {
     /// would add a second database write to every run for a sum the per-pad
     /// cap already bounds, and a size on the dashboard nobody could find in
     /// the pad.
-    pub fn set_last_run(&self, name: &str, run: &LastRun) -> Result<Option<u64>, Error> {
+    pub fn keep_run(
+        &self,
+        name: &str,
+        run: &LastRun,
+        allowance: u64,
+    ) -> Result<Option<u64>, Error> {
         check_name(name)?;
         if run.output.len() > LAST_RUN_MAX {
             return Err(Error::TooBig {
@@ -2107,6 +2335,9 @@ impl Store {
         // Under the store's lock, as a write's check is, so the two cannot
         // both see the same room and together go past it.
         let grew = after.saturating_sub(before);
+        if grew > allowance {
+            return Err(Error::OverAllowance);
+        }
         if grew > 0 && self.used() + grew > self.ceiling {
             return Err(Error::StoreFull);
         }
@@ -2118,6 +2349,12 @@ impl Store {
         )?;
         self.adjust(after as i64 - before as i64);
         Ok(Some(grew))
+    }
+
+    /// [`Store::keep_run`] with no allowance, for the tests.
+    #[cfg(test)]
+    pub fn set_last_run(&self, name: &str, run: &LastRun) -> Result<Option<u64>, Error> {
+        self.keep_run(name, run, u64::MAX)
     }
 
     /// The pad's last run, if it has one — and none for a pad lapsed, whose
@@ -2147,17 +2384,29 @@ impl Store {
     }
 
     /// The pad's sequence, when a reader that has it at `since` has it as it
-    /// is — the pad no further on — and nothing when it has moved on, or is
-    /// not there, or has lapsed: then the reader is sent it whole. The lease
-    /// is renewed as a read renews it, as somebody asking is somebody with
-    /// the pad open.
-    pub fn unchanged_since(&self, name: &str, since: u64) -> Result<Option<u64>, Error> {
+    /// is — the pad at that sequence, and made when `had` says, if the reader
+    /// says — and nothing when it has moved on, or is not there, or has
+    /// lapsed: then the reader is sent it whole. The lease is renewed as a
+    /// read renews it, as somebody asking is somebody with the pad open.
+    ///
+    /// At that sequence and not only at one no later: a pad that lapsed and
+    /// was begun again by somebody else counts from 1 again, and a tab that
+    /// had the old one at 5 was told it had the new one.
+    pub fn unchanged_since(
+        &self,
+        name: &str,
+        since: u64,
+        had: Option<Had>,
+    ) -> Result<Option<u64>, Error> {
         check_name(name)?;
         let db = self.db.lock();
         let Some(head) = Self::head(&db, name)? else {
             return Ok(None);
         };
-        if self.lapsed(name, head.touched_ms) || head.seq > since {
+        if self.lapsed(name, head.touched_ms)
+            || head.seq != since
+            || had.is_some_and(|had| had.created_ms != head.created_ms)
+        {
             return Ok(None);
         }
         Self::renew(&db, name, head.touched_ms)?;
@@ -2301,6 +2550,10 @@ impl Store {
         plan: Tier,
     ) -> Result<Written, Error> {
         // Copied, as a test hands a slice: the relay hands its writes over.
+        let allowance = Allowance {
+            address: allowance,
+            account: u64::MAX,
+        };
         self.write_shared(name, Arc::from(writes), allowance, plan)
     }
 
@@ -2325,7 +2578,7 @@ impl Store {
         &self,
         name: &str,
         shared: Arc<[Write]>,
-        allowance: u64,
+        allowance: Allowance,
         plan: Tier,
     ) -> Result<Written, Error> {
         let writes: &[Write] = &shared;
@@ -2366,7 +2619,7 @@ impl Store {
                     });
                 }
             }
-            if w.content.is_none() && w.edits.is_some() {
+            if is_edit(w) {
                 if w.base.is_none() {
                     return Err(Error::BadEdit(
                         "edits need the hash of the file they apply to",
@@ -2622,15 +2875,15 @@ impl Store {
         // file that was not there: a page's New file wrote nothing over a
         // file of that name somebody else had made and typed in (review of
         // 28 October).
-        for w in writes {
-            let (None, Some(base)) = (&w.edits, &w.base) else {
+        for w in writes.iter().filter(|w| !is_edit(w)) {
+            let Some(base) = &w.base else {
                 continue;
             };
             let stored = new.get(&w.path).map(|r| &r.blob);
-            let current = if base.is_empty() {
-                stored.is_none()
-            } else {
-                stored == Some(base)
+            let current = match base.as_str() {
+                "" => stored.is_none(),
+                ANY => stored.is_some(),
+                _ => stored == Some(base),
             };
             if !current {
                 return Err(Error::Stale);
@@ -2661,6 +2914,21 @@ impl Store {
                 }
             }
             changed.push(w.path.clone());
+        }
+        // Nothing there, and nothing to put there: a list of no writes, or a
+        // file deleted from a name nobody has. It made a pad, with no files,
+        // for ninety days (audit B09). One lapsed is left for the sweep.
+        if !live && new.is_empty() {
+            return Ok(Applied {
+                written: Written {
+                    seq: 0,
+                    grew: 0,
+                    bytes: 0,
+                    files: 0,
+                    hashes: BTreeMap::new(),
+                },
+                held: 0,
+            });
         }
 
         // A path cannot be both a file and a directory. Checked on the result,
@@ -2697,10 +2965,14 @@ impl Store {
         // counts as occupied: the write replaces it.
         let was: u64 = old.values().map(|r| r.stored).sum();
         let footprint: u64 = new.values().map(|r| r.stored).sum();
-        let grew = footprint.saturating_sub(was);
-        // The caller's own allowance first: it is what they can do something
-        // about, and it is the answer that is true when both would refuse.
-        if grew > job.allowance {
+        let grew = (footprint + rows_cost(&new)).saturating_sub(was + rows_cost(&old));
+        // The account's room and the caller's own allowance first: they are
+        // what somebody can do something about, and the answer that is true
+        // when the store would refuse as well.
+        if footprint.saturating_sub(was) > job.allowance.account {
+            return Err(Error::OverRoom);
+        }
+        if grew > job.allowance.address {
             return Err(Error::OverAllowance);
         }
 
@@ -2722,9 +2994,17 @@ impl Store {
             held += Self::drop_history(tx, name, now)?;
             held += Self::drop_run(tx, name)?;
         }
+        // What the version's rows add is counted, and is neither charged to
+        // the caller nor a reason to refuse the save: nobody asked for the
+        // version, an edit that adds nothing is never charged, and somebody
+        // deleting files to make room in a store that is full would have been
+        // told it is full.
+        let mut unasked = 0;
         if due {
             let was_seq = Self::head(tx, name)?.map_or(0, |h| h.seq);
-            held += Self::keep_version(tx, limits, name, &old, was_seq, now)?;
+            let kept = Self::keep_version(tx, limits, name, &old, was_seq, now)?;
+            unasked = kept.rows;
+            held += kept.blobs;
         }
         held += Self::apply_rows(tx, name, &old, &new, &changed, now)?;
         // Counting the saves before it in the batch, which are not in
@@ -2754,7 +3034,7 @@ impl Store {
                 files: new.len() as u64,
                 hashes,
             },
-            held,
+            held: held + unasked,
         })
     }
 
@@ -2895,6 +3175,11 @@ impl Store {
     /// blob is never changed, so every save of a file makes a new one, and
     /// until 11 October the old one stayed for ten minutes or more, uncounted:
     /// twenty one-character saves in a 60 MB file left 1.3 GB on disk.
+    ///
+    /// Their rows in one transaction, and their files once it is in. Each row
+    /// was a commit of its own until 23 December, synced to the disk with
+    /// every pad's reads and saves waiting: 400 files replaced was 400 more
+    /// syncs under the lock.
     fn release(&self, db: &Connection) {
         let unheld: Vec<String> = {
             let Ok(mut q) = db.prepare_cached("SELECT hash FROM blobs WHERE refs = 0") else {
@@ -2905,14 +3190,37 @@ impl Store {
             };
             rows.flatten().collect()
         };
-        let in_use = self.in_use.lock();
-        for hash in unheld.iter().filter(|h| !in_use.contains_key(*h)) {
-            if db
-                .execute("DELETE FROM blobs WHERE hash = ?1 AND refs = 0", [hash])
-                .unwrap_or(0)
-                == 1
+        // Looked at once: a blob comes into use only under the store's lock,
+        // which this has.
+        let unread: Vec<String> = {
+            let in_use = self.in_use.lock();
+            unheld
+                .into_iter()
+                .filter(|hash| !in_use.contains_key(hash))
+                .collect()
+        };
+        if unread.is_empty() {
+            return;
+        }
+        let forgotten = (|| -> rusqlite::Result<()> {
+            let tx = db.unchecked_transaction()?;
             {
-                let _ = std::fs::remove_file(self.blob_path(hash));
+                let mut q = tx.prepare_cached("DELETE FROM blobs WHERE hash = ?1 AND refs = 0")?;
+                for hash in &unread {
+                    q.execute([hash])?;
+                }
+            }
+            tx.commit()
+        })();
+        match forgotten {
+            Ok(()) => {
+                for hash in &unread {
+                    let _ = std::fs::remove_file(self.blob_path(hash));
+                }
+            }
+            // Their rows are there still, and the next release has them.
+            Err(e) => {
+                tracing::error!(error = %e, blobs = unread.len(), "blobs nothing holds were not deleted")
             }
         }
     }
@@ -3568,7 +3876,7 @@ mod tests {
     #[test]
     fn reserved_names_are_refused() {
         let (s, _d) = store();
-        for name in ["api", "healthz", "ws", "new"] {
+        for name in ["api", "healthz", "ws", "new", "signin", "billing"] {
             assert_eq!(
                 s.write(name, &[put("a", "1")]).err(),
                 Some(Error::Reserved),
@@ -3751,7 +4059,13 @@ mod tests {
             "bell\u{7}.txt",
             "colour\u{1b}[31m.txt",
             "delete\u{7f}.txt",
+            // `ESC [` in one character, to a terminal.
+            "colour\u{9b}31m.txt",
+            "next\u{85}line.txt",
             "dir\\file.txt",
+            // Shown as `invoicepy.pdf`.
+            "invoice\u{202e}fdp.py",
+            "a\u{2066}b.txt",
         ] {
             refused_naming(s.write("p", &[put(bad, "x")]), bad);
         }
@@ -3763,6 +4077,7 @@ mod tests {
         assert!(s.get("p").unwrap().is_none(), "a refused write was stored");
         // Not every character past ASCII is a control character.
         s.write("p", &[put("café/naïve 😀 file.txt", "x")]).unwrap();
+        s.write("q", &[put("עברית/مرحبا.txt", "x")]).unwrap();
 
         // A pad that holds one from before can still let go of it.
         s.db.lock()
@@ -3790,13 +4105,18 @@ mod tests {
             "Q===",
             "QQ==QUJD",
             "QUJD-_",
+            // Whole groups or nothing: a character over one is what `atob`
+            // throws on, and nobody who opens the pad can run anything.
+            "QUJDR",
+            "QUI",
         ] {
             refused_naming(s.write("p", &[binary("x.bin", bad)]), "x.bin");
         }
         assert!(s.get("p").unwrap().is_none());
-        // Whole, padded or not, and the first part of a file sent in parts,
-        // which stops wherever its request ran out.
-        for good in ["", "QQ==", "QUI=", "QUJD", "iVBORw0KGgo=", "QUJDR"] {
+        // Whole, and so is the first part of a file sent in parts, which the
+        // page cuts between groups. Bits left over in the last character are
+        // nobody's concern: `atob` drops them, and so does `plain`.
+        for good in ["", "QQ==", "QUI=", "QUJD", "iVBORw0KGgo=", "AAF="] {
             s.write("p", &[binary("x.bin", good)])
                 .unwrap_or_else(|e| panic!("{good:?}: {}", e.message()));
         }
@@ -3833,6 +4153,8 @@ mod tests {
         // nobody sees — and `.ajar/` is where the page runs its own.
         let (s, _d) = store();
         for bad in [
+            ".ajar",
+            ".deps",
             ".ajar/site/sitecustomize.py",
             ".ajar/box.py",
             ".deps/sitecustomize.py",
@@ -4178,6 +4500,24 @@ mod tests {
     }
 
     #[test]
+    fn a_program_s_reads_keep_a_pad_alive_as_a_page_s_do() {
+        let (s, _d) = store();
+        s.write("demo", &[put("main.py", "print(1)")]).unwrap();
+        for read in [
+            (|s| s.entries("demo").unwrap().is_some()) as fn(&Store) -> bool,
+            |s| s.open_file("demo", "main.py").unwrap().is_some(),
+        ] {
+            touched(&s, "demo", LEASE - Duration::from_secs(3600));
+            assert!(read(&s));
+            assert!(
+                idle(&s, "demo") < Duration::from_secs(60),
+                "read every day by a script, and idle for {:?}",
+                idle(&s, "demo")
+            );
+        }
+    }
+
+    #[test]
     fn a_read_renews_at_most_once_a_day() {
         // Renewing is a write to the disk, and a busy pad is read thousands of
         // times a day. An hour-old touch is fresh enough to leave alone.
@@ -4204,6 +4544,161 @@ mod tests {
             .write_within("p", &[put("a", &"y".repeat(1000))], 0, Tier::Open)
             .unwrap();
         assert_eq!(same.grew, 0, "an edit that added nothing was charged");
+    }
+
+    #[test]
+    fn a_file_s_row_is_charged_and_counted_as_its_text_is() {
+        // Audit B09: 500 empty files with long names were a kilobyte of
+        // somebody's day, and each version kept of them nothing.
+        let (s, _d) = store();
+        let long = |i: usize| format!("{i:04}{}", "x".repeat(500));
+        let many: Vec<Write> = (0..100).map(|i| put(&long(i), "")).collect();
+        let rows = 100 * (504 + ROW);
+        let made = s
+            .write_within("p", &many, u64::MAX, Tier::Open)
+            .unwrap()
+            .grew;
+        assert!(made >= rows, "charged {made} for {rows} of rows");
+        assert!(s.used() >= rows);
+        // A version of it is as many rows again, and the text is the pad's.
+        let before = s.used();
+        assert_eq!(
+            s.keep_within("p", Tier::Open, rows - 1).err(),
+            Some(Error::OverAllowance)
+        );
+        assert_eq!(s.used(), before, "a refused version was counted");
+        assert!(s.history("p").unwrap().is_empty());
+        let (_, grew) = s.keep_within("p", Tier::Open, rows).unwrap().unwrap();
+        assert_eq!(grew, rows);
+        assert_eq!(s.used(), before + rows);
+        // Kept already, it is not kept or charged again.
+        let (_, again) = s.keep_within("p", Tier::Open, 0).unwrap().unwrap();
+        assert_eq!(again, 0);
+        // What is counted is what a store opened again counts, and all of it
+        // is given back.
+        let count = |s: &Store| {
+            s.db.lock()
+                .query_row(
+                    &format!(
+                        "SELECT (SELECT SUM(stored) FROM blobs WHERE refs > 0)
+                              + (SELECT SUM({ROW} + {PATH_SIZE}) FROM files)
+                              + (SELECT SUM({ROW} + {PATH_SIZE}) FROM version_files)"
+                    ),
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap() as u64
+        };
+        assert_eq!(s.used(), count(&s));
+        s.write("p", &[put(&long(3), "text"), remove(&long(4))])
+            .unwrap();
+        assert_eq!(s.used(), count(&s));
+        s.remove("p").unwrap();
+        assert_eq!(s.used(), 0);
+    }
+
+    #[test]
+    fn a_pad_at_its_limits_from_before_rows_were_counted_is_still_saved_to() {
+        // The size a pad and an account are held to is their files', as they
+        // are told it: counting rows there, one that was full would have
+        // been over, and refused the next key pressed in it.
+        let (s, _d) = store_with(Limits {
+            bytes: 102,
+            files: 2,
+            ..Limits::default()
+        });
+        let full = [put("a.txt", &"x".repeat(98)), put("b.txt", "")];
+        s.write("p", &full).unwrap();
+        let spent = Allowance {
+            address: 0,
+            account: 0,
+        };
+        let same: Arc<[Write]> = Arc::from([put("a.txt", &"y".repeat(98))]);
+        let saved = s.write_shared("p", same, spent, Tier::Open).unwrap();
+        assert_eq!(saved.grew, 0);
+        // And what each is refused for is said as what it is.
+        s.write("p", &[remove("b.txt")]).unwrap();
+        let more: Arc<[Write]> = Arc::from([put("b.txt", "")]);
+        let day = Allowance {
+            address: 0,
+            account: u64::MAX,
+        };
+        assert_eq!(
+            s.write_shared("p", more.clone(), day, Tier::Open).err(),
+            Some(Error::OverAllowance)
+        );
+        let room = Allowance {
+            address: u64::MAX,
+            account: 0,
+        };
+        assert_eq!(
+            s.write_shared("p", more.clone(), room, Tier::Open).err(),
+            Some(Error::OverRoom)
+        );
+        // Room for the file is room for it: its row is not the account's.
+        let room = Allowance {
+            account: "\"\"".len() as u64,
+            ..room
+        };
+        s.write_shared("p", more, room, Tier::Open).unwrap();
+    }
+
+    #[test]
+    fn a_write_that_would_leave_a_name_nobody_has_empty_makes_no_pad() {
+        // Audit B09: each was a pad, with nothing in it, for ninety days.
+        let (s, _d) = store();
+        for writes in [&[][..], &[remove("not-there.txt")]] {
+            assert_eq!(s.write("p", writes).unwrap(), 0);
+            assert!(s.get("p").unwrap().is_none(), "a pad was made of nothing");
+        }
+        assert_eq!(s.used(), 0);
+        // One that is there can be emptied, and stays.
+        s.write("p", &[put("a.txt", "x")]).unwrap();
+        assert_eq!(s.write("p", &[remove("a.txt")]).unwrap(), 2);
+        assert!(s.get("p").unwrap().unwrap().files.is_empty());
+    }
+
+    #[test]
+    fn a_run_in_the_place_of_as_long_a_one_goes_in_with_the_day_spent() {
+        let (s, _d) = store();
+        s.write("p", &[put("a.py", "1")]).unwrap();
+        let run = |output: &str| LastRun {
+            path: "a.py".into(),
+            command: "python a.py".into(),
+            exit: 0,
+            at_ms: 0,
+            output: output.into(),
+        };
+        let first = run("one\n");
+        assert_eq!(
+            s.keep_run("p", &first, first.bytes() - 1).err(),
+            Some(Error::OverAllowance)
+        );
+        assert_eq!(s.last_run("p").unwrap(), None);
+        s.keep_run("p", &first, first.bytes()).unwrap();
+        assert_eq!(s.keep_run("p", &run("two\n"), 0).unwrap(), Some(0));
+        assert_eq!(s.last_run("p").unwrap().unwrap().output, "two\n");
+        assert_eq!(
+            s.keep_run("p", &run("three\n"), 1).err(),
+            Some(Error::OverAllowance)
+        );
+    }
+
+    #[test]
+    fn an_output_too_long_to_keep_is_told_its_size_and_the_limit() {
+        let (s, _d) = store();
+        s.write("p", &[put("a.py", "1")]).unwrap();
+        let long = LastRun {
+            path: "a.py".into(),
+            command: "python a.py".into(),
+            exit: 0,
+            at_ms: 0,
+            output: "x".repeat(LAST_RUN_MAX + 1024),
+        };
+        assert_eq!(
+            s.set_last_run("p", &long).unwrap_err().message(),
+            "33.0 KB is over the 32 KB limit"
+        );
     }
 
     #[test]
@@ -4465,6 +4960,8 @@ mod tests {
                     |r| r.get::<_, i64>(0),
                 )
                 .unwrap() as u64
+                    + row_cost("shared.txt")
+                    + row_cost("b.txt")
             },
             "the store counted what went in, and nothing of what did not"
         );
@@ -4834,13 +5331,78 @@ mod tests {
     }
 
     #[test]
+    fn letting_go_of_many_blobs_is_one_commit() {
+        // Each was one, synced to the disk with every other pad waiting:
+        // 400 files replaced was 400 of them after the save's own.
+        let (s, _d) = store_without_history();
+        s.db.lock()
+            .pragma_update(None, "wal_autocheckpoint", 0)
+            .unwrap();
+        // The commits in the log: the pages that say how big the database is
+        // after them, of those written since it was last begun again.
+        let commits = || {
+            let wal = std::fs::read(s.blobs.with_file_name("store.db-wal")).unwrap();
+            let page = u32::from_be_bytes(wal[8..12].try_into().unwrap()) as usize;
+            wal[32..]
+                .chunks_exact(24 + page)
+                .take_while(|frame| frame[8..16] == wal[16..24])
+                .filter(|frame| frame[4..8] != [0; 4])
+                .count()
+        };
+        let files = |text: &str| -> Vec<Write> {
+            (0..100)
+                .map(|i| put(&format!("{i}.txt"), &format!("{text} {i}")))
+                .collect()
+        };
+        s.write("p", &files("one")).unwrap();
+        let before = commits();
+        s.write("p", &files("two")).unwrap();
+        let took = commits() - before;
+        assert_eq!(took, 2, "the save, and the hundred it let go of");
+        assert_eq!(blob_count(&s), 100, "their files went as well");
+        // One being read is left for when it is not.
+        let reading = s.open_file("p", "7.txt").unwrap().unwrap();
+        s.remove("p").unwrap();
+        assert_eq!(blob_count(&s), 1);
+        drop(reading);
+        s.write("q", &[put("a.txt", "x")]).unwrap();
+        assert_eq!(blob_count(&s), 1, "what was being read is gone, q's is not");
+    }
+
+    #[test]
+    fn a_whole_file_is_held_to_its_base_whatever_is_sent_beside_it() {
+        let (s, _d) = store();
+        s.write("p", &[put("a.txt", "theirs")]).unwrap();
+        let there = hash(&s, "p", "a.txt");
+        let with = |base: &str| Write {
+            content: Some("mine".into()),
+            ..edit("a.txt", base, 0, 0, "x")
+        };
+        assert_eq!(s.write("p", &[with("0000")]).err(), Some(Error::Stale));
+        assert_eq!(content(&s, "p", "a.txt").as_deref(), Some("theirs"));
+        s.write("p", &[with(&there)]).unwrap();
+        assert_eq!(content(&s, "p", "a.txt").as_deref(), Some("mine"));
+        // And one that has to be there, whatever it holds.
+        s.write("p", &[with(ANY)]).unwrap();
+        let absent = Write {
+            path: "b.txt".into(),
+            ..with(ANY)
+        };
+        assert_eq!(s.write("p", &[absent]).err(), Some(Error::Stale));
+    }
+
+    #[test]
     fn the_same_text_is_stored_once() {
         let (s, _d) = store();
         let text = "y".repeat(100_000);
         s.write("one", &[put("a.txt", &text)]).unwrap();
         let after_one = s.used();
         s.write("two", &[put("copy.txt", &text)]).unwrap();
-        assert_eq!(s.used(), after_one, "the same text was counted twice");
+        assert_eq!(
+            s.used(),
+            after_one + row_cost("copy.txt"),
+            "the same text was counted twice"
+        );
         assert_eq!(blob_count(&s), 1);
         // And it stays while either still holds it.
         s.remove("one").unwrap();
@@ -5213,12 +5775,15 @@ mod tests {
             at_ms: 0,
             output: output.into(),
         };
-        s.write("one", &[]).unwrap();
-        s.write("two", &[]).unwrap();
-        assert_eq!(s.used(), 0, "a pad with no files holds nothing");
+        // An empty file each: the row it takes, and one blob they share.
+        let empty = [put("a", "")];
+        let (row, blob) = (row_cost("a"), 2);
+        s.write("one", &empty).unwrap();
+        s.write("two", &empty).unwrap();
+        assert_eq!(s.used(), 2 * row + blob);
         let big = run(&"x".repeat(LAST_RUN_MAX));
         s.set_last_run("one", &big).unwrap();
-        assert_eq!(s.used(), big.bytes());
+        assert_eq!(s.used(), 2 * row + blob + big.bytes());
         assert_eq!(
             s.set_last_run("two", &big).err(),
             Some(Error::StoreFull),
@@ -5234,25 +5799,29 @@ mod tests {
         // and so does the pad going.
         let small = run("ok\n");
         s.set_last_run("one", &small).unwrap();
-        assert_eq!(s.used(), small.bytes());
+        assert_eq!(s.used(), 2 * row + blob + small.bytes());
         s.set_last_run("two", &small).unwrap();
-        assert_eq!(s.used(), 2 * small.bytes());
+        assert_eq!(s.used(), 2 * (row + small.bytes()) + blob);
         s.remove("one").unwrap();
-        assert_eq!(s.used(), small.bytes());
+        assert_eq!(s.used(), row + blob + small.bytes());
         // A lapsed pad's, swept or written over, likewise.
-        s.write("three", &[]).unwrap();
+        s.write("three", &empty).unwrap();
         s.set_last_run("three", &small).unwrap();
         age(&s, "three");
-        s.write("three", &[]).unwrap();
-        assert_eq!(s.used(), small.bytes(), "written over, its run is gone");
+        s.write("three", &empty).unwrap();
+        assert_eq!(
+            s.used(),
+            2 * row + blob + small.bytes(),
+            "written over, its run is gone"
+        );
         age(&s, "two");
         s.sweep();
-        assert_eq!(s.used(), 0, "swept, its run is gone");
+        assert_eq!(s.used(), row + blob, "swept, its run is gone");
         // And a store opened again counts what runs it has.
         s.set_last_run("three", &big).unwrap();
         drop(s);
         let s = Store::open(dir.path(), ceiling(40 * 1024)).unwrap();
-        assert_eq!(s.used(), big.bytes());
+        assert_eq!(s.used(), row + blob + big.bytes());
     }
 
     #[test]

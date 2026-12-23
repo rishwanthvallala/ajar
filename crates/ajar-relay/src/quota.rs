@@ -12,7 +12,9 @@
 //! set a forwarding header — a relay that needs that has outgrown this file.
 
 use crate::plan::{Plan, Tiered};
-use std::collections::HashMap;
+use std::collections::hash_map::RandomState;
+use std::collections::{HashMap, HashSet};
+use std::hash::BuildHasher;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -49,6 +51,18 @@ pub const MAX_JOIN_STARTS_PER_WINDOW: usize = 240;
 /// thousands of times a minute — and a read is cheap now that it is streamed.
 pub const MAX_READS_PER_IP: usize = 32;
 
+/// Names nobody has a pad at that one address may ask after within
+/// [`WINDOW`].
+///
+/// A pad nobody owns is open to whoever has its name, so its name is what
+/// keeps it, and nothing slowed somebody down who tried names until one was
+/// there: 32 at a time from an address, thousands a second. Counted by name,
+/// not by request. A page asks after its own new pad several times over before
+/// anything is written to it, and forty people in one new pad ask again each
+/// time another arrives; none of that is guessing. A hundred people behind one
+/// address each opening a new pad in the same minute are at a hundred.
+pub const MAX_ABSENT_PER_WINDOW: usize = 240;
+
 // The join ceiling exists to stop one address holding thousands of sockets, not
 // to ration how many colleagues somebody may have. If it ever drops near the
 // open ceiling it has stopped being that, so say so here rather than discover it
@@ -61,9 +75,10 @@ pub const WINDOW: Duration = Duration::from_secs(60);
 /// Which budget a connection is charged to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
-    /// Bringing a session into existence. Scarce.
+    /// An agent bringing a session into existence. Scarce.
     Open,
-    /// Connecting to one that already exists. Generous.
+    /// Connecting to one that already exists, or to a pad's room whether or
+    /// not anybody is in it. Generous.
     Join,
     /// A pad being read over HTTP. Bounded in flight, not in rate.
     Read,
@@ -108,6 +123,10 @@ impl Caller {
             Kind::Join => &mut self.join,
             Kind::Read => &mut self.read,
         }
+    }
+
+    fn budgets_mut(&mut self) -> [&mut Budget; 3] {
+        [&mut self.open, &mut self.join, &mut self.read]
     }
 
     fn idle(&self) -> bool {
@@ -197,6 +216,19 @@ impl Quota {
         }
     }
 
+    /// Forget the addresses with nothing open and nothing recent. Letting go
+    /// of the last slot does that, but not when that is within [`WINDOW`] of
+    /// taking it, which is most visits: such an address then stayed until the
+    /// relay restarted, and the privacy page says about a day.
+    pub fn forget_idle(&self, now: Instant) {
+        self.callers.lock().retain(|_, caller| {
+            for budget in caller.budgets_mut() {
+                budget.starts.retain(|t| now.duration_since(*t) < WINDOW);
+            }
+            !caller.idle()
+        });
+    }
+
     #[cfg(test)]
     pub fn tracked(&self) -> usize {
         self.callers.lock().len()
@@ -272,8 +304,9 @@ impl Growth {
     ///
     /// After the write rather than before it, so a refused write costs
     /// nothing. Two writes from one address can each pass the check before
-    /// either is charged; with four write permits in the relay, that overshoot
-    /// is bounded and not worth a reservation scheme.
+    /// either is charged; what is being written at once is bounded for the
+    /// whole relay (`WRITE_PERMITS`), so that overshoot is too, and is not
+    /// worth a reservation scheme.
     pub fn charge(&self, ip: IpAddr, now: Instant, bytes: u64) {
         if bytes == 0 {
             return;
@@ -291,9 +324,122 @@ impl Growth {
         }
     }
 
+    /// Forget the addresses whose window has closed: their next write starts
+    /// a fresh one anyway. Hourly, from `main`; `charge` does it only once
+    /// there are thousands, which on a quiet server is never.
+    pub fn forget_closed(&self, now: Instant) {
+        self.spent
+            .lock()
+            .retain(|_, (since, _)| now.duration_since(*since) < GROWTH_WINDOW);
+    }
+
     #[cfg(test)]
     fn tracked(&self) -> usize {
         self.spent.lock().len()
+    }
+}
+
+/// The names each address has asked after: which had no pad, held to
+/// [`MAX_ABSENT_PER_WINDOW`], and which had one.
+///
+/// Past the limit an address is refused every name it has not been told of
+/// already, *before* anything is looked up. Refused only the ones that are not
+/// there, it would go on being told which are. The names it has been told of
+/// go on being answered, so one person guessing does not shut out whoever
+/// shares the address with them and has a pad open.
+pub struct Names {
+    inner: Mutex<Asked>,
+    hasher: RandomState,
+}
+
+#[derive(Default)]
+struct Asked {
+    /// Since when, and the names with no pad asked after since then.
+    absent: HashMap<IpAddr, (Instant, HashSet<u64>)>,
+    /// Address and name together, for the names that had one, and when they
+    /// were last asked after.
+    found: HashMap<u64, Instant>,
+}
+
+/// How many [`Asked::found`] holds before the old ones are let go: some
+/// 2 MB, whoever is asking.
+const FOUND_KEPT: usize = 64 * 1024;
+/// And how old that is.
+const FOUND_FOR: Duration = Duration::from_secs(60 * 60);
+
+impl Default for Names {
+    fn default() -> Self {
+        Self {
+            inner: Default::default(),
+            hasher: RandomState::new(),
+        }
+    }
+}
+
+impl Names {
+    /// Whether an address may be told if there is a pad at `name`.
+    pub fn may_ask(&self, ip: IpAddr, name: &str, now: Instant) -> bool {
+        let key = self.hasher.hash_one((ip, name));
+        let asked = self.inner.lock();
+        match asked.absent.get(&ip) {
+            Some((since, names)) if now.duration_since(*since) < WINDOW => {
+                names.len() < MAX_ABSENT_PER_WINDOW
+                    || names.contains(&key)
+                    || asked.found.contains_key(&key)
+            }
+            _ => true,
+        }
+    }
+
+    /// What it was told: that there is one, or that there is not.
+    pub fn told(&self, ip: IpAddr, name: &str, now: Instant, found: bool) {
+        let key = self.hasher.hash_one((ip, name));
+        let mut asked = self.inner.lock();
+        if found {
+            if asked.found.len() >= FOUND_KEPT && !asked.found.contains_key(&key) {
+                asked
+                    .found
+                    .retain(|_, at| now.duration_since(*at) < FOUND_FOR);
+                // As many again in an hour: forgotten, all of them, rather
+                // than looked through at every read.
+                if asked.found.len() >= FOUND_KEPT / 2 {
+                    asked.found.clear();
+                }
+            }
+            asked.found.insert(key, now);
+            return;
+        }
+        // Gone over as it doubles, and hourly (`forget`): at every address past
+        // some number, a crowd arriving would have each of them go over all
+        // the others.
+        let addresses = asked.absent.len();
+        if addresses >= 4096 && addresses.is_power_of_two() && !asked.absent.contains_key(&ip) {
+            asked
+                .absent
+                .retain(|_, (since, _)| now.duration_since(*since) < WINDOW);
+        }
+        let (since, names) = asked
+            .absent
+            .entry(ip)
+            .or_insert_with(|| (now, HashSet::new()));
+        if now.duration_since(*since) >= WINDOW {
+            *since = now;
+            names.clear();
+        }
+        names.insert(key);
+    }
+
+    /// Forget the addresses whose minute is over, and the names told of longer
+    /// ago than [`FOUND_FOR`]. Hourly, from `main`: on a quiet relay an
+    /// address would otherwise stay here until it restarted.
+    pub fn forget(&self, now: Instant) {
+        let mut asked = self.inner.lock();
+        asked
+            .absent
+            .retain(|_, (since, _)| now.duration_since(*since) < WINDOW);
+        asked
+            .found
+            .retain(|_, at| now.duration_since(*at) < FOUND_FOR);
     }
 }
 
@@ -321,6 +467,56 @@ mod tests {
 
     fn quota() -> Arc<Quota> {
         Arc::new(Quota::new())
+    }
+
+    #[test]
+    fn an_address_that_has_asked_for_too_many_absent_names_is_told_of_no_new_one() {
+        let names = Names::default();
+        let now = Instant::now();
+        let ask = |ip, name: &str, now, there| {
+            let may = names.may_ask(ip, name, now);
+            if may {
+                names.told(ip, name, now, there);
+            }
+            may
+        };
+        assert!(ask(ip(1), "seen-before", now, true));
+        // The same new pad over and over is one name.
+        for _ in 0..1000 {
+            assert!(ask(ip(1), "guess-0", now, false));
+        }
+        for i in 1..MAX_ABSENT_PER_WINDOW {
+            assert!(ask(ip(1), &format!("guess-{i}"), now, false), "{i}");
+        }
+        // One that is there and one that is not get the same answer, which is
+        // what makes it one: told of either, it would know the other.
+        assert!(!ask(ip(1), "not-there", now, false));
+        assert!(!ask(ip(1), "there", now, true));
+        // What it has been told of, it is told of again.
+        assert!(ask(ip(1), "seen-before", now, true));
+        assert!(ask(ip(1), "guess-7", now, false));
+        // And nobody else has been trying names.
+        assert!(ask(ip(2), "there", now, true));
+        // For a minute.
+        assert!(ask(ip(1), "there", now + WINDOW, true));
+    }
+
+    #[test]
+    fn who_asked_is_not_kept_past_its_use() {
+        let names = Names::default();
+        let now = Instant::now();
+        names.told(ip(1), "new-pad", now, false);
+        names.told(ip(1), "old-pad", now, true);
+        names.forget(now + WINDOW);
+        assert!(names.inner.lock().absent.is_empty(), "the address was kept");
+        assert_eq!(names.inner.lock().found.len(), 1);
+        names.forget(now + FOUND_FOR);
+        assert!(names.inner.lock().found.is_empty());
+        // Nor more of them than there is a use for.
+        for i in 0..2 * FOUND_KEPT {
+            names.told(ip(1), &i.to_string(), now, true);
+        }
+        assert!(names.inner.lock().found.len() <= FOUND_KEPT);
     }
 
     #[test]
@@ -394,6 +590,27 @@ mod tests {
             q.claim(ip(1), later, Kind::Open).is_ok(),
             "the window never expired"
         );
+    }
+
+    #[test]
+    fn an_address_is_forgotten_a_while_after_it_has_gone() {
+        // A visit shorter than the window left its address in the table until
+        // the relay restarted; what somebody wrote was forgotten with the
+        // four-thousandth address after theirs.
+        let q = quota();
+        let g = Growth::new(1000);
+        let start = Instant::now();
+        drop(q.claim(ip(1), start, Kind::Join).unwrap());
+        let held = q.claim(ip(2), start, Kind::Join).unwrap();
+        g.charge(ip(1), start, 10);
+        q.forget_idle(start);
+        g.forget_closed(start);
+        assert_eq!((q.tracked(), g.tracked()), (2, 1), "still in its window");
+        q.forget_idle(start + WINDOW);
+        assert_eq!(q.tracked(), 1, "one still here is not forgotten");
+        g.forget_closed(start + GROWTH_WINDOW);
+        assert_eq!(g.tracked(), 0);
+        drop(held);
     }
 
     #[test]

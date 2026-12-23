@@ -30,6 +30,20 @@ pub const MAX_PADS_PER_ACCOUNT: usize = 20;
 /// to everyone than to the first account that thinks of them.
 pub const MAX_NAMED_PER_ACCOUNT: usize = 3;
 
+/// How many names an account may choose in [`NAMING_DAYS`], in its plan's
+/// places for them: deleting a named pad gives the place back and never the
+/// name, so with the places alone counted, one account making and deleting
+/// could retire every word in the dictionary, for everyone and for good —
+/// 300 a second, tried in December 2026. Five rounds is more than anyone
+/// changing their mind needs.
+const NAMINGS_PER_PLACE: usize = 5;
+/// The days those are counted over.
+const NAMING_DAYS: i64 = 30;
+
+/// Working links one pad may have. Each is unsealed for every look at the
+/// dashboard, and nothing the pages offer makes a second of either kind.
+pub const MAX_LINKS_PER_PAD: usize = 50;
+
 /// The shortest name an owner may choose. A minted one is three words; two
 /// letters is a land grab, not a name anyone needs.
 pub const MIN_CHOSEN_NAME: usize = 3;
@@ -60,7 +74,7 @@ impl Default for Limits {
     }
 }
 /// How many three-word names a new pad tries before giving up. There are
-/// some 470 billion and nearly all are free, so a run of misses is not bad
+/// some 465 billion and nearly all are free, so a run of misses is not bad
 /// luck but a store that cannot say.
 const MINT_TRIES: usize = 64;
 /// How long a sign-in lasts.
@@ -208,8 +222,6 @@ pub struct PadInfo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Access {
     pub role: Role,
-    /// The link the caller came in by, so revoking it can find them.
-    pub link: Option<i64>,
     /// What the link they presented grants on its own — before the pad's
     /// settings narrow it. A page uses it to tell an edit link that is locked
     /// for now from a view link, and to notice a code that no longer works.
@@ -227,7 +239,6 @@ impl Access {
     fn anonymous() -> Self {
         Access {
             role: Role::Editor,
-            link: None,
             link_role: None,
             deleted: false,
             owner: None,
@@ -294,6 +305,11 @@ pub enum AccountError {
     OverQuota(u64),
     /// At the pads with chosen names an account may hold, which it carries.
     TooManyNamed(usize),
+    /// As many names as an account may choose in [`NAMING_DAYS`], which it
+    /// carries, and how many days until it may choose another.
+    TooManyNamings(usize, i64),
+    /// At the working links a pad may have, which it carries.
+    TooManyLinks(usize),
     /// A chosen name that is somebody's, or was: account pads' names stay
     /// retired once deleted, and an open pad of that name is somebody's work.
     NameTaken(String),
@@ -318,6 +334,14 @@ impl AccountError {
             AccountError::TooManyNamed(n) => format!(
                 "an account can name {n} pads itself — the rest get three words; delete a named one to name another"
             ),
+            AccountError::TooManyNamings(n, days) => format!(
+                "an account can choose {n} names in {NAMING_DAYS} days, counting pads since deleted — \
+                 you can choose another in {days} {}; a pad with three minted words can be made now",
+                if *days == 1 { "day" } else { "days" }
+            ),
+            AccountError::TooManyLinks(n) => {
+                format!("a pad can have {n} links — revoke one to make another")
+            }
             AccountError::NameTaken(name) => format!("{name} is taken — pick another name"),
             AccountError::BadName(why) => why.clone(),
             AccountError::NotALinkRole => {
@@ -335,7 +359,10 @@ impl From<rusqlite::Error> for AccountError {
 }
 
 fn size(bytes: u64) -> String {
-    if bytes >= 1024 * 1024 {
+    const GB: u64 = 1024 * 1024 * 1024;
+    if bytes >= GB && bytes.is_multiple_of(GB) {
+        format!("{} GB", bytes / GB)
+    } else if bytes >= 1024 * 1024 {
         format!("{} MB", bytes / (1024 * 1024))
     } else {
         format!("{} KB", bytes.div_ceil(1024))
@@ -410,8 +437,12 @@ impl Accounts {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        // What is deleted is written over, not only let go of: a deleted
+        // account's name and address stayed readable in the file until
+        // something else needed the room (December 2026).
+        conn.pragma_update(None, "secure_delete", "ON")?;
         migrate(&conn)?;
-        let key = load_or_make_key(&path.with_extension("key"))?;
+        let key = load_or_make_key(&path.with_extension("key"), &conn)?;
         Ok(Accounts {
             db: Mutex::new(conn),
             key,
@@ -602,26 +633,35 @@ impl Accounts {
         Ok(())
     }
 
-    pub fn end_session(&self, token: &str) {
-        let _ = self.db.lock().execute(
+    /// End a sign-in. An error when it could not be: the token is then as
+    /// good as it was, and whoever is signing out has to hear so.
+    pub fn end_session(&self, token: &str) -> Result<(), AccountError> {
+        self.db.lock().execute(
             "DELETE FROM sessions WHERE token_hash = ?1",
             params![hash(token)],
-        );
+        )?;
+        Ok(())
+    }
+
+    /// Forget the sign-ins that have run out. They open nothing; kept, they
+    /// were a row for every sign-in there ever was. How many.
+    pub fn forget_ended_sessions(&self) -> Result<usize, AccountError> {
+        Ok(self
+            .db
+            .lock()
+            .execute("DELETE FROM sessions WHERE expires <= ?1", params![now()])?)
     }
 
     // ---------------------------------------------------------- pads
 
-    /// Mint a pad for `owner`: a three-word name nobody has had, open to view
-    /// by its link and to edit by its edit link, with one of each.
-    ///
-    /// `taken` is the file store's say on a name, so a pad never lands on an
-    /// anonymous one that happens to exist. Names are checked against every
-    /// row here too, deleted pads included: an owner's old link must never
-    /// open somebody else's pad.
-    /// A new pad for `owner`: under three minted words, or under `wanted`, a
+    /// A new pad for `owner`, open to view by its link and to edit by its edit
+    /// link, with one of each: under three minted words, or under `wanted`, a
     /// name of their own, if it is one ([`check_chosen`]), nobody has it or
-    /// had it, and they have a named place left. `taken` says whether the
-    /// store holds a pad of a name, which an account pad must never take.
+    /// had it, they have a named place left and have not chosen too many
+    /// lately. `taken` says whether the store holds a pad of a name, which an
+    /// account pad must never take. Names are checked against every row here
+    /// too, deleted pads included: an owner's old link must never open
+    /// somebody else's pad.
     pub fn create_pad(
         &self,
         owner: i64,
@@ -648,6 +688,23 @@ impl Accounts {
             )?;
             if named as usize >= limits.named {
                 return Err(AccountError::TooManyNamed(limits.named));
+            }
+            // The newest that fills the count: when it is NAMING_DAYS old,
+            // there is room for one more.
+            let most = limits.named * NAMINGS_PER_PLACE;
+            let at = now();
+            let full_since: Option<i64> = db
+                .query_row(
+                    "SELECT created FROM pads WHERE owner_id = ?1 AND chosen = 1 AND created > ?2
+                     ORDER BY created DESC LIMIT 1 OFFSET ?3",
+                    params![owner, at - NAMING_DAYS * 86_400, most as i64 - 1],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(since) = full_since {
+                let wait = since + NAMING_DAYS * 86_400 - at;
+                let days = (wait + 86_399) / 86_400;
+                return Err(AccountError::TooManyNamings(most, days.max(1)));
             }
             Self::free(&db, wanted, taken)?;
             let tx = db.transaction()?;
@@ -735,7 +792,14 @@ impl Accounts {
             let rows = q.query_map(params![owner], |r| r.get(0))?;
             rows.collect::<Result<_, _>>()?
         };
-        names.iter().map(|n| self.pad_of(owner, n)).collect()
+        // One deleted since the names were read is not on the list, rather
+        // than the end of it: the whole dashboard answered "no pad of yours by
+        // that name" while a pad was deleted in another tab.
+        names
+            .iter()
+            .map(|n| self.pad_of(owner, n))
+            .filter(|pad| !matches!(pad, Err(AccountError::NotFound)))
+            .collect()
     }
 
     pub fn pad_of(&self, owner: i64, name: &str) -> Result<PadInfo, AccountError> {
@@ -828,6 +892,14 @@ impl Accounts {
                 params![now(), name, role_str(role)],
             )?;
         }
+        let live: i64 = db.query_row(
+            "SELECT COUNT(*) FROM links WHERE pad = ?1 AND revoked IS NULL",
+            params![name],
+            |r| r.get(0),
+        )?;
+        if live as usize >= MAX_LINKS_PER_PAD {
+            return Err(AccountError::TooManyLinks(MAX_LINKS_PER_PAD));
+        }
         db.execute(
             "INSERT INTO links (pad, role, code_hash, code_sealed, label, created) VALUES (?1, ?2, ?3, ?4, '', ?5)",
             params![name, role_str(role), hash(&code), self.seal(&code), now()],
@@ -885,7 +957,8 @@ impl Accounts {
     }
 
     /// Delete an owned pad's record. The name stays, marked deleted, so it is
-    /// never minted again; the caller removes the files.
+    /// never minted again; the caller removes the files, and says so once they
+    /// are gone ([`Accounts::files_gone`]).
     pub fn delete_pad(&self, owner: i64, name: &str) -> Result<(), AccountError> {
         self.owned(owner, name)?;
         let db = self.db.lock();
@@ -906,7 +979,8 @@ impl Accounts {
     /// The pads' names stay, marked deleted and owned by nobody, so none is
     /// minted again and an old link says the pad was deleted rather than
     /// opening someone else's. Nothing else of theirs stays: the links' codes
-    /// go, and the account row with its name and email address.
+    /// go, and the account row with its name and email address — from the
+    /// database's log too, which held them until it was next written over.
     pub fn delete_account(&self, user: i64) -> Result<Vec<String>, AccountError> {
         let mut db = self.db.lock();
         let tx = db.transaction()?;
@@ -921,14 +995,37 @@ impl Accounts {
             params![user],
         )?;
         tx.execute(
-            "UPDATE pads SET deleted = COALESCE(deleted, ?2), owner_id = NULL, bytes = 0, files = 0
-             WHERE owner_id = ?1",
+            "UPDATE pads SET deleted = COALESCE(deleted, ?2), owner_id = NULL WHERE owner_id = ?1",
             params![user, now()],
         )?;
         tx.execute("DELETE FROM sessions WHERE user_id = ?1", params![user])?;
         tx.execute("DELETE FROM users WHERE id = ?1", params![user])?;
         tx.commit()?;
+        // The account is gone whether or not this works, so it cannot fail it.
+        if let Err(e) = empty_log(&db) {
+            tracing::warn!(error = %e, "the accounts database's log could not be emptied after an account was deleted");
+        }
         Ok(live)
+    }
+
+    /// Deleted pads whose files may still be in the store: what a delete that
+    /// could not remove them left behind, for the hourly tidy to try again.
+    pub fn deleted_with_files(&self) -> Result<Vec<String>, AccountError> {
+        let db = self.db.lock();
+        let mut q = db.prepare(
+            "SELECT name FROM pads WHERE deleted IS NOT NULL AND (bytes > 0 OR files > 0)",
+        )?;
+        let rows = q.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// A deleted pad's files are out of the store.
+    pub fn files_gone(&self, name: &str) -> Result<(), AccountError> {
+        self.db.lock().execute(
+            "UPDATE pads SET bytes = 0, files = 0 WHERE name = ?1 AND deleted IS NOT NULL",
+            params![name],
+        )?;
+        Ok(())
     }
 
     /// Every owned pad that still exists: the names the store must never let
@@ -1112,7 +1209,6 @@ impl Accounts {
         let (view, edit) = (View::parse(&view), Edit::parse(&edit));
         let mut access = Access {
             role: Role::None,
-            link: None,
             link_role: None,
             deleted: deleted.is_some(),
             owner,
@@ -1130,23 +1226,20 @@ impl Accounts {
             access.role = Role::Viewer;
         }
         if let Some(code) = code {
-            let link: Option<(i64, String)> = db
+            let link: Option<String> = db
                 .prepare_cached(
-                    "SELECT id, role FROM links WHERE pad = ?1 AND code_hash = ?2 AND revoked IS NULL",
+                    "SELECT role FROM links WHERE pad = ?1 AND code_hash = ?2 AND revoked IS NULL",
                 )?
-                .query_row(params![name, hash(code)], |r| Ok((r.get(0)?, r.get(1)?)))
+                .query_row(params![name, hash(code)], |r| r.get(0))
                 .optional()?;
-            if let Some((id, role)) = link {
+            if let Some(role) = link {
                 access.link_role = Some(role_parse(&role));
                 let granted = match role_parse(&role) {
                     Role::Editor if edit == Edit::Code => Role::Editor,
                     _ if view != View::Owner => Role::Viewer,
                     _ => Role::None,
                 };
-                if granted > access.role {
-                    access.role = granted;
-                    access.link = Some(id);
-                }
+                access.role = access.role.max(granted);
             }
         }
         Ok(access)
@@ -1157,7 +1250,8 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if version < 1 {
         conn.execute_batch(
-            "CREATE TABLE users (
+            "BEGIN;
+             CREATE TABLE users (
                  id INTEGER PRIMARY KEY,
                  provider TEXT NOT NULL,
                  provider_id TEXT NOT NULL,
@@ -1194,14 +1288,17 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
                  revoked INTEGER
              );
              CREATE INDEX links_pad ON links (pad);
-             PRAGMA user_version = 1;",
+             PRAGMA user_version = 1;
+             COMMIT;",
         )?;
     }
     // Names an owner chose, rather than three minted words (16 October 2026).
     if version < 2 {
         conn.execute_batch(
-            "ALTER TABLE pads ADD COLUMN chosen INTEGER NOT NULL DEFAULT 0;
-             PRAGMA user_version = 2;",
+            "BEGIN;
+             ALTER TABLE pads ADD COLUMN chosen INTEGER NOT NULL DEFAULT 0;
+             PRAGMA user_version = 2;
+             COMMIT;",
         )?;
     }
     // Paying for the paid plan (5 November 2026, billing.rs): every payment
@@ -1235,7 +1332,25 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
+    // Written afresh once, without what accounts deleted before
+    // `secure_delete` left between its rows (23 December 2026).
+    if version < 4 {
+        // Tried again at the next start if it cannot be done at this one —
+        // no room on the disk to write it — and not a reason not to start.
+        if let Err(e) = conn
+            .execute_batch("VACUUM; PRAGMA user_version = 4;")
+            .and_then(|()| empty_log(conn))
+        {
+            tracing::warn!(error = %e, "the accounts database could not be written afresh");
+        }
+    }
     Ok(())
+}
+
+/// Bring the write-ahead log into the database and leave it empty. What was
+/// written in it stays there otherwise until as much again has been written.
+pub(crate) fn empty_log(conn: &Connection) -> rusqlite::Result<()> {
+    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
 }
 
 /// A name an owner may choose: a pad's name ([`crate::pad::check_name`]),
@@ -1258,11 +1373,28 @@ pub fn check_chosen(name: &str) -> Result<(), AccountError> {
 
 /// The sealing key, made on first start and kept beside the database with
 /// owner-only permissions.
-fn load_or_make_key(path: &PathBuf) -> anyhow::Result<Aes256Gcm> {
+///
+/// Made beside a database that already has links, it is a key lost — a
+/// restore that left it out — and every link those accounts have is off
+/// their dashboards, though each still opens its pad. Said, since nothing
+/// else about the relay shows it.
+fn load_or_make_key(path: &PathBuf, db: &Connection) -> anyhow::Result<Aes256Gcm> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) if bytes.len() == 32 => bytes,
         Ok(_) => anyhow::bail!("{} is not a 32-byte key", path.display()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let sealed: i64 = db.query_row(
+                "SELECT COUNT(*) FROM links WHERE revoked IS NULL",
+                [],
+                |r| r.get(0),
+            )?;
+            if sealed > 0 {
+                tracing::error!(
+                    links = sealed,
+                    "{} is missing: a new key was made, and the dashboard can show none of the links made with the old one",
+                    path.display()
+                );
+            }
             let fresh = random::<32>().to_vec();
             write_private(path, &fresh)?;
             fresh
@@ -1282,7 +1414,11 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    opts.open(path)?.write_all(bytes)
+    let mut file = opts.open(path)?;
+    file.write_all(bytes)?;
+    // On the disk before anything is sealed with it: half a key is one the
+    // relay refuses to start with.
+    file.sync_all()
 }
 
 #[cfg(test)]
@@ -1335,11 +1471,11 @@ mod tests {
             crate::pad::check_name(&name).is_ok(),
             "{name} is not a valid pad name"
         );
-        assert!(
-            WORDS.len() > 7700,
-            "the list is the EFF one, {} words",
-            WORDS.len()
-        );
+        // The EFF's 7,776, less what words.txt says was taken out of it.
+        assert_eq!(WORDS.len(), 7750);
+        for out in ["grope", "lusty", "undress", "deceased"] {
+            assert!(!WORDS.contains(&out), "{out} is back");
+        }
     }
 
     #[test]
@@ -1432,7 +1568,10 @@ mod tests {
             Role::Viewer
         );
         let editor = a.access(&pad.name, None, Some(&edit.code)).unwrap();
-        assert_eq!((editor.role, editor.link), (Role::Editor, Some(edit.id)));
+        assert_eq!(
+            (editor.role, editor.link_role),
+            (Role::Editor, Some(Role::Editor))
+        );
         assert_eq!(
             a.access(&pad.name, None, Some("not-a-code")).unwrap().role,
             Role::Viewer
@@ -1922,7 +2061,7 @@ mod tests {
         let token = a.new_session(me).unwrap();
         assert_eq!(a.session(&token).map(|u| u.id), Some(me));
         assert_eq!(a.session("forged"), None);
-        a.end_session(&token);
+        a.end_session(&token).unwrap();
         assert_eq!(a.session(&token), None);
     }
 
@@ -1942,5 +2081,169 @@ mod tests {
             MAX_BYTES_PER_ACCOUNT,
             "a pad's own size is not counted against it"
         );
+    }
+
+    #[test]
+    fn names_are_chosen_a_few_times_over_in_a_month_and_no_more() {
+        // Deleting a named pad gave its place back and never the name: one
+        // account could go through the dictionary, each word gone for good.
+        let (a, _dir) = store();
+        let me = person(&a, "1");
+        let free = |_: &str| false;
+        let choose = |n: usize| {
+            let name = format!("my-notes-{n}");
+            let made = a.create_pad(me, &free, Some(&name));
+            made.and_then(|pad| a.delete_pad(me, &pad.name))
+        };
+        let most = MAX_NAMED_PER_ACCOUNT * NAMINGS_PER_PLACE;
+        for n in 0..most {
+            choose(n).unwrap();
+        }
+        let refused = choose(most).unwrap_err();
+        assert_eq!(refused, AccountError::TooManyNamings(most, NAMING_DAYS));
+        assert!(refused.message().contains("in 30 days"), "{refused:?}");
+        // Minted words are nobody's to use up, and other accounts have theirs.
+        a.create_pad(me, &free, None).unwrap();
+        let you = person(&a, "2");
+        a.create_pad(you, &free, Some("your-notes")).unwrap();
+        // Room for another as the first of them goes past the thirty days.
+        let age = |days: i64, first: &str| {
+            a.db.lock()
+                .execute(
+                    "UPDATE pads SET created = created - ?1 WHERE name = ?2",
+                    params![days * 86_400, first],
+                )
+                .unwrap();
+        };
+        age(20, "my-notes-0");
+        assert_eq!(
+            choose(most).unwrap_err(),
+            AccountError::TooManyNamings(most, NAMING_DAYS - 20)
+        );
+        age(NAMING_DAYS - 20, "my-notes-0");
+        choose(most).unwrap();
+        assert!(choose(most + 1).is_err());
+    }
+
+    #[test]
+    fn a_pad_has_only_so_many_links() {
+        let (a, _dir) = store();
+        let me = person(&a, "1");
+        let pad = a.create_pad(me, &|_| false, None).unwrap();
+        // It is made with two.
+        for _ in 2..MAX_LINKS_PER_PAD {
+            a.new_link(me, &pad.name, Role::Viewer).unwrap();
+        }
+        assert_eq!(
+            a.new_link(me, &pad.name, Role::Viewer).err(),
+            Some(AccountError::TooManyLinks(MAX_LINKS_PER_PAD))
+        );
+        // Resetting one takes the place of those it ends, and revoking one
+        // makes room.
+        let edit = a.replace_link(me, &pad.name, Role::Editor).unwrap();
+        a.revoke_link(me, &pad.name, edit.id).unwrap();
+        a.new_link(me, &pad.name, Role::Viewer).unwrap();
+        assert!(a.new_link(me, &pad.name, Role::Viewer).is_err());
+        a.replace_link(me, &pad.name, Role::Viewer).unwrap();
+        assert_eq!(a.pad_of(me, &pad.name).unwrap().links.len(), 1);
+    }
+
+    #[test]
+    fn a_list_of_pads_leaves_out_one_deleted_as_it_is_made() {
+        // The names are read, and then each pad: one deleted in between
+        // failed the whole list, and the dashboard with it.
+        let (a, _dir) = store();
+        let a = std::sync::Arc::new(a);
+        let me = person(&a, "1");
+        let stays = a.create_pad(me, &|_| false, None).unwrap().name;
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let busy = {
+            let (a, done) = (a.clone(), done.clone());
+            std::thread::spawn(move || {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    let pad = a.create_pad(me, &|_| false, None).unwrap();
+                    a.delete_pad(me, &pad.name).unwrap();
+                }
+            })
+        };
+        let lists: Vec<_> = (0..2_000).map(|_| a.pads_of(me)).collect();
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        busy.join().unwrap();
+        for list in lists {
+            assert!(list.unwrap().iter().any(|p| p.name == stays));
+        }
+    }
+
+    #[test]
+    fn nothing_of_a_deleted_account_is_left_in_the_files() {
+        // Its rows went, and their bytes stayed where they had been until
+        // something was written over them: the name and address of whoever
+        // had asked to be deleted, for anyone with the file or a copy.
+        let (a, dir) = store();
+        let holds = |what: &str| {
+            std::fs::read_dir(&dir.0).unwrap().any(|f| {
+                let bytes = std::fs::read(f.unwrap().path()).unwrap();
+                bytes.windows(what.len()).any(|w| w == what.as_bytes())
+            })
+        };
+        let mut ids = Vec::new();
+        for n in 0..50 {
+            let (name, email) = (format!("Ana Number{n}"), format!("ana{n}@example.com"));
+            ids.push(a.sign_in("github", &name, Some(&email), &name).unwrap().id);
+        }
+        assert!(holds("ana7@example.com") && holds("Ana Number7"));
+        a.delete_account(ids[7]).unwrap();
+        assert!(!holds("ana7@example.com"), "its address is still in there");
+        assert!(!holds("Ana Number7"), "its name is still in there");
+        assert!(holds("ana8@example.com"), "nobody else's went");
+    }
+
+    #[test]
+    fn what_accounts_deleted_before_left_is_gone_at_the_next_start() {
+        let (a, dir) = store();
+        let me = a
+            .sign_in("github", "1", Some("ana@example.com"), "ana")
+            .unwrap();
+        {
+            // As it was deleted until 23 December.
+            let db = a.db.lock();
+            db.pragma_update(None, "secure_delete", "OFF").unwrap();
+            db.execute("DELETE FROM users WHERE id = ?1", params![me.id])
+                .unwrap();
+            db.pragma_update(None, "user_version", 3).unwrap();
+        }
+        drop(a);
+        let holds = || {
+            let bytes = std::fs::read(dir.join("accounts.db")).unwrap();
+            bytes.windows(15).any(|w| w == b"ana@example.com")
+        };
+        assert!(holds(), "the bytes this is about");
+        let a = Accounts::open(&dir.join("accounts.db")).unwrap();
+        assert!(!holds());
+        assert_eq!(a.stats(1, 1).unwrap().users, 0);
+    }
+
+    #[test]
+    fn sign_ins_that_have_run_out_are_forgotten() {
+        let (a, _dir) = store();
+        let me = person(&a, "1");
+        let (old, new) = (a.new_session(me).unwrap(), a.new_session(me).unwrap());
+        a.db.lock()
+            .execute(
+                "UPDATE sessions SET expires = ?1 WHERE token_hash = ?2",
+                params![now() - 1, hash(&old)],
+            )
+            .unwrap();
+        assert_eq!(a.forget_ended_sessions().unwrap(), 1);
+        assert_eq!(a.forget_ended_sessions().unwrap(), 0);
+        assert!(a.session(&new).is_some());
+    }
+
+    #[test]
+    fn a_limit_is_said_as_a_person_writes_one() {
+        assert_eq!(size(250 * 1024 * 1024), "250 MB");
+        assert_eq!(size(1024 * 1024 * 1024), "1 GB");
+        assert_eq!(size(4 * 1024 * 1024 * 1024), "4 GB");
+        assert_eq!(size(1536 * 1024 * 1024), "1536 MB");
     }
 }

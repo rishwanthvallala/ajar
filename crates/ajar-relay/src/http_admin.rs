@@ -2,8 +2,9 @@
 //!
 //! Everything here is read from what the relay already keeps — the accounts
 //! database, the pad store's database, the rooms in memory — and the usage
-//! counts (usage.rs), which are counts and nothing more. Only the people named in `AJAR_ADMINS` may ask; anyone else is told
-//! there is nothing here, so the page's existence is not given away.
+//! counts (usage.rs), which are counts and nothing more. Only the people named
+//! in `AJAR_ADMINS` may ask; anyone else is told what a path that names nothing
+//! says.
 
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -69,7 +70,7 @@ pub async fn require_admin(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<(), (StatusCode, String)> {
-    let not_found = || (StatusCode::NOT_FOUND, "not found".to_string());
+    let not_found = || (StatusCode::NOT_FOUND, crate::NO_SUCH_ROUTE.to_string());
     let (me, provider_id) = crate::http_accounts::as_caller(state, headers, |accounts, me| {
         let provider_id = me.as_ref().and_then(|m| accounts.provider_id(m.id));
         (me, provider_id)

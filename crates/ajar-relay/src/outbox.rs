@@ -110,6 +110,10 @@ impl Outbox {
             self.shut();
             return Err(Overflowed);
         }
+        self.put(bytes)
+    }
+
+    fn put(&self, bytes: Bytes) -> Result<(), Overflowed> {
         self.queued.fetch_add(bytes.len(), Ordering::Relaxed);
         match self.inner.try_send(bytes) {
             Ok(()) => Ok(()),
@@ -164,14 +168,25 @@ impl Outbox {
         Arc::ptr_eq(&self.queued, &other.queued)
     }
 
+    /// Whether this socket has fallen too far behind, or was closed.
+    pub fn closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
     /// Close the socket now, whatever is still queued for it.
     pub fn close(&self) {
         self.shut();
     }
 
     /// Queue one final frame and close once everything ahead of it is sent.
+    /// Whatever is ahead of it: it is the last there will be, and refused as
+    /// backlog behind one large frame it left somebody who had been removed
+    /// with no word of it.
     pub fn finish(&self, bytes: impl Into<Bytes>) {
-        if self.send(bytes).is_ok() {
+        if self.closed() || self.draining.load(Ordering::Acquire) {
+            return;
+        }
+        if self.put(bytes.into()).is_ok() {
             self.draining.store(true, Ordering::Release);
             self.wake.notify_waiters();
         }
@@ -194,14 +209,19 @@ impl Drain {
         self.inner.try_recv().ok()
     }
 
-    /// The next frame to write, or `None` when the connection is finished —
-    /// because the senders are gone, or because one of them overflowed.
     #[cfg(test)]
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
     }
 
+    /// The next frame to write, or `None` when the connection is finished —
+    /// because the senders are gone, or because one of them overflowed.
     pub async fn next(&mut self) -> Option<Bytes> {
+        // Listening before looking: `notify_waiters` wakes only what is
+        // already waiting, and a close between the look and the wait was not
+        // seen until the next ping, twenty seconds on.
+        let wake = self.wake.clone();
+        let woken = wake.notified();
         // Checked before parking, so an overflow that happened while this
         // task was busy is still seen.
         if self.closed.load(Ordering::Acquire) {
@@ -214,7 +234,7 @@ impl Drain {
             // A refused send means this socket is already beyond saving;
             // prefer noticing that over draining more into it.
             biased;
-            _ = self.wake.notified() => {
+            _ = woken => {
                 if self.closed.load(Ordering::Acquire) {
                     None
                 } else if self.draining.load(Ordering::Acquire) {
@@ -241,6 +261,20 @@ impl Drain {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_last_word_is_sent_however_much_is_ahead_of_it() {
+        let (tx, mut rx) = channel();
+        tx.send(vec![7u8; MAX_QUEUED_BYTES + 1024]).unwrap();
+        tx.finish(&b"why"[..]);
+        assert_eq!(tx.send(&b"more"[..]), Err(Overflowed), "nothing after it");
+        assert_eq!(
+            rx.next().await.map(|b| b.len()),
+            Some(MAX_QUEUED_BYTES + 1024)
+        );
+        assert_eq!(rx.next().await.as_deref(), Some(&b"why"[..]));
+        assert_eq!(rx.next().await, None);
+    }
 
     #[tokio::test]
     async fn a_header_and_its_oversized_blob_go_out_together() {

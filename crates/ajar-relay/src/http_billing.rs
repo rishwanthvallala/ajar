@@ -15,10 +15,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::accounts::{now, Standing};
 use crate::billing::{
-    extended, plain_id, Billing, Credit, LinkRequest, LinkState, Payment, Price, AHEAD_DAYS,
-    BEGUN_AN_HOUR, CANCELLED, EXPIRED, LINK_SECS,
+    extended, plain_id, Begin, Billing, Credit, LinkRequest, LinkState, Payment, Price, AHEAD_DAYS,
+    CANCELLED, EXPIRED, LINK_SECS,
 };
-use crate::http_accounts::{blocking, intended, refuse, require_user, signed_in, Refusal};
+use crate::http_accounts::{
+    blocking, intended, kept_nowhere, refuse, require_user, signed_in, Refusal,
+};
 use crate::plan::Plan;
 use crate::AppState;
 
@@ -28,6 +30,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/billing/checkout", post(checkout))
         .route("/api/billing/return", get(came_back))
         .route("/api/billing/webhook", post(webhook))
+        .route_layer(axum::middleware::map_response(kept_nowhere))
 }
 
 const DAY: i64 = 24 * 60 * 60;
@@ -106,9 +109,15 @@ async fn status(
     }))
 }
 
+/// How long the page waits for Razorpay to say how this account's payments
+/// stand. It is every look at /pricing for as long as one is unfinished, and
+/// Razorpay slow to answer about three held the page for thirty seconds.
+const PAGE_WAITS: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// Ask Razorpay about this account's payments that are neither paid nor
 /// over, and act on what it says. Each is asked at most every few seconds,
-/// however often the page looks (`Accounts::payments_to_check`).
+/// however often the page looks (`Accounts::payments_to_check`), and what it
+/// says after the page has stopped waiting counts all the same.
 async fn catch_up(state: &AppState, user: i64) {
     if !state.billing.available() {
         return;
@@ -117,22 +126,55 @@ async fn catch_up(state: &AppState, user: i64) {
     let due = blocking(move || accounts.payments_to_check(user, now()))
         .await
         .unwrap_or_default();
-    for (reference, link) in due {
-        let billing = state.billing.clone();
-        let asked = blocking(move || {
-            billing
-                .razorpay
-                .as_ref()
-                .map(|r| r.fetch_link(&link))
-                .unwrap_or_else(|| Err("payments are not set up".into()))
+    let asked: Vec<_> = due
+        .into_iter()
+        .map(|(reference, link)| {
+            let state = state.clone();
+            tokio::spawn(async move { ask_after(&state, reference, link).await })
         })
-        .await;
-        match asked {
-            Ok(link) => settle(state, &reference, link).await,
-            Err(e) => {
-                tracing::warn!(%reference, error = %e, "could not ask Razorpay about a payment")
-            }
+        .collect();
+    let _ = tokio::time::timeout(PAGE_WAITS, async {
+        for one in asked {
+            let _ = one.await;
         }
+    })
+    .await;
+}
+
+/// Ask Razorpay how a payment stands, and act on what it says.
+async fn ask_after(state: &AppState, reference: String, link: String) {
+    let billing = state.billing.clone();
+    let asked = blocking(move || {
+        billing
+            .razorpay
+            .as_ref()
+            .map(|r| r.fetch_link(&link))
+            .unwrap_or_else(|| Err("payments are not set up".into()))
+    })
+    .await;
+    match asked {
+        Ok(link) => settle(state, &reference, link).await,
+        Err(e) => tracing::warn!(%reference, error = %e, "could not ask Razorpay about a payment"),
+    }
+}
+
+/// Ask Razorpay about everybody's payments whose links are over and whose end
+/// was never heard of: hourly, from `main`. Whoever paid and closed the tab
+/// may not look at /pricing again until the days they paid for are gone. One
+/// at a time, since nobody is waiting.
+pub async fn ask_after_unfinished(state: &AppState) {
+    if !state.billing.available() {
+        return;
+    }
+    let accounts = state.accounts.clone();
+    let due = blocking(move || accounts.payments_never_heard_of(now()))
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(error = %e.message(), "could not look for payments never heard of");
+            Vec::new()
+        });
+    for (reference, link) in due {
+        ask_after(state, reference, link).await;
     }
 }
 
@@ -233,33 +275,29 @@ async fn checkout(
         None => {}
     }
     let price = state.billing.price;
-    let accounts = state.accounts.clone();
-    let open = blocking(move || accounts.open_payment(id, price, now))
-        .await
-        .map_err(refuse)?;
-    if let Some(Payment {
-        reference,
-        url: Some(url),
-        ..
-    }) = open
-    {
-        return Ok((StatusCode::OK, Json(Begun { reference, url })));
-    }
-    let accounts = state.accounts.clone();
-    let begun = blocking(move || accounts.payments_begun(id, now - 3600))
-        .await
-        .map_err(refuse)?;
-    if begun >= BEGUN_AN_HOUR {
-        return Err((
-            StatusCode::TOO_MANY_REQUESTS,
-            "that is a lot of payments begun in an hour — try again later".into(),
-        ));
-    }
     let reference = format!("ajar-{}", crate::accounts::new_secret());
     let (accounts, r) = (state.accounts.clone(), reference.clone());
-    blocking(move || accounts.begin_payment(id, &r, price, now))
+    match blocking(move || accounts.begin_payment(id, &r, price, now))
         .await
-        .map_err(refuse)?;
+        .map_err(refuse)?
+    {
+        Begin::Begun => {}
+        Begin::Open { reference, url } => {
+            return Ok((StatusCode::OK, Json(Begun { reference, url })))
+        }
+        Begin::Starting => {
+            return Err((
+                StatusCode::CONFLICT,
+                "a payment of yours is being started already — try again in a moment".into(),
+            ))
+        }
+        Begin::TooMany => {
+            return Err((
+                StatusCode::TOO_MANY_REQUESTS,
+                "that is a lot of payments begun in an hour — try again later".into(),
+            ))
+        }
+    }
     let (billing, r) = (state.billing.clone(), reference.clone());
     let made = blocking(move || {
         let Some(razorpay) = billing.razorpay.as_ref() else {
@@ -271,9 +309,6 @@ async fn checkout(
             expire_by: now + LINK_SECS,
             callback: &billing.callback(),
             description: &format!("pad: the paid plan, for {} days", price.days),
-            name: &me.name,
-            email: me.email.as_deref(),
-            account: id,
         })
     })
     .await;
