@@ -1,3 +1,4 @@
+import { ICONS } from "./icons";
 import { applyTheme, parseTheme, THEME_CHOICES, type ThemeChoice } from "./theme";
 
 export { applyStoredTheme, defineEditorThemes, editorTheme, isDark, onThemeChange, type ThemeChoice } from "./theme";
@@ -138,6 +139,25 @@ export class WorkspaceShell {
   }
 
   el<T extends HTMLElement = HTMLElement>(id: string): T { return this.shell.querySelector<T>(`#${id}`)!; }
+  /**
+   * The way to the product's guide, which only the pages before this one
+   * linked, and somebody sent a link here has seen none of those. In a tab of
+   * its own, so what is going on here goes on. A phone's header has no room
+   * for it: there it is at the end of Files, with `others`.
+   */
+  addHelp(what: string, ...others: HTMLElement[]): void {
+    const help = (className: string) => {
+      const a = document.createElement("a");
+      a.className = className; a.href = "/help"; a.target = "_blank"; a.rel = "noopener"; a.title = `${what}, in a new tab`;
+      a.innerHTML = `${ICONS.help}<span>Help</span>`;
+      return a;
+    };
+    const links = document.createElement("nav");
+    links.className = "side-links"; links.setAttribute("aria-label", "Elsewhere on this site");
+    links.append(...others, help(""));
+    this.el("workspace-actions").append(help("quiet-button help-link"));
+    this.el("sidebar").append(links);
+  }
   /** Whether files are coloured by their language, or all shown as plain text. */
   get highlight() { return this.colours; }
   private renderTheme() {
@@ -276,4 +296,25 @@ export class WorkspaceShell {
     if (this.drag && this.drag.el.hasPointerCapture(this.drag.id)) this.drag.el.releasePointerCapture(this.drag.id);
     this.drag?.el.classList.remove("dragging"); this.drag = null;
   }
+}
+
+/**
+ * Monaco's button for a phone's or a tablet's keyboard is a textarea with no
+ * name, which axe calls critical. Monaco makes it a moment after the editor,
+ * only where it takes the device for iOS, and again each time the editor goes
+ * from read-only to not; and an editor has no elements to look in until it
+ * has a file. Looked for once, when the editor was made, it was never named.
+ */
+export function nameKeyboardButton(editor: { getDomNode(): HTMLElement | null; onDidChangeModel(run: () => void): unknown }): void {
+  if (!navigator.maxTouchPoints || !/iPhone|iPad|Macintosh/.test(navigator.userAgent)) return;
+  const name = () => editor.getDomNode()?.querySelector(".iPadShowKeyboard")?.setAttribute("aria-label", "Show the keyboard, to type in the editor");
+  const watch = new MutationObserver(name);
+  const look = () => {
+    watch.disconnect();
+    const widgets = editor.getDomNode()?.querySelector(".overlayWidgets");
+    if (widgets) watch.observe(widgets, { childList: true });
+    name();
+  };
+  editor.onDidChangeModel(look);
+  look();
 }

@@ -10,9 +10,10 @@ change them over plain HTTP, and hand a person the link. The guide, as
 Markdown, is short and complete:
 
 - [The pad's API, for programs](https://code.rishwanth.dev/api/): a name
-  nobody has (`POST /api/pads`), one file at a time as its bytes
+  nobody has or will guess (`POST /api/pads`), one file at a time as its bytes
   (`GET`, `PUT`, `DELETE /api/pad/<name>/files/<path>`), a listing, many
-  files in one request, what a pad holds, and every refusal.
+  files in one request, what a pad holds and will not keep (`.git/`, for
+  one), and every refusal.
 
 Nothing a program writes is run for it: a pad's programs run in the browser
 of whoever presses Run.

@@ -129,6 +129,9 @@ function link(text: string, href: string): HTMLAnchorElement {
 function statusOf(p: Payment, now: number): { text: string; kind: "ok" | "wait" | "off" } {
   if (p.status === "paid") return { text: "Paid", kind: "ok" };
   if (p.status === "created" && p.url && p.expires > now) return { text: "Not finished", kind: "wait" };
+  // Its link is over and Razorpay has not said how it ended: paid, for all
+  // this page knows.
+  if (p.status === "created") return { text: "Not confirmed", kind: "wait" };
   return { text: "Not completed", kind: "off" };
 }
 
@@ -167,8 +170,12 @@ export async function startPricing(root: HTMLElement): Promise<void> {
   }
 
   const signOut = async () => {
-    await account.signOut().catch(() => {});
-    location.assign("/pricing");
+    try {
+      await account.signOut();
+      location.assign("/pricing");
+    } catch (e) {
+      toast((e as Error).message, "error");
+    }
   };
   const right = me.user ? accountMenu(me, () => void signOut()) : el("a", { className: "btn btn-small", href: "/dashboard" }, "Sign in");
 
@@ -232,7 +239,8 @@ export async function startPricing(root: HTMLElement): Promise<void> {
     }
     if (!billing.signed_in) {
       if (me.providers.length) {
-        box.append(note("The paid plan is for your account. Sign in first, then pay."), providerButtons(me.providers, "/pricing"));
+        // With the payment this page came back for, which is what signing in is for then.
+        box.append(note("The paid plan is for your account. Sign in first, then pay."), providerButtons(me.providers, location.pathname + location.search));
       } else {
         box.append(note("Signing in isn't available on this server, so there is no account to pay for."));
       }
@@ -293,6 +301,8 @@ export async function startPricing(root: HTMLElement): Promise<void> {
     if (p.status === "paid") {
       outcome.classList.add("pay-outcome-ok");
       const go = el("a", { className: "btn btn-primary", href: "/dashboard" }, el("span", { className: "btn-label" }, "Go to your pads"), icon("arrow"));
+      // Said once: the address kept it, and thanked them again at every reload.
+      window.history.replaceState(null, "", location.pathname);
       outcome.replaceChildren(
         el("span", { className: "pay-outcome-icon" }, icon("check")),
         el(
@@ -306,17 +316,25 @@ export async function startPricing(root: HTMLElement): Promise<void> {
       );
       return "done";
     }
-    if (p.status === "expired" || p.status === "cancelled" || p.expires + 15 * 60 < billing.now) {
+    // Only once Razorpay has said so. One nobody has heard the end of may
+    // have been paid, however long ago its link ran out.
+    if (p.status === "expired" || p.status === "cancelled") {
       outcome.classList.add("pay-outcome-off");
       outcome.replaceChildren(icon("alert"), el("div", {}, el("h2", {}, "That payment didn't go through"), el("p", {}, "No money was taken for it. You can begin again below.")));
       return "done";
     }
-    if (tries < WAIT_TRIES) {
+    const over = p.expires + 15 * 60 < billing.now;
+    if (!over && tries < WAIT_TRIES) {
       outcome.replaceChildren(el("span", { className: "spinner", ariaHidden: "true" } as Partial<HTMLSpanElement>), el("div", {}, el("h2", {}, "Confirming your payment…"), el("p", {}, "Razorpay is telling us how it went. This usually takes a few seconds.")));
       return "wait";
     }
     const again = button("Check again", { icon: "refresh", className: "btn-small" });
     again.onclick = () => {
+      if (over) {
+        // Asked of Razorpay as the page loads, and nothing here to wait out.
+        location.reload();
+        return;
+      }
       tries = 0;
       void wait();
     };
@@ -325,8 +343,14 @@ export async function startPricing(root: HTMLElement): Promise<void> {
       el(
         "div",
         {},
-        el("h2", {}, "Still waiting to hear from Razorpay"),
-        el("p", {}, "If money left your account, your plan changes here as soon as Razorpay confirms it — usually within a few minutes — and you're never charged twice for one payment. If you didn't finish paying, you can carry on below."),
+        el("h2", {}, over ? "We couldn't confirm this payment yet" : "Still waiting to hear from Razorpay"),
+        el(
+          "p",
+          {},
+          over
+            ? "Razorpay hasn't told us how it ended. We go on asking, whether or not this page is open: if money left your account, its days are added as soon as Razorpay confirms it. If they aren't there by tomorrow, write to us with the reference below."
+            : "If money left your account, your plan changes here as soon as Razorpay confirms it — usually within a few minutes — and you're never charged twice for one payment. If you didn't finish paying, you can carry on below.",
+        ),
         el("p", { className: "pay-ref" }, `Reference ${p.reference}`),
         el("div", { className: "pay-outcome-actions" }, again),
       ),
@@ -419,6 +443,9 @@ export async function startPricing(root: HTMLElement): Promise<void> {
       } catch {
         continue;
       }
+      // Nothing new, so nothing drawn: it is a live region, and was read out
+      // from its start every time this asked.
+      if (billing.signed_in && billing.payments.find((p) => p.reference === returned)?.status === "created") continue;
       if (showOutcome() !== "wait") {
         redraw();
         if (billing.payments.find((p) => p.reference === returned)?.status === "paid") toast("You're on the paid plan");
@@ -458,8 +485,9 @@ export async function startPricing(root: HTMLElement): Promise<void> {
       ),
       question("Which pads does it cover?", "Every pad your account owns, for everyone who opens them. Pads opened without signing in are on the free plan, whoever writes in them."),
       question("What do you learn about my payment?", "The amount, when it was paid, and Razorpay's reference for it — which we keep, for our accounts and in case of a refund. Razorpay handles the payment itself: we never see your UPI PIN or your bank details, and we don't keep your UPI ID."),
-      question("I paid, and it still says Free", "Reload this page: it asks Razorpay how any unfinished payment of yours went. If it still says Free a quarter of an hour later, write to us with the reference from your UPI app or from Your payments above, and we'll put it right.", el("p", {}, link("How to reach us", "/terms#contact"))),
+      question("I paid, and it still says Free", "Reload this page: it asks Razorpay how any unfinished payment of yours went — and the server goes on asking until Razorpay has said. If it still says Free a quarter of an hour later, write to us with the reference from your UPI app or from Your payments above, and we'll put it right.", el("p", {}, link("How to reach us", "/terms#contact"))),
       question("Can I get a refund?", "If you were charged and your account didn't move to the paid plan, or you were charged twice for one payment, we refund it in full.", el("p", {}, link("Refunds and cancellations", "/terms#refunds"))),
+      question("And if I change my mind?", "Write to us within 7 days of a payment and we refund it in full. The days it bought are taken off your account."),
     ),
   );
   redraw();

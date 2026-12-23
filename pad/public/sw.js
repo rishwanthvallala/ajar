@@ -29,30 +29,26 @@ const ANSWERS = "/packages/registry.json";
 // answers and files, from one file, under a host nothing else answers for.
 const OWN = "/packages/own.json";
 const OWN_HOST = "https://packages.ajar.invalid/";
-let mirrors = null;
-let answers = null;
-let own = null;
 
-async function map() {
-  mirrors ??= fetch(MANIFEST)
-    .then((r) => (r.ok ? r.json() : {}))
-    .catch(() => ({}));
-  return mirrors;
+// Each read once. One that fails is read again by whatever asks next: kept
+// as nothing, a 429 or a dropped connection on the first visit meant packages
+// from the CDN, and no Java or C++ at all, for as long as this worker lived.
+// One that is not there — a build with no mirror — is an answer.
+const read = new Map();
+function json(path) {
+  if (!read.has(path)) {
+    const reading = fetch(path).then((r) => {
+      if (!r.ok && r.status !== 404) throw new Error(`HTTP ${r.status}`);
+      return r.ok ? r.json() : {};
+    });
+    read.set(path, reading);
+    reading.catch(() => read.delete(path));
+  }
+  return read.get(path).catch(() => ({}));
 }
-
-async function recorded() {
-  answers ??= fetch(ANSWERS)
-    .then((r) => (r.ok ? r.json() : {}))
-    .catch(() => ({}));
-  return answers;
-}
-
-async function ours() {
-  own ??= fetch(OWN)
-    .then((r) => (r.ok ? r.json() : {}))
-    .catch(() => ({}));
-  return own;
-}
+const map = () => json(MANIFEST);
+const recorded = () => json(ANSWERS);
+const ours = () => json(OWN);
 
 self.addEventListener("install", (event) => {
   // Active immediately rather than after the next navigation: the page that
@@ -140,6 +136,9 @@ let pinnedCount = 0;
 let answered = 0;
 
 self.addEventListener("message", (event) => {
+  // A page loaded past its worker, as Shift-reload does, is not this one's
+  // until it is claimed, and `activate` has been and gone.
+  if (event.data === "claim") event.waitUntil(self.clients.claim());
   if (event.data === "stats") {
     event.source?.postMessage({ intercepted, mirrored, pinned: pinnedCount, answered });
   }
@@ -157,10 +156,11 @@ self.addEventListener("fetch", (event) => {
     (async () => {
       const local = (await map())[url] ?? (await ours()).files?.[url];
       if (!local) return fetch(event.request);
-      const res = await fetch(local);
-      // A mirror that 404s must not break the app — fall back to the origin it
-      // was mirroring rather than failing the request.
-      if (!res.ok) return fetch(event.request);
+      const res = await fetch(local).catch(() => null);
+      // A mirror that 404s, or cannot be reached, must not break the app —
+      // fall back to the origin it was mirroring rather than failing the
+      // request.
+      if (!res?.ok) return fetch(event.request);
       mirrored += 1;
 
       // Strip the encoding headers before handing this back.

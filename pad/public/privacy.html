@@ -4,11 +4,12 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Privacy — pad</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6.5' fill='%232447c9'/%3E%3Cpath d='M6.5 8h8.5M9 12h8.5M9 16h5' stroke='%23fff' stroke-width='2' stroke-linecap='round' fill='none'/%3E%3C/svg%3E" />
     <meta name="description" content="What pad at code.rishwanth.dev collects, why, and what it does not do." />
     <!--
       A plain page on purpose: no script, so it reads the same to a person, a
       crawler and Google's consent-screen review, and nothing here can change
-      without this file changing. Served at /privacy by deploy/Caddyfile.
+      without this file changing. Served at /privacy by deploy/nginx/sites.conf.
       Keep it true: when what is collected changes, this changes with it.
     -->
     <style>
@@ -52,7 +53,7 @@
       <header><a href="/"><svg class="mark" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><rect width="24" height="24" rx="6.5"/><path d="M6.5 8h8.5M9 12h8.5M9 16h5" stroke-width="2" stroke-linecap="round" fill="none"/></svg>pad</a><span class="meta">code.rishwanth.dev</span></header>
 
       <h1>Privacy</h1>
-      <p class="meta">Effective 5 November 2026</p>
+      <p class="meta">Effective 23 December 2026</p>
 
       <p>
         pad is a code scratchpad at <code>code.rishwanth.dev</code>: open it, type, run, and send the link.
@@ -95,7 +96,7 @@
 
       <h2>Your pads</h2>
       <ul>
-        <li>The files in a pad are stored on our server so that whoever has the link can open them, and so are its earlier versions — up to 30, for up to 30 days, so that a pad can be restored — and what the pad's last Run printed (at most 32 KB), shown to whoever opens it next. <strong>They are not encrypted</strong>, and the person who runs pad can read them. Do not put passwords, keys or anything sensitive in a pad.</li>
+        <li>The files in a pad are stored on our server so that whoever has the link can open them, and so are its earlier versions — how many, and for how long, is on the <a href="/pricing">Plans</a> page: at most 90 days — so that a pad can be restored, and what the pad's last Run printed (at most 32 KB), shown to whoever opens it next. <strong>They are not encrypted</strong>, and the person who runs pad can read them. Do not put passwords, keys or anything sensitive in a pad.</li>
         <li><strong>A pad anyone can open</strong> can be read and changed by anyone with its link, and is deleted after 90 days in which nobody opens it.</li>
         <li><strong>A pad you own</strong> is kept until you delete it, and who can view or edit it is your choice. Deleting it from Your pads deletes its files, their earlier versions and its last run straight away.</li>
         <li>The links you share carry a code after the <code>#</code>. Browsers do not send that part of an address to a server; the page sends the code to ours only so that it can check what the link allows, and since 18 October our logs leave it out. We keep each code only as a one-way hash, plus an encrypted copy so that you can copy the link again from Your pads.</li>
@@ -105,9 +106,9 @@
       <p>
         The paid plan (<a href="/terms#paid-plan">terms</a>) is paid for with UPI on the payment page of Razorpay
         Software Private Limited, which handles the payment under
-        <a href="https://razorpay.com/privacy/">its own privacy policy</a>. So that its page need not ask, we tell
-        Razorpay your name and, if we have it, your email address, and the id of your pad account; Razorpay may
-        email you a receipt. Your UPI PIN and bank details go to Razorpay and your UPI app, never to us.
+        <a href="https://razorpay.com/privacy/">its own privacy policy</a>. We tell Razorpay what the payment is
+        for, the amount, and a reference made for it, and nothing about you or your account; its page may ask you
+        for contact details of its own. Your UPI PIN and bank details go to Razorpay and your UPI app, never to us.
       </p>
       <p>
         Razorpay tells us whether each payment was made, for how much, and its own reference for it, and we keep
@@ -122,7 +123,8 @@
         most of it from us, and some from Wasmer (<code>registry.wasmer.io</code> and <code>cdn.wasmer.io</code>), which
         sees your IP address as any site you download from does. When code in a pad installs a Python package, the
         connection goes through our server to the Python Package Index (<code>pypi.org</code> and
-        <code>files.pythonhosted.org</code>), and nowhere else; its name lookups go through our server to Cloudflare's
+        <code>files.pythonhosted.org</code>) or to Wasmer's index of packages built for the browser
+        (<code>python-registry.wasmer.app</code>), and nowhere else; its name lookups go through our server to Cloudflare's
         DNS service. The connection is encrypted end to end, so we see which of those hosts it reached, not what was
         sent. When a program fetches a web address — <code>curl</code>, <code>wget</code>, or Python's
         <code>urllib</code> and <code>requests</code> — your browser makes the request itself, straight to that
@@ -131,11 +133,11 @@
 
       <h2>Logs</h2>
       <p>
-        Our web server records each request — the IP address it came from, the address requested, the time, and the
-        headers the browser sent with it, such as its description of itself — to keep the service secure, to limit
-        abuse, and to fix problems. Since 18 October it leaves out the code of a pad link, cookies, and the one-time
-        code a sign-in brings back from Google or GitHub. Older
-        entries are deleted automatically as the logs fill. IP addresses are also held in memory for up to a day to
+        Our web server records each request — the IP address it came from, the address requested, the time, how it
+        was answered, and the browser's description of itself — to keep the service secure, to limit abuse, and to
+        fix problems. It does not record the code of a pad link, cookies, or the one-time code a sign-in brings back
+        from Google or GitHub. Older
+        entries are deleted automatically as the logs fill. IP addresses are also held in memory for about a day to
         apply rate limits.
       </p>
 

@@ -7,14 +7,15 @@
  *
  * Built only from theme.css's tokens, so light and dark both come for free,
  * plus a few derived here: a tint of the accent, the colour that reads on the
- * accent (the page background does, in both themes), a field outline, three
- * radii and a shadow.
+ * accent (the page background does, in both themes), a field outline (3:1
+ * against the surface in both themes, WCAG 1.4.11, or a field cannot be
+ * found), three radii and a shadow.
  */
 :root {
   --accent-soft: color-mix(in srgb, var(--accent) 9%, var(--surface));
   --on-accent: var(--bg);
   --hard-soft: color-mix(in srgb, var(--hard) 9%, var(--surface));
-  --field-line: color-mix(in srgb, var(--ink) 24%, var(--surface));
+  --field-line: color-mix(in srgb, var(--ink) 50%, var(--surface));
   --lift: 0 1px 2px rgb(15 20 30 / 0.05), 0 8px 28px rgb(15 20 30 / 0.07);
   /* Three radii, and only three: controls, small containers, cards. */
   --r-sm: 6px;
@@ -64,10 +65,14 @@
 .btn-block { display: flex; width: 100%; }
 .btn[aria-busy="true"] { position: relative; color: transparent; }
 .btn[aria-busy="true"] .icon { opacity: 0; }
-.btn[aria-busy="true"]::after {
-  content: ""; position: absolute; width: 0.9rem; height: 0.9rem; border-radius: 50%;
-  border: 2px solid var(--on-accent); border-right-color: transparent; animation: spin 0.7s linear infinite;
+.btn[aria-busy="true"]::after, .toast-spinner {
+  content: ""; width: 0.9rem; height: 0.9rem; flex: none; border-radius: 50%;
+  border: 2px solid var(--ink-2); border-right-color: transparent; animation: spin 0.7s linear infinite;
 }
+.btn[aria-busy="true"]::after { position: absolute; }
+/* On a solid button and on a toast, the colour their words have. */
+.btn:is(.btn-primary, .btn-danger)[aria-busy="true"]::after { border-color: var(--on-accent); border-right-color: transparent; }
+.toast-spinner { border-color: currentColor; border-right-color: transparent; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* Toasts: one region on the page and one in each dialog, there from the start
@@ -111,7 +116,7 @@
 .confirm-body h2 { margin: 0 0 0.45rem; font-size: 1.02rem; font-weight: 650; overflow-wrap: anywhere; }
 .confirm-body h2 .mono { font-size: 0.95em; }
 .confirm-body p { margin: 0; color: var(--ink-2); font-size: 0.875rem; line-height: 1.5; }
-.confirm-actions { display: flex; justify-content: flex-end; gap: 0.5rem; padding: 1rem 1.3rem 1.2rem; }
+.confirm-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; padding: 1rem 1.3rem 1.2rem; }
 .confirm-typed-label { display: block; margin: 0.9rem 0 0.35rem; color: var(--ink-2); font-size: 0.8125rem; }
 .confirm-typed-label strong { color: var(--ink); font-family: var(--mono); font-weight: 600; }
 .confirm-typed {
@@ -119,3 +124,8 @@
   border: 1px solid var(--field-line); background: var(--surface); color: var(--ink); font: 500 0.875rem var(--mono);
 }
 .confirm-typed:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .modal[open], .modal::backdrop, .toast, .toast-spinner, .btn[aria-busy="true"]::after { animation: none; }
+  .btn, .toast.leaving { transition: none; }
+}

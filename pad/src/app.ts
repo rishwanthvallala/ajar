@@ -8,14 +8,14 @@
 import type * as Monaco from "monaco-editor";
 
 import type { SandboxOptions } from "@wasmer/sdk";
-import { defineEditorThemes, editorTheme, languageFor, onThemeChange, registerDelimited } from "@ajar/workspace-ui";
+import { defineEditorThemes, editorTheme, languageFor, nameKeyboardButton, onThemeChange, registerDelimited } from "@ajar/workspace-ui";
 
 import { acceptCode, type Access, account, AccountError, codeFor, forgetCode, OPEN, restorePreviousCode, size } from "./access";
 import { applied, carryOver, type Edit, putBack } from "./carry";
 import { Suggestions } from "./complete";
 import { ProjectSearch } from "@ajar/workspace-ui/search";
 import { replaced, type ReplacementFile, type ReplacementPlan, type SearchMatch } from "@ajar/workspace-ui/search-match";
-import { colourFor, DocSession, replaceText, utf8Of } from "./editing";
+import { colourFor, DocSession, eolOf, onlyEol, replaceText, utf8Of, withEol } from "./editing";
 import { FileTree } from "./files";
 import { formatterFor, formatText, problemOf, usesTabs } from "@ajar/workspace-ui/format";
 import { DOC_AWARENESS, DOC_NONE, DOC_UPDATE, DOC_WANT, Peers, streamFor } from "./peers";
@@ -31,15 +31,15 @@ import { ICONS } from "@ajar/workspace-ui/icons";
 import { openOpenShare, openShare } from "./share";
 import { button, chooseDialog, clearBusy, confirmDialog, el, modal, nameDialog, toast, toastRegions } from "./ui";
 import { carriesFiles, droppedFiles, pickFiles } from "@ajar/workspace-ui/uploads";
-import { bytesOfBase64, foldersOf, leftOutOf, sortUpload } from "./upload";
-import { leftOut, litter, makeZip, type Prepared, prepareImport, readZip, save, ZipError, type ZipEntry } from "./zip";
+import { bytesOfBase64, foldersOf, leftOutOf, sortUpload, storedAsBase64 } from "./upload";
+import { leftOut, makeZip, type Prepared, prepareImport, readZip, save, ZipError, type ZipEntry } from "./zip";
 import { loadLimits, padLimits } from "./limits";
 import { type Change, type LastRun, mintName, Store, StoreError, storedHash, type Pad, type Version } from "./store";
 import { type Place, problemsIn } from "@ajar/workspace-ui/problems";
 import { seedFiles } from "./seed";
 import { Texts } from "./texts";
 import { starterFor } from "@ajar/workspace-ui/starters";
-import { type Binaries, binariesFrom, diff, fromBase64, ignored, isMarker, type Known, knownFrom, MARKER, markedFolder, textOf, toBase64, unstorable } from "./sync";
+import { type Binaries, binariesFrom, diff, fromBase64, ignored, isMarker, type Known, knownFrom, litter, MARKER, markedFolder, textOf, toBase64, unkept, unstorable } from "./sync";
 import { imageFromOsc, imageType } from "@ajar/workspace-ui/images";
 import { isMarkdown, linkFor, MARKDOWN_MAX, renderMarkdown, slug } from "@ajar/workspace-ui/markdown";
 import { countRun, languageOfFile, languageOfLine } from "./usage";
@@ -197,7 +197,6 @@ function readIndent(): 2 | 4 {
   }
 }
 
-/** The terminal's colours, from the page's own. */
 /** A moment as a person says it: "12 minutes ago", "yesterday 14:05". */
 function when(ms: number): string {
   const minutes = Math.round((Date.now() - ms) / 60_000);
@@ -242,12 +241,29 @@ const RUN_KEY = MAC ? "⌘⏎" : "Ctrl+Enter";
 const FORMAT_KEY = MAC ? "⇧⌥F" : "Shift+Alt+F";
 const PREVIEW_KEY = MAC ? "⇧⌘V" : "Ctrl+Shift+V";
 
+/** What the status line says to somebody changing files under a running command, until it ends. */
+const WAIT_FOR = "wait for what is running to finish";
+/** And of the last file the editor could show. */
+const KEEPS_ONE = "a pad keeps at least one file the editor can open";
+/** And of a pad nobody has written to. */
+const NEW_FOLDER = "new folder — nothing saved yet";
+
 /** How the status line starts when a command's file was not saved (`App.tellUnsaved`). */
 const NOT_SAVED = "not saved:";
 
 /** A refusal for what a save holds — a name, a cap — rather than for who sent it or the network. */
 function contentRefusal(e: StoreError): boolean {
   return e.status === 400 || e.status === 413 || e.status === 507;
+}
+
+/** A failure that may pass by itself: no answer, a relay restarting, one asking for less. */
+function passing(e: unknown): e is StoreError {
+  return e instanceof StoreError && !e.refused && !e.gone && !contentRefusal(e);
+}
+
+/** What a failure is, for somebody whose work is being tried again. */
+function trying(e: StoreError): string {
+  return `${e.message}${passing(e) ? " — trying again" : ""}`;
 }
 
 /** The owner of the editor's marks from a run (`App.markProblems`). */
@@ -278,6 +294,7 @@ function keptOutput(output: string): string {
   return end.slice(end.indexOf("\n") + 1);
 }
 
+/** The terminal's colours, from the page's own. */
 function terminalTheme(): { background: string; foreground: string } {
   const style = getComputedStyle(document.documentElement);
   return {
@@ -352,7 +369,7 @@ export class App {
   private session: TerminalSession | null = null;
   /** Two terminals side by side: the one in front and the next. */
   private split = false;
-  /** Languages installed into the sandbox so far; a shell older than the latest cannot see it. */
+  /** Languages installed into the sandbox so far, and folders that gave way to a file (`makeWay`): a shell older than the latest does not see it. */
   private installs = 0;
   /** The terminal's code — xterm, and the shell's with its tools — fetched once the editor is on screen. */
   private xterm: Promise<{
@@ -482,6 +499,8 @@ export class App {
    * the moment it starts until the diff after it has read the sandbox.
    */
   private commandOut = false;
+  /** Files of the pad's the sandbox would not take (`refreshOnce`): missing from it, and not deleted. */
+  private readonly outOfSandbox = new Set<string>();
   /**
    * The files open here on each stream. A set, since 18 October: two paths
    * can hash to one stream, and the second to open took the first's place,
@@ -496,6 +515,15 @@ export class App {
   private unanswered = new Map<string, Set<number>>();
   /** Store writes from this tab are strictly ordered. */
   private writeChain: Promise<void> = Promise.resolve();
+  /** How many of them are under way or waiting. */
+  private writing = 0;
+  /** The files of each save not yet answered, no longer `dirty` and not yet stored. */
+  private readonly sending = new Set<readonly string[]>();
+  /** How long after a save that failed the next is, and when it did; 0 once one has gone in. */
+  private retryIn = 0;
+  private failedAt = 0;
+  /** A command's work the store could not be reached with: when it is tried again, and how long that waits. */
+  private owed: { timer: ReturnType<typeof setTimeout>; wait: number } | null = null;
   /** This browser's participant id and name, as cursors are labelled. */
   private me = 1;
   /** The room is shut to this page: an ajar session holds the name. */
@@ -701,7 +729,12 @@ export class App {
     this.storeSeq = pad.seq;
 
     this.joinPeers();
-    await this.openEditor();
+    try {
+      await this.openEditor();
+    } catch {
+      if (!this.disposed) this.editorFailed(files.length);
+      return;
+    }
     // Turned away while the editor loaded: there is no page to fill any more.
     if (this.disposed) return;
     this.loadingFiles = true;
@@ -714,17 +747,23 @@ export class App {
       for (const [path, f] of files) this.setFile(path, f.content);
     }
     this.loadingFiles = false;
+    // Nothing open is a layout too, and somebody's own.
+    let opens = !this.ui?.groups.restored;
     if (this.ui?.groups.restored) {
+      const had = this.ui.groups.paths.size;
       this.ui.groups.prune(path => this.texts.has(path) || this.binaries.has(path));
       this.ui.groups.refresh();
       this.selectGroup(this.ui.groups.currentView, this.ui.groups.current.active);
-    } else this.show(files[0]?.[0] ?? "main.py");
+      // Every file it had open has gone since: then as for a newcomer.
+      opens = had > 0 && !this.ui.groups.paths.size;
+    }
+    if (opens) this.show(files[0]?.[0] ?? "main.py");
 
     this.renderFiles();
     this.wire();
     this.acceptDrops();
     void this.recoverJournal();
-    this.say("", this.viewer ? "" : pad.exists ? "" : "new folder — nothing saved yet");
+    this.say("", this.viewer ? "" : pad.exists ? "" : NEW_FOLDER);
     this.welcomeCopy();
     this.editor?.focus();
     // The editor first, taking what is typed or pasted, and the terminal
@@ -869,6 +908,7 @@ export class App {
         // The peer socket carries nudges, not history. Re-read the durable
         // folder to recover every nudge that may have been missed offline.
         void this.refresh();
+        this.retryNow();
       },
       onDoc: (stream, kind, bytes, from, path) => this.onDoc(stream, kind, bytes, from, path),
       onRefused: (code) => this.lose(code === "gone" ? "gone" : "private"),
@@ -912,17 +952,14 @@ export class App {
   }
 
   /**
-   * Somebody else changed the folder. Re-read it rather than trusting the
-   * broadcast, which carries only the fact that something moved.
+   * Read the pad again and take in what changed: somebody else changed it,
+   * and their nudge carries only that something moved. `forced` when a save
+   * of this page's came back past a write it never read (`Store.onBehind`):
+   * its own number is no proof then of having seen everything up to it.
    *
-   * Deferred while a command is running: the sandbox filesystem is mid-flight
-   * then, and writing someone else's version of a file underneath a running
-   * script is a way to produce output that matches no version of anything.
-   */
-  /**
-   * Read the pad again and take in what changed. `forced` when a save of
-   * this page's came back past a write it never read (`Store.onBehind`): its
-   * own number is no proof then of having seen everything up to it.
+   * Put off while Run is running: the sandbox filesystem is mid-flight then,
+   * and writing someone else's version of a file underneath a running script
+   * is a way to produce output that matches no version of anything.
    *
    * One at a time, and the ones asked for meanwhile made one more after it.
    * Every save, arrival and departure in the room asks, and a burst of them
@@ -1061,95 +1098,138 @@ export class App {
     // (`writeOverStale`); taken as known, that save went over it.
     const held = new Map<string, string>();
     let setAside = false;
-    this.applyingRemote = true;
-    for (const [path, content] of incoming) {
-      if (this.known.get(path) === content) continue;
-      // A file kept here after somebody removed it, and made again since:
-      // the pad's takes the name, and what this page kept moves beside it.
-      // Left as it was, the page showed its old copy read-only and never the
-      // new file.
-      if (this.orphaned.has(path)) setAside = this.setAside(path, content, incoming) || setAside;
-      // A viewer's own copy keeps what they made of it.
-      if (this.local.has(path)) continue;
-      // What the pad never keeps, stored by an older page: not shown, not run.
-      if (ignored(path)) continue;
-      // An empty folder: in the sandbox, not the editor.
-      if (isMarker(path, content)) {
-        if (rt) await rt.write(path, "");
-        continue;
-      }
-      // A file with a live document is owned by the CRDT, which already has
-      // every keystroke. Writing the store's copy over it would undo whatever
-      // has been typed since that copy was saved.
-      const doc = this.docs.get(path);
-      if (!doc) this.setFile(path, content);
-      // Unless nobody shares it live here: then the document has none of
-      // what the store has had since, and taking the store's version as
-      // known without it, the next save went over it with the right base
-      // and said "saved" — a page whose room was out of reach, re-reading
-      // after any other save, wiped a teammate's function (review of 28
-      // October, C6 again). Merged in now, as a save refused would be; with
-      // nobody else holding the document it goes in once.
-      else if (doc.ready && !this.peers?.shared) {
-        const was = this.known.get(path);
-        const now = doc.contents();
-        const edit = was !== undefined && now !== content ? carryOver(was, content, now) : null;
-        if (edit) {
-          this.applyEdit(path, doc, edit);
-          if (!this.inRoom && this.atDrop.has(path)) this.mergedAway.add(path);
-        }
-      } else if (doc.ready) {
-        const was = this.known.get(path);
-        if (was !== undefined && applied(doc.contents(), carryOver(was, content, doc.contents())) !== doc.contents()) held.set(path, was);
-      }
-      // The sandbox too, or the next run uses the version this browser had
-      // before the change arrived.
-      if (rt) await this.intoSandbox(rt, path, () => doc?.contents() ?? content);
-    }
-    for (const path of this.known.keys()) {
-      if (incoming.has(path) || this.local.has(path)) continue;
-      const text = this.current(path);
-      // Kept only for typing of this page's own not yet saved (`dirty`): a
-      // file somebody typed in and deleted before their save went in differs
-      // from what is stored here by their typing, which came through the
-      // room, and every other page open on it kept a read-only copy and
-      // asked before leaving.
-      if (!moves.has(path) && this.dirty.has(path) && text !== undefined && text !== this.known.get(path)) {
-        this.journal([path]); this.closeDoc(path); this.dirty.delete(path);
-        this.orphaned.add(path); this.local.add(path);
-        for (const held of this.editorViews.values()) if (held.editor.getModel() === this.texts.existing(path)) { held.editor.updateOptions({ readOnly: true }); this.paintOrphan(held, path); }
-        continue;
-      }
-      const movedTo = moves.get(path);
-      if (movedTo) this.rememberMovedViews(path, movedTo);
-      this.dirty.delete(path);
-      // The file on screen, moved: let go once the editor shows where it went.
-      if (path === followFrom && moves.has(path)) {
-        if (rt) await rt.removeAndPrune(path);
-        continue;
-      }
-      this.closeDoc(path);
-      this.texts.delete(path);
-      // And the folders that leaves empty: kept, the next command would put
-      // them back for everyone.
-      if (rt) await rt.removeAndPrune(path);
-    }
-    // Binary files after text ones: a file that became binary was removed as
-    // text just above, and is written back here as what it is now.
     const incomingBinaries = binariesFrom(pad.files);
-    for (const [path, base64] of incomingBinaries) {
-      if (this.binaries.get(path) === base64 || this.local.has(path) || ignored(path)) continue;
-      if (rt) await rt.writeBytes(path, fromBase64(base64));
+    // What a save, a deletion or a command of this page's has stored since
+    // this began is newer than what was read, and is left be: taken for older,
+    // it was put back to what it had been (review of 23 December).
+    const asRead = { text: new Map(this.known), binary: new Map(this.binaries), seq: this.storeSeq };
+    const newer = (path: string) => this.known.get(path) !== asRead.text.get(path) || this.binaries.get(path) !== asRead.binary.get(path);
+    // The sandbox's copy of one path. One that will not go in stops nothing
+    // else — until 23 December it stopped every later change from anybody
+    // reaching this page — and is not published as deleted by the next
+    // command (`publish`). And what is typed while this waits is typing.
+    const sandbox = async (path: string, change: (rt: Runtime) => Promise<void>) => {
+      if (!rt) return;
+      this.applyingRemote = false;
+      try {
+        // A folder that has gone from the pad, held open here by what no pad
+        // keeps, is in the way of a file of its name: written all the same,
+        // the sandbox lists both and opens the folder. Not taken out while a
+        // command's own files may be in it (`takeAgain`).
+        if (!asRead.text.has(path) && !asRead.binary.has(path)) {
+          if (await rt.list(path).then(() => true, () => false)) {
+            if (this.commandOut) throw new Error(`${path} is a folder`);
+            await this.makeWay(rt, path);
+          } else if ([...asRead.text.keys(), ...asRead.binary.keys()].some((p) => p.startsWith(`${path}/`))) this.installs++;
+        }
+        await change(rt);
+        this.outOfSandbox.delete(path);
+      } catch {
+        this.outOfSandbox.add(path);
+      } finally {
+        this.applyingRemote = true;
+      }
+    };
+    this.applyingRemote = true;
+    try {
+      // What went before what came: a file that is a folder now has to be out
+      // of the sandbox before anything can be written under its name.
+      for (const path of this.known.keys()) {
+        if (incoming.has(path) || this.local.has(path) || newer(path)) continue;
+        const text = this.current(path);
+        // Kept only for typing of this page's own not yet saved (`dirty`): a
+        // file somebody typed in and deleted before their save went in differs
+        // from what is stored here by their typing, which came through the
+        // room, and every other page open on it kept a read-only copy and
+        // asked before leaving.
+        if (!moves.has(path) && this.dirty.has(path) && text !== undefined && text !== this.known.get(path)) {
+          this.journal([path]); this.closeDoc(path); this.dirty.delete(path);
+          this.orphaned.add(path); this.local.add(path);
+          for (const held of this.editorViews.values()) if (held.editor.getModel() === this.texts.existing(path)) { held.editor.updateOptions({ readOnly: true }); this.paintOrphan(held, path); }
+          continue;
+        }
+        const movedTo = moves.get(path);
+        if (movedTo) this.rememberMovedViews(path, movedTo);
+        this.dirty.delete(path);
+        // The file on screen, moved: let go once the editor shows where it went.
+        if (path === followFrom && moves.has(path)) {
+          await sandbox(path, (rt) => rt.removeAndPrune(path));
+          continue;
+        }
+        this.closeDoc(path);
+        this.texts.delete(path);
+        // And the folders that leaves empty: kept, the next command would put
+        // them back for everyone.
+        await sandbox(path, (rt) => rt.removeAndPrune(path));
+      }
+      for (const path of this.binaries.keys()) {
+        if (incomingBinaries.has(path) || incoming.has(path) || this.local.has(path) || newer(path)) continue;
+        await sandbox(path, (rt) => rt.removeAndPrune(path));
+      }
+      for (const [path, content] of incoming) {
+        if (this.known.get(path) === content || newer(path)) continue;
+        // A file kept here after somebody removed it, and made again since:
+        // the pad's takes the name, and what this page kept moves beside it.
+        // Left as it was, the page showed its old copy read-only and never the
+        // new file.
+        if (this.orphaned.has(path)) setAside = this.setAside(path, content, incoming) || setAside;
+        // A viewer's own copy keeps what they made of it.
+        if (this.local.has(path)) continue;
+        // What the pad never keeps, stored by an older page: not shown, not run.
+        if (ignored(path)) continue;
+        // An empty folder: in the sandbox, not the editor.
+        if (isMarker(path, content)) {
+          await sandbox(path, (rt) => rt.write(path, ""));
+          continue;
+        }
+        // A file with a live document is owned by the CRDT, which already has
+        // every keystroke. Writing the store's copy over it would undo whatever
+        // has been typed since that copy was saved.
+        const doc = this.docs.get(path);
+        if (!doc) this.setFile(path, content);
+        // Unless nobody shares it live here: then the document has none of
+        // what the store has had since, and taking the store's version as
+        // known without it, the next save went over it with the right base
+        // and said "saved" — a page whose room was out of reach, re-reading
+        // after any other save, wiped a teammate's function (review of 28
+        // October, C6 again). Merged in now, as a save refused would be; with
+        // nobody else holding the document it goes in once.
+        else if (doc.ready && !this.peers?.shared) {
+          const was = this.known.get(path);
+          const now = doc.contents();
+          const edit = was !== undefined && now !== content ? carryOver(was, content, now) : null;
+          if (edit) {
+            this.applyEdit(path, doc, edit);
+            if (!this.inRoom && this.atDrop.has(path)) this.mergedAway.add(path);
+          }
+        } else if (doc.ready) {
+          const was = this.known.get(path);
+          if (was !== undefined && applied(doc.contents(), carryOver(was, content, doc.contents())) !== doc.contents()) held.set(path, was);
+        }
+        // The sandbox too, or the next run uses the version this browser had
+        // before the change arrived.
+        await sandbox(path, (rt) => this.intoSandbox(rt, path, () => doc?.contents() ?? content));
+      }
+      // Binary files after text ones: a file that became binary was removed
+      // as text above, and is written back here as what it is now.
+      for (const [path, base64] of incomingBinaries) {
+        if (this.binaries.get(path) === base64 || this.local.has(path) || ignored(path) || newer(path)) continue;
+        await sandbox(path, (rt) => rt.writeBytes(path, fromBase64(base64)));
+      }
+    } finally {
+      this.applyingRemote = false;
     }
-    for (const path of this.binaries.keys()) {
-      if (incomingBinaries.has(path) || incoming.has(path) || this.local.has(path)) continue;
-      if (rt) await rt.removeAndPrune(path);
+    for (const path of new Set([...asRead.text.keys(), ...this.known.keys(), ...asRead.binary.keys(), ...this.binaries.keys()])) {
+      if (!newer(path)) continue;
+      const text = this.known.get(path), binary = this.binaries.get(path);
+      if (text === undefined) incoming.delete(path); else incoming.set(path, text);
+      if (binary === undefined) incomingBinaries.delete(path); else incomingBinaries.set(path, binary);
     }
-    this.applyingRemote = false;
     this.known = incoming;
     for (const [path, was] of held) this.known.set(path, was);
     this.binaries = incomingBinaries;
-    this.storeSeq = pad.seq;
+    this.storeSeq = this.storeSeq === asRead.seq ? pad.seq : Math.max(this.storeSeq, pad.seq);
+    if (pad.exists) this.nowSaved();
     for (const [from, to] of moves) {
       this.renamedTo.delete(from);
       // What was typed here before the move reached here, onto the file as it
@@ -1169,7 +1249,8 @@ export class App {
       if (!this.shownUnbound.has(to)) this.shownUnbound.set(to, model.getValue());
       const start = model.getPositionAt(edit.at);
       const end = model.getPositionAt(edit.at + edit.remove);
-      model.applyEdits([{ range: new this.monaco.Range(start.lineNumber, start.column, end.lineNumber, end.column), text: edit.insert }]);
+      // This person's typing, so theirs to undo.
+      model.pushEditOperations([], [{ range: new this.monaco.Range(start.lineNumber, start.column, end.lineNumber, end.column), text: edit.insert }], () => null);
     }
     // Selection callbacks can create destination documents synchronously.
     // Carry all pending edits before those callbacks run.
@@ -1285,11 +1366,15 @@ export class App {
     // says DOC_NONE, or leaves, and a browser that never says it — one from
     // before it existed — costs the full wait, which is safe.
     this.unanswered.set(path, new Set(this.peers.otherIds));
+    this.peers.expect(stored.length * this.peers.otherIds.length);
     this.peers.doc(stream, DOC_WANT, doc.stateVector(), path);
     const answered = await new Promise<boolean>((resolve) => {
       this.awaiting.set(path, resolve);
       setTimeout(() => resolve(false), DOC_ANSWER_WAIT);
     });
+    // Closed meanwhile, and perhaps opened again: what is waited for under
+    // this name now is the new document's, whose answer this is not.
+    if (this.docs.get(path) !== doc) return doc;
     this.awaiting.delete(path);
     this.unanswered.delete(path);
     // Nobody answered, so nobody else has it open and the stored copy is safe.
@@ -1473,25 +1558,7 @@ export class App {
   private configureEditor(): void {
     const monaco = this.monaco!, editor = this.editor!;
     if (!this.editor) return;
-    // Monaco's button for a phone's or a tablet's keyboard is a textarea
-    // with no name, which axe called critical on a phone (review of 28
-    // October). Monaco adds it a moment after the editor, and only where it
-    // takes the device for iOS, which is where this watches for it.
-    const host = editor.getDomNode();
-    if (host && navigator.maxTouchPoints > 0 && /iPhone|iPad|Macintosh/.test(navigator.userAgent)) {
-      const label = () => {
-        const button = host.querySelector("textarea.iPadShowKeyboard");
-        button?.setAttribute("aria-label", "Show the keyboard, to type in the editor");
-        return button !== null;
-      };
-      if (!label()) {
-        const watch = new MutationObserver(() => {
-          if (label()) watch.disconnect();
-        });
-        watch.observe(host, { childList: true, subtree: true });
-        this.events.signal.addEventListener("abort", () => watch.disconnect(), { once: true });
-      }
-    }
+    nameKeyboardButton(editor);
     this.editor.onDidChangeModelContent(() => {
       this.warmFor(this.active);
       if (this.editor === editor) this.paintStarter();
@@ -1543,6 +1610,11 @@ export class App {
     if (!this.monaco) return;
     const existing = this.texts.existing(path);
     if (existing) {
+      // In its line ending, which an edit is put into the model's own.
+      const eol = eolOf(content);
+      if (eol && eol !== existing.getEOL() && !this.docs.get(path)?.bound) {
+        existing.setEOL(eol === "\r\n" ? this.monaco.editor.EndOfLineSequence.CRLF : this.monaco.editor.EndOfLineSequence.LF);
+      }
       // Only what differs, so where somebody was in the file survives it.
       replaceText(this.monaco, existing, content);
       return;
@@ -1587,7 +1659,7 @@ export class App {
       else if (path && (this.binaries.has(path) || this.pendingImages.has(path))) { this.active = path; hosts.editor.dataset.active = path; void this.showImageSelected(path, view.id); }
       else {
         held.detach?.(); held.detach = null; held.attached = null; held.editor.setModel(null); hosts.editor.hidden = true;
-        hosts.markdownPane.hidden = true; hosts.imagePane.hidden = true; this.active = ""; this.ui.setActiveFile(""); this.paintTools(); this.paintRun(); this.renderFiles();
+        hosts.markdownPane.hidden = true; hosts.imagePane.hidden = true; this.active = ""; delete hosts.editor.dataset.active; this.ui.setActiveFile(""); this.paintTools(); this.paintRun(); this.renderFiles();
         this.imageShown = null; this.ui.setImage(null);
       }
     } finally { this.switchingGroup = false; }
@@ -1653,6 +1725,11 @@ export class App {
     this.showSelected(path);
   }
 
+  /** Whether any group's editor is on it. */
+  private onScreen(path: string): boolean {
+    return this.active === path || (this.ui?.groups.model.groups.some((group) => group.active === path) ?? false);
+  }
+
   private showSelected(path: string): void {
     const model = this.texts.model(path);
     if (!model || !this.editor || !this.monaco) return;
@@ -1705,6 +1782,7 @@ export class App {
    */
   private paintRun(): void {
     const running = this.session?.busy ?? false;
+    if (!this.busy && !this.anyBusy && this.el.status.textContent?.startsWith(WAIT_FOR)) this.say("", "");
     const runnable = interpreterFor(this.active) !== null || runnerFor(this.active) !== null;
     this.el.run.querySelector("span")!.textContent = running ? "Stop" : "Run";
     this.el.run.querySelector("path")?.setAttribute("d", running ? "M4.5 4.5h7v7h-7z" : "M5 3.5l7 4.5-7 4.5V3.5Z");
@@ -1732,7 +1810,7 @@ export class App {
     else this.renderFiles();
     // Into the sandbox too, so `python notes.py` works without pressing Run
     // first to bring the file into existence.
-    void this.runtime?.then((rt) => rt.write(name, ""), () => {});
+    void this.runtime?.then((rt) => rt.write(name, "")).catch(() => {});
     // Saved now, empty as it is. Nothing changes in a file nobody has typed
     // in yet, so nothing used to save it: gone on reload, and never seen by
     // anyone else, until a command happened to publish it.
@@ -1764,7 +1842,7 @@ export class App {
     const marker = `${name}/${MARKER}`;
     try {
       await this.queueWrite(async () => {
-        const seq = await this.store.write(this.name, [{ path: marker, content: "" }]);
+        const seq = await this.store.write(this.name, await this.withBases([{ path: marker, content: "" }]));
         this.storeSeq = Math.max(this.storeSeq, seq);
         this.known.set(marker, "");
         this.tree?.forgetPending(name);
@@ -1946,9 +2024,17 @@ export class App {
     note.textContent = `${path} was removed from the pad — local changes retained, read-only`;
     const actions = document.createElement("span"); actions.className = "document-recovery";
     const save = document.createElement("button"); save.type = "button"; save.textContent = "Save local copy";
-    save.onclick = () => { void this.download(path, false).then(() => { this.orphanedKept.add(path); this.unjournal([path]); }); };
+    save.onclick = () => { this.told(this.download(path, false).then(() => { this.orphanedKept.add(path); this.unjournal([path]); })); };
     const discard = document.createElement("button"); discard.type = "button"; discard.textContent = "Discard local changes";
-    discard.onclick = () => { if (confirm(`Discard the retained changes to ${path}?`)) void this.discard(path); };
+    discard.onclick = async () => {
+      const yes = await confirmDialog({
+        title: `Discard your changes to ${path}?`,
+        body: "The file was removed from the pad, and what you typed in it is only in this browser. Discarded, it cannot be got back.",
+        confirm: "Discard",
+        danger: true,
+      });
+      if (yes) void this.discard(path);
+    };
     actions.append(save, discard); note.append(actions);
   }
 
@@ -2060,8 +2146,8 @@ export class App {
       onCreateFolder: (path) => this.addFolder(path),
       onDelete: (path) => void this.deleteFile(path),
       onDeleteFolder: (path) => void this.deleteFolder(path),
-      onDownload: (path, folder) => void this.download(path, folder),
-      onDownloadAll: () => void this.downloadAll(),
+      onDownload: (path, folder) => this.told(this.download(path, folder)),
+      onDownloadAll: () => this.told(this.downloadAll()),
       onHistory: () => void this.openHistory(),
       onUpload: (folder, dropped) => void this.upload(folder, dropped),
       importable: () => !this.viewer,
@@ -2081,42 +2167,44 @@ export class App {
   /**
    * Delete a file, for everyone with the link.
    *
-   * The same way `rm` in the terminal does it: gone from the sandbox, and the
-   * diff that follows every command publishes the removal and tells the other
-   * browsers, which drop it on their next read. The editor's copy goes first —
-   * publishing writes every open file back into the sandbox before it
-   * compares, and would put this one straight back.
+   * From the store first, and the sandbox if it is up, as a move and a
+   * folder's deletion go. It went the way `rm` in the terminal does until 23
+   * December — out of the sandbox, for the diff after a command to publish —
+   * and so waited for the runtime: a first visitor who deleted a file saw
+   * nothing happen for as long as 15 MB took to come.
    */
   private async deleteFile(path: string): Promise<void> {
     if (this.replacing) return;
-    if (this.binaries.has(path) && !this.texts.has(path)) return this.deleteBinary(path);
-    if (this.texts.size <= 1) {
-      this.say("error", "a folder keeps at least one file");
-      return;
+    const binary = this.binaries.has(path) && !this.texts.has(path);
+    if (binary && this.viewer) return this.say("error", "only people who can edit can delete the pad's files that are not text");
+    // Kept here after somebody took it out of the pad: only this page has it.
+    const kept = this.orphaned.has(path);
+    if (!binary && !kept && this.texts.size <= 1) return this.say("error", KEEPS_ONE);
+    if (this.busy || this.anyBusy) return this.say("error", WAIT_FOR);
+    const yes = await confirmDialog({
+      title: `Delete ${path}?`,
+      body: kept
+        ? "The pad has not had it since somebody deleted it. This is the only copy, and it goes with what you typed in it."
+        : this.viewer ? "Only in this tab — the pad keeps it." : "It goes for everyone with the link.",
+      confirm: "Delete",
+      danger: true,
+    });
+    if (!yes) return;
+    if (!this.viewer && !kept) return this.deletePaths(path, [path]);
+    this.showOther((p) => p === path);
+    const stored = this.known.get(path);
+    this.letGo(path);
+    // The pad's, and theirs to be without, whatever becomes of it there.
+    if (stored !== undefined) {
+      this.known.set(path, stored);
+      this.local.add(path);
     }
-    if (this.busy || this.anyBusy) {
-      this.say("error", "wait for what is running to finish");
-      return;
-    }
-    const where = this.viewer ? "Only in this tab — the pad keeps it." : "It goes for everyone with the link.";
-    if (!confirm(`Delete ${path}? ${where}`)) return;
-    this.restructuring++;
-    try {
-      const rt = await this.ensureRuntime();
-      // Onto another file before this one's model is disposed under the editor.
-      if (this.active === path) this.show([...this.texts.keys()].filter((p) => p !== path).sort()[0]!);
-      this.dirty.delete(path);
-      this.closeDoc(path);
-      this.texts.delete(path);
-      await rt.removeAndPrune(path);
-      this.renderFiles();
-      await this.publish(rt);
-      this.say("", `deleted ${path}`);
-    } catch (e) {
-      this.say("error", (e as Error).message);
-    } finally { this.restructuring--; }
+    const rt = this.runtimeReady ? await this.runtime : null;
+    await rt?.removeAndPrune(path);
+    this.renderFiles();
+    this.paintBanner();
+    this.say("", `deleted ${path}`);
   }
-
 
   /**
    * A folder and everything in it, for everyone: one store write, like a
@@ -2127,12 +2215,16 @@ export class App {
   private async deleteFolder(path: string): Promise<void> {
     if (this.replacing) return;
     if (this.viewer) return this.say("error", "only people who can edit can delete folders");
-    if (this.busy || this.anyBusy) return this.say("error", "wait for what is running to finish");
+    if (this.busy || this.anyBusy) return this.say("error", WAIT_FOR);
     const under = (p: string) => p.startsWith(`${path}/`);
+    // What is asked about is what goes. A file somebody puts in the folder
+    // while the question is open is not in it, and stays: until 23 December
+    // it was left out of the write, and then deleted for everyone by this
+    // person's next command, its copy here having gone with the folder.
     const text = [...this.texts.keys()].filter(under);
     const binary = [...this.binaries.keys()].filter((p) => under(p) && !this.texts.has(p));
     const markers = [...this.known].filter(([p, c]) => under(p) && isMarker(p, c)).map(([p]) => p);
-    if (text.length > 0 && text.length === this.texts.size) return this.say("error", "a pad keeps at least one file the editor can open");
+    if (text.length > 0 && text.length === this.texts.size) return this.say("error", KEEPS_ONE);
     const count = text.length + binary.length;
     // Made in this tab and never kept — a viewer's: nothing to tell anyone.
     if (count === 0 && markers.length === 0) {
@@ -2141,56 +2233,81 @@ export class App {
     }
     const yes = await confirmDialog({
       title: `Delete ${path}?`,
-      body: count ? `${count === 1 ? "The file" : `The ${count} files`} in it go too, for everyone with the link.` : "It is empty. It goes for everyone with the link.",
+      body: count ? `${count === 1 ? "The file in it goes" : `The ${count} files in it go`} too, for everyone with the link.` : "It is empty. It goes for everyone with the link.",
       confirm: "Delete",
       danger: true,
     });
     if (!yes) return;
-    this.say("saving", `deleting ${path}…`);
+    await this.deletePaths(path, [...text, ...binary, ...markers], () => this.tree?.forgetPending(path));
+  }
+
+  /**
+   * Paths out of the pad for everyone, `what` in words: the store, held to
+   * the versions this page has of them, then this page and its sandbox. One
+   * somebody has changed since stays, and is said to.
+   */
+  private async deletePaths(what: string, paths: string[], done?: () => void): Promise<void> {
+    this.say("saving", `deleting ${what}…`);
     this.restructuring++;
+    const stayed: string[] = [];
     try {
       await this.queueWrite(async () => {
-        const seq = await this.store.write(this.name, [...text, ...binary, ...markers].map((p) => ({ path: p, content: null })));
+        const going = new Set(paths);
+        // Asked again in its turn: two deleted one after the other were each
+        // not the last when they were asked about.
+        const texts = [...this.texts.keys()];
+        if (texts.length && texts.every((p) => going.has(p))) throw new Error(KEEPS_ONE);
+        const changes: Change[] = paths.filter((p) => this.known.has(p) || this.binaries.has(p)).map((p) => ({ path: p, content: null }));
+        let seq = this.storeSeq;
+        if (changes.length) {
+          try {
+            seq = await this.store.write(this.name, await this.withBases(changes));
+          } catch (e) {
+            if (!(e instanceof StoreError && e.stale)) throw e;
+            seq = await this.writeOverStale(changes, false, stayed);
+          }
+        }
         this.storeSeq = Math.max(this.storeSeq, seq);
-        if (under(this.active)) {
-          const other = [...this.texts.keys()].filter((p) => !under(p)).sort()[0];
-          if (other) this.show(other);
-        }
-        for (const p of text) {
-          this.dirty.delete(p);
-          this.known.delete(p);
-          this.closeDoc(p);
-          this.texts.delete(p);
-        }
-        for (const p of binary) this.binaries.delete(p);
-        for (const p of markers) this.known.delete(p);
+        for (const p of stayed) going.delete(p);
+        this.showOther((p) => going.has(p));
         const rt = this.runtimeReady ? await this.runtime : null;
-        await rt?.removeTree(path).catch(() => {});
-        this.tree?.forgetPending(path);
+        for (const p of going) {
+          this.letGo(p);
+          await rt?.removeAndPrune(p);
+        }
+        done?.();
         this.renderFiles();
         this.peers?.moved(seq);
       });
-      this.say("", `deleted ${path}`);
+      if (stayed.length) this.say("error", `${stayed[0]}${stayed.length > 1 ? ` and ${stayed.length - 1} more` : ""} stayed: somebody has just changed ${stayed.length === 1 ? "it" : "them"}`);
+      else this.say("", `deleted ${what}`);
     } catch (e) {
       this.say("error", (e as Error).message);
     } finally { this.restructuring--; }
   }
 
-  /** A binary file, the same way: gone from the sandbox, and the diff after publishes it. */
-  private async deleteBinary(path: string): Promise<void> {
-    if (this.replacing) return;
-    if (this.viewer) return this.say("error", "only people who can edit can delete the pad's files that are not text");
-    if (this.busy || this.anyBusy) return this.say("error", "wait for what is running to finish");
-    if (!confirm(`Delete ${path}? It goes for everyone with the link.`)) return;
-    this.restructuring++;
-    try {
-      const rt = await this.ensureRuntime();
-      await rt.remove(path);
-      await this.publish(rt);
-      this.say("", `deleted ${path}`);
-    } catch (e) {
-      this.say("error", (e as Error).message);
-    } finally { this.restructuring--; }
+  /** Off a file that is about to go, before its model is disposed of under the editor. */
+  private showOther(going: (path: string) => boolean): void {
+    if (!going(this.active)) return;
+    const other = [...this.texts.keys()].filter((p) => !going(p)).sort()[0];
+    if (other) this.show(other);
+  }
+
+  /**
+   * Forget a file, and all this page kept of it. What it had kept of typing it
+   * could not save outlived the file until 23 December, and put it back in
+   * the pad at the next visit.
+   */
+  private letGo(path: string): void {
+    this.dirty.delete(path);
+    this.known.delete(path);
+    this.binaries.delete(path);
+    this.orphaned.delete(path);
+    this.orphanedKept.delete(path);
+    this.local.delete(path);
+    this.closeDoc(path);
+    this.texts.delete(path);
+    this.unjournal([path]);
   }
 
   /**
@@ -2208,14 +2325,50 @@ export class App {
     // a second of the typist's editor, every pause. The room has each
     // keystroke as it is typed either way; only the stored copy waits longer.
     const biggest = Math.max(0, ...[...this.dirty].map((p) => this.texts.get(p)?.getValueLength() ?? 0));
-    this.saveTimer = setTimeout(() => void this.saveEdits(), biggest > 1_000_000 ? 2000 : 500);
+    // After a save that failed, typing is not a reason to ask again at once,
+    // but it is one not to wait out the whole of a long pause.
+    const held = this.retryIn ? this.failedAt + Math.min(this.retryIn, 5000) - Date.now() : 0;
+    this.saveTimer = setTimeout(() => void this.saveEdits(), Math.max(held, biggest > 1_000_000 ? 2000 : 500));
+  }
+
+  /**
+   * A failed save, again: in a second, then twice as long each time up to
+   * thirty, and not under five for a relay that answered 429. It was twice a
+   * second for as long as the page was open until 23 December, at a relay
+   * that was asking for less, or was just back from a deploy with every page
+   * open on it doing the same.
+   */
+  private saveLater(status: number): void {
+    this.failedAt = Date.now();
+    this.retryIn = Math.min(30_000, Math.max(this.retryIn * 2, status === 429 ? 5000 : 1000));
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => void this.saveEdits(), this.retryIn);
+  }
+
+  /** The network, or the room, is back: whatever is waiting to be sent goes now. */
+  private retryNow(): void {
+    if (this.retryIn) {
+      this.retryIn = 0;
+      if (this.dirty.size) this.saveSoon();
+    }
+    if (this.owed) this.payOwed();
   }
 
   /** Whatever is waiting to be saved, now: the tab is going out of sight, or away. */
   private flushSaves(): void {
+    // Behind a write still on its way it is not sent until that is answered,
+    // which a page that goes does not live to hear: kept in this browser, for
+    // the next visit to find unsaved or already there. Until 23 December what
+    // was typed during a save and closed on was lost, unasked.
+    if (this.writing && !this.viewer) this.journal(this.unsaved());
     if (!this.saveTimer) return;
     clearTimeout(this.saveTimer);
     void this.saveEdits(true);
+  }
+
+  /** Files with typing the store does not have: waiting for their save, or in one that has not been answered. */
+  private unsaved(): Set<string> {
+    return new Set([...this.dirty, ...[...this.sending].flat()]);
   }
 
   /**
@@ -2279,6 +2432,7 @@ export class App {
     this.saveTimer = null;
     const paths = [...this.dirty];
     this.dirty.clear();
+    this.sending.add(paths);
 
     // What changed is worked out in its turn in the write queue, against
     // `known` as the writes ahead of it left it. It used to be worked out
@@ -2304,54 +2458,55 @@ export class App {
       // back at the next visit over the undo (review of 28 October).
       this.unjournal(paths.filter((p) => this.known.get(p) !== undefined && this.known.get(p) === this.current(p)));
       if (changes.length === 0) return;
+      // What of them is still not saved, should this end early.
+      let left = paths;
       try {
-        // A large file goes as what changed in it, measured from the text the
-        // relay has: a keystroke in a 10 MB file sent 10 MB. If the relay
-        // holds something else by now, it says so, and the files go whole.
-        const sent = await this.asEdits(changes);
-        let seq: number;
         try {
-          seq = await this.store.write(this.name, sent, leaving);
+          await this.saveChanges(changes, leaving);
         } catch (e) {
-          if (!(e instanceof StoreError && e.stale) || sent === changes) throw e;
-          seq = await this.writeOverStale(changes, leaving);
+          // Refused for something in it — a name, a cap: each file on its
+          // own, so that it refuses only itself. Until 23 December one such
+          // file kept everything typed in every other from being saved.
+          if (!(e instanceof StoreError && contentRefusal(e)) || changes.length === 1) throw e;
+          let refusal: StoreError | null = null;
+          const refused: string[] = [];
+          for (const change of changes) {
+            await this.saveChanges([change], leaving).catch((e: unknown) => {
+              if (!(e instanceof StoreError && contentRefusal(e))) throw e;
+              refused.push(change.path);
+              refusal ??= new StoreError(e.status, `${change.path}: ${e.message}`);
+            });
+          }
+          if (refusal) {
+            left = refused;
+            this.retryIn = 0;
+            throw refusal as StoreError;
+          }
         }
-        this.storeSeq = Math.max(this.storeSeq, seq);
-        for (const c of changes) this.known.set(c.path, c.content);
         this.saveTrouble = false;
-        this.unjournal(changes.map((c) => c.path));
-        // Do not copy an older completed save over text edited while its
-        // request was in flight. The later edit remains queued for saving.
-        // Into the sandbox once it is up, without holding the saves behind
-        // for it: on a first visit each waited here for the runtime's
-        // download, and "saved" with it — 11 s on production (review of 28
-        // October). What the sandbox reads is settled before a command runs.
-        void this.runtime?.then(async (rt) => {
-          for (const c of changes) if (this.current(c.path) === c.content) await rt.write(c.path, c.content);
-        }).catch(() => {});
-        this.peers?.moved(seq);
+        this.retryIn = 0;
         this.say("", "saved");
       } catch (e) {
         const why = e as StoreError;
         // Kept here while it cannot be saved, against a closed tab (DC-05).
         this.saveTrouble = true;
-        this.journal(paths);
-        if (why.tooBig) {
+        this.journal(left);
+        // Not this browser's to change any more, below, or a failure that may
+        // pass: marked unsaved either way, so that if access is gone for good
+        // the page keeps the typing rather than dropping it.
+        for (const p of left) this.dirty.add(p);
+        if (contentRefusal(why)) {
           // Still unsaved, so said and kept as such: the next edit tries
           // again. Dropped from the unsaved files, freeing room or saving
           // another file never retried it, and leaving warned of nothing
           // (audit DC-04).
-          for (const p of paths) this.dirty.add(p);
           this.say("error", `${why.message} — this is not being saved`);
           return;
         }
-        // Not this browser's to change any more. Re-reading says what it is
-        // now; retrying would be refused for as long as the page is open.
-        // The typing stays marked unsaved, so that if access is gone for
-        // good the page keeps it rather than dropping it.
+        this.say("error", trying(why));
+        // Re-reading says what this browser is to the pad now; retrying would
+        // be refused for as long as the page is open.
         if (why.refused || why.gone) {
-          for (const p of paths) this.dirty.add(p);
-          this.say("error", why.message);
           // Demoted while this save was in flight, the page looked for
           // unsaved work to keep and found none — this save had it. Kept now;
           // otherwise the re-read below demotes it, and keeps it then.
@@ -2359,11 +2514,39 @@ export class App {
           else void this.refresh();
           return;
         }
-        for (const p of paths) this.dirty.add(p);
-        this.say("error", why.message);
-        this.saveSoon();
+        this.saveLater(why.status);
       }
-    });
+    }).finally(() => this.sending.delete(paths));
+  }
+
+  /** One write of `saveEdits`, and what this page knows after it. */
+  private async saveChanges(changes: { path: string; content: string }[], leaving: boolean): Promise<void> {
+    // A large file goes as what changed in it, measured from the text the
+    // relay has: a keystroke in a 10 MB file sent 10 MB. If the relay
+    // holds something else by now, it says so, and the files go whole.
+    const sent = await this.asEdits(changes);
+    let seq: number;
+    try {
+      seq = await this.store.write(this.name, sent, leaving);
+    } catch (e) {
+      if (!(e instanceof StoreError && e.stale) || sent === changes) throw e;
+      seq = await this.writeOverStale(changes, leaving);
+    }
+    this.storeSeq = Math.max(this.storeSeq, seq);
+    for (const c of changes) this.known.set(c.path, c.content);
+    // What was typed while it was on its way stays kept, over this now.
+    this.unjournal(changes.filter((c) => this.current(c.path) === c.content).map((c) => c.path));
+    this.rebase(changes);
+    // Do not copy an older completed save over text edited while its
+    // request was in flight. The later edit remains queued for saving.
+    // Into the sandbox once it is up, without holding the saves behind
+    // for it: on a first visit each waited here for the runtime's
+    // download, and "saved" with it — 11 s on production (review of 28
+    // October). What the sandbox reads is settled before a command runs.
+    void this.runtime?.then(async (rt) => {
+      for (const c of changes) if (this.current(c.path) === c.content) await rt.write(c.path, c.content);
+    }).catch(() => {});
+    this.peers?.moved(seq);
   }
 
   /**
@@ -2372,9 +2555,10 @@ export class App {
    * — never this page's text over it. It was sent whole, unconditionally,
    * and the newer version that caused the refusal was gone with "saved" said
    * (audit DC-03). The merged text goes into the editor as well, and into
-   * `changes`, which is what the caller records as known.
+   * `changes`, which is what the caller records as known. A deletion of what
+   * somebody has changed since is not made, and named in `stayed`.
    */
-  private async writeOverStale(changes: Change[], leaving: boolean): Promise<number> {
+  private async writeOverStale(changes: Change[], leaving: boolean, stayed: string[] = []): Promise<number> {
     for (let attempt = 1; ; attempt++) {
       const stored = (await this.store.read(this.name)).files;
       const sent: Change[] = [];
@@ -2393,6 +2577,7 @@ export class App {
           if (text === undefined) continue;
           if (text !== this.known.get(c.path)) {
             reread = true;
+            if (!stayed.includes(c.path)) stayed.push(c.path);
             continue;
           }
           sent.push({ ...c, base: await storedHash(text) });
@@ -2501,6 +2686,19 @@ export class App {
     }
   }
 
+  /** What is kept of files just stored, measured from now on from what was. */
+  private rebase(stored: { path: string; content: string }[]): void {
+    const kept = this.readJournal();
+    const mine = stored.filter((c) => Object.hasOwn(kept, c.path));
+    if (!mine.length) return;
+    for (const c of mine) kept[c.path]!.base = c.content;
+    try {
+      localStorage.setItem(this.journalKey, JSON.stringify(kept));
+    } catch {
+      // Full or blocked: merged from the older base, at worst.
+    }
+  }
+
   private unjournal(paths: Iterable<string>): void {
     const kept = this.readJournal();
     let changed = false;
@@ -2541,25 +2739,35 @@ export class App {
       }
       const kept = this.readJournal(key);
       let transferred = true;
-      for (const [path, { base, text }] of Object.entries(kept)) {
+      for (const [name, { base, text }] of Object.entries(kept)) {
+        // Where the pad has a file that is not text by now, there is nothing
+        // to merge into: beside it, as a copy kept here.
+        const path = this.binaries.has(name) ? this.keptName(name, this.known) : name;
         const now = this.known.get(path);
-        if (now === undefined && base !== null) {
+        // Nor is one put back that the pad would refuse, and every save with
+        // it — a name that New file took until 23 December.
+        if (now === undefined && (base !== null || path !== name || unkept(path) !== null)) {
           const here = this.current(path);
-          const retained = here === undefined || here === base ? text : applied(here, carryOver(base, text, here));
+          const retained = here === undefined || here === base ? text : applied(here, carryOver(base ?? "", text, here));
           this.setFile(path, retained); this.orphaned.add(path); this.local.add(path); this.dirty.delete(path);
           // Move the recovery copy into this tab's journal before retiring
           // the closed tab's key, keeping its original deleted-file base.
           const own = this.readJournal();
-          own[path] = { base: own[path]?.base ?? base, text: retained };
+          own[path] = { base: own[path]?.base ?? base ?? "", text: retained };
           try { localStorage.setItem(this.journalKey, JSON.stringify(own)); }
           catch { transferred = false; }
           this.ui?.groups.open(path);
           continue;
         }
         // Onto what is here now: another closed tab's typing in the same
-        // file, brought back a moment ago, included.
+        // file, brought back a moment ago, included. A file made here that
+        // the pad did not have is merged from nothing: until 23 December it
+        // went over whatever a teammate had saved under that name since.
         const here = this.current(path) ?? now;
-        const merged = here === undefined || base === null || base === here ? text : applied(here, carryOver(base, text, here));
+        // (What is on screen of one the pad still does not have is this
+        // page's own starter.)
+        const whole = here === undefined || base === here || (now === undefined && !back.has(path));
+        const merged = whole ? text : applied(here, carryOver(base ?? "", text, here));
         if (merged === here) continue;
         this.setFile(path, merged);
         this.dirty.add(path);
@@ -2579,7 +2787,8 @@ export class App {
   }
 
   private queueWrite(work: () => Promise<void>): Promise<void> {
-    const run = this.writeChain.then(work, work);
+    this.writing++;
+    const run = this.writeChain.then(work, work).finally(() => this.writing--);
     this.writeChain = run.catch(() => {});
     return run;
   }
@@ -2696,7 +2905,7 @@ export class App {
       // Its packages through the service worker, which a first visit may
       // still be installing (bootstrap.ts).
       await this.mirrored;
-      const files = seedFiles(this.known, this.texts, this.docs);
+      const files = this.seed();
       const binaries = new Map([...this.binaries].filter(([path]) => !ignored(path)));
       // wisp carries egress *and* the http ingress the preview needs, so it
         // supersedes the http policy rather than sitting beside it. Without a
@@ -2708,7 +2917,7 @@ export class App {
               url: WISP_URL,
               // Same origin, because the SDK resolves names over DoH with
               // `fetch` rather than through the tunnel, and its default host is
-              // one `connect-src 'self'` refuses. Caddy proxies this.
+              // one `connect-src 'self'` refuses. nginx proxies this.
               dnsUrl: `${location.origin}/dns-query`,
             }
           : PREVIEW_ORIGIN
@@ -2733,6 +2942,11 @@ export class App {
     return this.runtime;
   }
 
+  /** What the sandbox starts with: the pad's files, but for those a viewer has deleted here. */
+  private seed(): Record<string, string> {
+    return seedFiles(new Map([...this.known].filter(([path]) => !this.local.has(path) || this.texts.has(path))), this.texts, this.docs);
+  }
+
   /**
    * Write in what changed while the runtime was starting, then call it ready.
    *
@@ -2748,7 +2962,7 @@ export class App {
     let applied = seeded;
     let appliedBinaries = seededBinaries;
     for (;;) {
-      const now = seedFiles(this.known, this.texts, this.docs);
+      const now = this.seed();
       const nowBinaries = new Map([...this.binaries].filter(([path]) => !ignored(path)));
       const writes = Object.entries(now).filter(([path, text]) => applied[path] !== text);
       const binaryWrites = [...nowBinaries].filter(([path, base64]) => appliedBinaries.get(path) !== base64);
@@ -2856,7 +3070,7 @@ export class App {
       const note = document.createElement("p"); note.className = "image-caption";
       note.textContent = `${path} is not an image the browser can show`;
       const download = document.createElement("button"); download.className = "quiet-button"; download.textContent = `Download ${path.split("/").pop()}`;
-      download.onclick = () => void this.download(path, false);
+      download.onclick = () => this.told(this.download(path, false));
       hosts.imagePane.replaceChildren(note, download);
       if (!this.ui || this.ui.groups.current.id === group) this.say("", `${path} is not an image the browser can show — download it with the arrow beside it`);
     };
@@ -3200,14 +3414,17 @@ export class App {
     list.setAttribute("aria-label", "Earlier versions");
     const detail = el("div", { className: "history-detail" });
     body.replaceChildren(el("div", { className: "history-layout" }, list, detail));
+    const picked = (row: HTMLElement) => row.getAttribute("aria-selected") === "true";
     const pick = async (v: Version, row: HTMLElement) => {
       for (const r of list.children) r.setAttribute("aria-selected", String(r === row));
       detail.replaceChildren(el("p", { className: "history-note" }, "Reading that version…"));
       try {
         const files = await this.store.version(this.name, v.id);
-        if (dialog.open) this.showVersion(detail, v, files, () => dialog.close());
+        // Another picked meanwhile: answered late, this one was shown under
+        // that one's name, and Restore put back the wrong version.
+        if (dialog.open && picked(row)) this.showVersion(detail, v, files, () => dialog.close());
       } catch (e) {
-        detail.replaceChildren(el("p", { className: "history-note" }, `That version could not be read: ${(e as Error).message}`));
+        if (picked(row)) detail.replaceChildren(el("p", { className: "history-note" }, `That version could not be read: ${(e as Error).message}`));
       }
     };
     for (const v of versions) {
@@ -3227,7 +3444,7 @@ export class App {
     for (const [path, base64] of this.binaries) if (!this.texts.has(path)) now.set(path, base64);
     const shown = (path: string) => !path.endsWith(`/${MARKER}`) && path !== MARKER;
     const paths = [...new Set([...Object.keys(files), ...now.keys()])].filter(shown).sort();
-    const state = (path: string) => (!(path in files) ? "added" : !now.has(path) ? "deleted" : now.get(path) === files[path]!.content ? "same" : "changed");
+    const state = (path: string) => (!Object.hasOwn(files, path) ? "added" : !now.has(path) ? "deleted" : now.get(path) === files[path]!.content ? "same" : "changed");
     const label = { added: "added since", deleted: "deleted since", changed: "changed since", same: "the same" } as const;
     const changed = paths.filter((p) => state(p) !== "same").length;
     const fileList = el("div", { className: "history-files" });
@@ -3292,18 +3509,34 @@ export class App {
       this.commandOut = true;
       rt.recordVersions();
       const box = rt.sandbox();
-      for (const [path, f] of Object.entries(files)) {
-        const slash = path.lastIndexOf("/");
-        if (slash > 0) await box.fs.mkdir(at(path.slice(0, slash)), { recursive: true });
-        if (f.encoding === "base64") await box.fs.writeFile(at(path), fromBase64(f.content));
-        else await box.fs.writeText(at(path), f.content);
+      const here = new Set([...this.texts.keys(), ...this.binaries.keys(), ...[...this.known.keys()].filter((p) => p.endsWith(MARKER))]);
+      try {
+        // What goes before what comes back: a file that was a folder then is
+        // in the way of what was in it.
+        for (const path of here) if (!Object.hasOwn(files, path)) await rt.removeAndPrune(path);
+        for (const [path, f] of Object.entries(files)) {
+          // And the other way about, a folder held open by what no pad keeps.
+          if ([...here].some((p) => p.startsWith(`${path}/`))) await this.makeWay(rt, path).catch(() => {});
+          const slash = path.lastIndexOf("/");
+          if (slash > 0) await box.fs.mkdir(at(path.slice(0, slash)), { recursive: true });
+          if (f.encoding === "base64") await box.fs.writeFile(at(path), fromBase64(f.content));
+          else await box.fs.writeText(at(path), f.content);
+        }
+      } catch (e) {
+        // Half of it: back to what the page has, or the next command's save
+        // would take that half for its own work.
+        for (const path of Object.keys(files)) if (!here.has(path)) await rt.removeAndPrune(path);
+        for (const path of here) {
+          const text = this.current(path) ?? this.known.get(path);
+          await (text !== undefined ? rt.write(path, text) : rt.writeBytes(path, fromBase64(this.binaries.get(path) ?? ""))).catch(() => this.outOfSandbox.add(path));
+        }
+        if (!this.anyBusy) this.commandOut = false;
+        throw new Error(`could not restore: ${(e as Error).message}`);
       }
-      const here = [...this.texts.keys(), ...this.binaries.keys(), ...[...this.known.keys()].filter((p) => p.endsWith(MARKER))];
-      for (const path of new Set(here)) if (!(path in files)) await rt.removeAndPrune(path);
       await this.publish(rt);
       this.say("", `restored to ${when(at_ms)}`);
     } catch (e) {
-      this.say("error", `could not restore: ${(e as Error).message}`);
+      this.say("error", (e as Error).message);
     } finally { this.restructuring--; }
   }
 
@@ -3427,10 +3660,10 @@ export class App {
     host.title = "F6 leaves the terminal";
     const session = new TerminalSession(number, host, term, fit, {
       runtime: () => this.ensureRuntime(),
-      prepare: (t, command) => {
+      prepare: (t, command, stopped) => {
         countRun(languageOfLine(command), "typed");
         this.commandOf.set(t, command);
-        return this.prepare(t, command);
+        return this.prepare(t, command, stopped);
       },
       onBusy: (t, busy) => {
         this.onBusy(t, busy);
@@ -3481,6 +3714,10 @@ export class App {
   /** A tab a terminal, once there are two: which one is in front, which have something running, and a way to close each. */
   private renderTabs(): void {
     if (this.sessions.length < 2) return this.el.tabs.replaceChildren();
+    // Built again whenever a program starts or ends, under whoever is on it
+    // with the keyboard: put back on the same button.
+    const buttons = () => [...this.el.tabs.querySelectorAll("button")];
+    const held = buttons().indexOf(document.activeElement as HTMLButtonElement);
     this.el.tabs.replaceChildren(...this.sessions.map((t) => {
       const wrap = document.createElement("span");
       wrap.className = "tab-wrap";
@@ -3499,6 +3736,7 @@ export class App {
       wrap.append(tab, close);
       return wrap;
     }));
+    if (held >= 0) buttons()[held]?.focus();
   }
 
   private showTerminal(t: TerminalSession): void {
@@ -3551,7 +3789,7 @@ export class App {
       ["↓", "\x1b[B", "Down: the command after"],
       ["←", "\x1b[D", "Left"],
       ["→", "\x1b[C", "Right"],
-      ["Esc", "\x1b", "Escape"],
+      ["Esc", "\x1b", "Esc: Escape"],
       ["Ctrl-D", "\x04", "Ctrl-D: end of input"],
     ];
     for (const [label, data, title] of keys) {
@@ -3598,19 +3836,22 @@ export class App {
    * back the fresh shell that has to run it — or null when nothing changed.
    * See toolchains.ts for why a fresh one. A terminal whose shell opened
    * before a language arrived in another gets a fresh one too, at its next
-   * line.
+   * line. Stopped meanwhile, nothing more is done to the terminal's shell:
+   * its next line may be in it by now.
    */
-  private async prepare(session: TerminalSession, command: string): Promise<Shell | null> {
+  private async prepare(session: TerminalSession, command: string, stopped: AbortSignal): Promise<Shell | null> {
     if (this.replacing) throw new Error("Wait for replacements to finish.");
     const rt = await this.ensureRuntime();
+    // Not from the command's start, when that is what started the runtime.
+    if (session.busy) rt.recordVersions();
     // What the editor holds, in the sandbox before the line reads it, as Run
     // does: a file edited a moment ago is otherwise still being saved, and a
     // command quick enough to read it first — javac answered by the page, in
     // milliseconds — compiles the copy from before the edit.
     await this.queueWrite(() => this.flushModels(rt));
     const runs = await this.withScripts(session, withoutHeredocs(command), rt);
-    const fresh = await this.fetchFor(session, runs, rt);
-    if (fresh === false) return null;
+    const fresh = await this.fetchFor(session, runs, rt, stopped);
+    if (fresh === false || stopped.aborted) return null;
     if (RUNS_PYTHON.test(runs) && !/\bpip3?\b/.test(runs)) {
       await this.installRequirements(rt, session, fresh ?? (await session.ensureShell()));
     }
@@ -3634,8 +3875,10 @@ export class App {
         if (seen.has(path) || !path.startsWith("/workspace/")) continue;
         seen.add(path);
         const text = await rt.read(decodeURIComponent(path.slice("/workspace/".length))).catch(() => null);
-        // Another language's script names nothing a shell would run.
-        if (!text || text.length > 200_000 || /^#!(?!.*sh\b)/.test(text)) continue;
+        // Another language's script names nothing a shell would run, whether
+        // its first line says so or its name does; nor does a program.
+        if (!text || text.length > 200_000 || text.includes("\0") || /^#!(?!.*sh\b)/.test(text)) continue;
+        if (!text.startsWith("#!") && (interpreterFor(path) || runnerFor(path))) continue;
         const body = withoutHeredocs(text);
         said += `\n${body}`;
         next.push(...scriptsIn(body));
@@ -3671,6 +3914,7 @@ export class App {
     this.requirementsInstalled = text;
     session.write(`\x1b[90m${REQUIREMENTS} ${this.requirementsSeen ? "changed" : "is here"}: installing it first, as pip install -r ${REQUIREMENTS}…\x1b[0m\r\n`);
     this.requirementsSeen = true;
+    const { stopped: signal } = session.console;
     const stopped = () => {
       // Asked again next time: it never finished.
       this.requirementsInstalled = null;
@@ -3687,6 +3931,7 @@ export class App {
     // `import six` (18 October). Each line on its own, so the rest go in.
     const failed: string[] = [];
     for (const line of requirementLines(text)) {
+      if (signal.aborted) throw stopped();
       const each = await sh.run(`(cd /workspace && python -m pip install --disable-pip-version-check -q ${quoted(line)})`, false);
       if (each.interrupted) throw stopped();
       if (each.exitCode !== 0) failed.push(line);
@@ -3700,24 +3945,37 @@ export class App {
     session.write(`\x1b[33mpip could not install ${failed.join(", ")} from ${REQUIREMENTS}; the rest is installed and the program runs anyway. It is tried again when the file changes.\x1b[0m\r\n`);
   }
 
+  /** Languages on their way, by package. */
+  private readonly fetching = new Map<string, Promise<void>>();
+
   /** The languages a line needs and this pad has not fetched yet: a fresh shell once they are here, false when one could not be. */
-  private async fetchFor(session: TerminalSession, command: string, rt: Runtime): Promise<Shell | null | false> {
+  private async fetchFor(session: TerminalSession, command: string, rt: Runtime, stopped: AbortSignal): Promise<Shell | null | false> {
     const needed = neededBy(command, rt.installed);
+    if (stopped.aborted) return null;
     if (!needed.length) return session.stale ? session.replaceShell() : null;
     for (const t of needed) {
-      session.write(`\x1b[90mfetching ${t.name} for this pad, the first time it is used — about ${t.mb} MB…\x1b[0m\r\n`);
+      // On its way already: for another terminal, or for a line since stopped.
+      let coming = this.fetching.get(t.pkg);
+      session.write(`\x1b[90m${coming ? "still fetching" : "fetching"} ${t.name} for this pad, the first time it is used — about ${t.mb} MB…\x1b[0m\r\n`);
       const began = performance.now();
       // Java's fast javac loads alongside the package, so the line about to
       // run finds it ready rather than compiling the slow way.
       const javac = t.commands.includes("javac") ? this.javac.load() : null;
       try {
-        await rt.install(t.pkg);
-        this.installs++;
+        if (!coming) {
+          coming = rt.install(t.pkg).then(() => void this.installs++).finally(() => this.fetching.delete(t.pkg));
+          this.fetching.set(t.pkg, coming);
+        }
+        await coming;
       } catch (e) {
-        session.write(`\x1b[31m${t.name} could not be fetched: ${(e as Error).message}\x1b[0m\r\n`);
+        if (!stopped.aborted) session.write(`\x1b[31m${t.name} could not be fetched: ${(e as Error).message}\x1b[0m\r\n`);
         return false;
       }
+      // The runtime cannot be told to stop a download, so it is kept for the
+      // next line that needs it, which gets the fresh shell too (`stale`).
+      if (stopped.aborted) return null;
       const fast = javac ? await this.javac.whenReady(20_000) : false;
+      if (stopped.aborted) return null;
       session.write(`\x1b[90m${t.name} is here (${Math.round((performance.now() - began) / 1000)} s)\x1b[0m\r\n`);
       // The note says compiling is slow; with the fast javac it is not.
       if (t.note && !fast) session.write(`\x1b[90mnote: ${t.note}\x1b[0m\r\n`);
@@ -3853,8 +4111,8 @@ export class App {
     this.el.run.onclick = () => {
       const front = this.session;
       if (!front?.busy) return void this.run();
-      // Run becomes Stop as soon as the program starts, so the second click
-      // of a double-click would stop what the first one started.
+      // Run becomes Stop as soon as it is pressed, so the second click of a
+      // double-click would stop what the first one started.
       if (performance.now() - this.runPressed > 500) front.console.stop();
     };
     this.el.share.onclick = () => void this.share();
@@ -3866,6 +4124,9 @@ export class App {
       // An editor's typing that saving has been failing to deliver: kept in
       // this browser too (`journal`), but asked about, as a viewer's is.
       if (!this.viewer && this.saveTrouble && this.dirty.size > 0) e.preventDefault();
+      // And what a command made that the store has not been reached with,
+      // which is nowhere but in this page's sandbox.
+      if (!this.viewer && this.owed) e.preventDefault();
     }, { signal: this.events.signal });
     // Typing still inside its save delay went nowhere when the tab closed —
     // half a second of it, or two seconds in a big file — unless someone else
@@ -3875,6 +4136,7 @@ export class App {
       if (document.visibilityState === "hidden") { this.saveEditorViews(); this.flushSaves(); }
     }, { signal: this.events.signal });
     addEventListener("pagehide", () => { this.saveEditorViews(); this.flushSaves(); }, { signal: this.events.signal });
+    addEventListener("online", () => this.retryNow(), { signal: this.events.signal });
     this.el.preview.onclick = () => void this.togglePreview();
     this.el.backToEditor.onclick = () => {
       if (this.imageShown !== null) { if (this.ui) this.ui.groups.close(); else this.closeImage(); }
@@ -3894,7 +4156,10 @@ export class App {
     }
     this.paintTools();
     addEventListener("keydown", (e) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      // A question is being asked, and the page behind it is not listening:
+      // but for the browser's own "Save page as", which is still not wanted.
+      const asked = document.querySelector("dialog[open]") !== null;
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !asked) {
         e.preventDefault();
         void this.run();
       }
@@ -3903,16 +4168,17 @@ export class App {
       // is saved as it is typed.
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "s") {
         e.preventDefault();
-        this.say("", "no need — changes save as you type");
+        if (!asked) this.say("", "no need — changes save as you type");
       }
       // F6 and Shift-F6: to the next part of the page and back. The terminal
       // keeps Tab for completing, so this is the keyboard's way out of it.
-      if (e.key === "F6" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.key === "F6" && !e.ctrlKey && !e.metaKey && !e.altKey && !asked) {
         e.preventDefault();
         this.cycleRegion(e.shiftKey);
       }
-      // VS Code's key for a Markdown preview.
-      if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "v" && isMarkdown(this.active)) {
+      // VS Code's key for a Markdown preview, but in a terminal, where off a
+      // Mac it is paste.
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "v" && isMarkdown(this.active) && !asked && !(e.target as Element | null)?.closest?.(".xterm")) {
         e.preventDefault();
         this.toggleMarkdown();
       }
@@ -3938,21 +4204,33 @@ export class App {
 
     this.busy = true;
     this.runPressed = performance.now();
-    this.paintRun();
+    // In single quotes: in double ones a file called `$HOME.py` or
+    // `a$(x).py`, which a pad holds happily, ran some other file.
+    const plain = runner ? runner.line : `${program} ${quoted(ran)}`;
+    this.commandOf.set(session, plain);
+    // The terminal is Run's from here, so it can be stopped before the
+    // program has begun, and then does not begin.
+    const prompt = session.console;
+    prompt.hold();
+    let held = true, began = false, saves = false;
     try {
       // Asked for at load now, so whether it exists says nothing about whether
       // it is ready — only a Run pressed within the first seconds waits here.
       this.say("loading", this.runtimeReady ? "" : "getting python ready…");
-      const rt = await this.ensureRuntime();
-      let sh = await session.ensureShell();
-      if (session.stale) sh = await session.replaceShell();
-      session.console.attach(sh);
+      const rt = await prompt.unlessStopped(() => this.ensureRuntime());
+      rt.recordVersions();
+      let sh = await prompt.unlessStopped(() => session.ensureShell());
+      if (session.stale) sh = await prompt.unlessStopped(() => session.replaceShell());
+      prompt.attach(sh);
 
       // Flush every model before running. The editor holds the text; the
       // sandbox holds the file. They are not the same thing, and running
       // without this executes the previous version — the code on screen
       // correct, the output wrong, and nothing to suggest why.
-      for (const path of this.texts.keys()) await rt.write(path, this.current(path)!);
+      // But not over what a command in another terminal is writing: a log a
+      // server kept went back to what the page had last read of it, and on
+      // from there over a hole of NULs (23 December).
+      for (const path of this.texts.keys()) await this.intoSandbox(rt, path, () => this.current(path)!);
 
       this.say("running", "running…");
       // From the folder root, where the file tree's paths are, wherever the
@@ -3960,32 +4238,31 @@ export class App {
       // file '/workspace/sub/main.py'". A subshell, so the terminal stays where
       // it was put; and only when it is needed, so the usual command is the
       // one a person would type. /workspace is the folder — see runtime.ts.
-      // In single quotes: in double ones a file called `$HOME.py` or
-      // `a$(x).py`, which a pad holds happily, ran some other file.
-      const plain = runner ? runner.line : `${program} ${quoted(ran)}`;
       if (runner) {
-        const fresh = await this.prepare(session, plain);
+        const fresh = await prompt.unlessStopped(() => this.prepare(session, plain, prompt.stopped));
         if (fresh) {
           sh = fresh;
-          session.console.attach(fresh);
+          prompt.attach(fresh);
         }
       }
-      const here = (await sh.query("pwd")).trim();
+      const here = (await prompt.unlessStopped(() => sh.query("pwd"))).trim();
       const command = !here || here === "/workspace" ? plain : `(cd /workspace && ${plain})`;
       // Shown the way a typed one would be, because that is what it is: the
       // button is a shortcut for typing, not a second way to execute.
-      session.console.announce(command);
+      prompt.announce(command);
       countRun(languageOfFile(ran), "run");
       this.commandOf.set(session, command);
-      let finished: Finished | null = null;
-      try {
-        if (program?.startsWith("python")) await this.installRequirements(rt, session, sh);
-        finished = await sh.run(command);
-      } finally {
-        session.console.resume(finished);
-      }
+      if (program?.startsWith("python")) await prompt.unlessStopped(() => this.installRequirements(rt, session, sh));
+      const running = sh.run(command);
+      began = true;
+      prompt.handOver();
+      const finished = await running;
+      held = false;
+      prompt.resume(finished);
+      if (finished.interrupted && !this.anyBusy) this.fetcher.abandon();
 
       this.say("saving", "saving…");
+      saves = true;
       await this.publish(rt);
       // After the files, so a pad saved for the first time by this Run is
       // there to keep it with.
@@ -3993,10 +4270,15 @@ export class App {
       const { exitCode, interrupted } = finished;
       this.say("", exitCode === 0 ? "done" : interrupted ? "stopped" : `exited ${exitCode}`);
     } catch (e) {
-      this.say("error", (e as Error).message);
+      const stopped = !began && prompt.stopped.aborted;
+      if (held) prompt.resume(stopped ? await prompt.halted() : null);
+      if (stopped) this.say("", "stopped");
+      else this.say("error", (e as Error).message);
     } finally {
       this.busy = false;
       this.paintRun();
+      // What a command in another terminal made meanwhile was left to this.
+      if (!saves) void this.afterCommand();
       // A change that arrived mid-run was put off rather than dropped.
       if (this.missed) {
         const forced = this.missedForced;
@@ -4015,6 +4297,7 @@ export class App {
    * else for the second one.
    */
   private async afterCommand(session?: TerminalSession, finished?: Finished | null): Promise<void> {
+    if (finished?.interrupted && !this.anyBusy) this.fetcher.abandon();
     if (this.busy || !this.runtime) return;
     try {
       // A typed `pip install` that worked goes into requirements.txt first,
@@ -4072,26 +4355,87 @@ export class App {
 
   /**
    * A change made outside the editor — a command's — put into a file's live
-   * document as if typed there: through the editor when the file is on
-   * screen, so the binding carries it, and into the document otherwise.
+   * document, from which everyone's editor takes it, this one's included.
    */
   private applyEdit(path: string, doc: DocSession, change: Edit): void {
-    const model = this.texts.existing(path);
-    if (doc.bound && model && this.monaco) {
-      // As replaceText does: an edit, so the view and the cursor stay where
-      // they were, moving only as far as the text before them changed.
-      const from = model.getPositionAt(change.at);
-      const to = model.getPositionAt(change.at + change.remove);
-      model.applyEdits([{ range: new this.monaco.Range(from.lineNumber, from.column, to.lineNumber, to.column), text: change.insert }]);
-      return;
-    }
+    // Into the document, not through the editor: typed there it would be a
+    // step of this person's undo, and ctrl-z took a command's work out again.
     doc.edit(change.at, change.remove, change.insert);
-    this.setFile(path, doc.contents());
+    // An editor bound to the document has it already.
+    if (!doc.bound) this.setFile(path, doc.contents());
   }
 
   /** Push whatever the command changed, and show any new files it made. */
   private async publish(rt: Runtime): Promise<void> {
-    if (this.viewer) return this.keepLocally(rt);
+    let failed: StoreError | null = null;
+    try {
+      await (this.viewer ? this.keepLocally(rt) : this.publishOnce(rt));
+    } catch (e) {
+      if (!passing(e)) throw e;
+      failed = e;
+    } finally {
+      const wait = this.owed ? Math.min(30_000, this.owed.wait * 2) : 2000;
+      if (this.owed) clearTimeout(this.owed.timer);
+      this.owed = failed ? { wait, timer: setTimeout(() => void this.payOwed(), wait) } : null;
+    }
+    if (!failed) return;
+    // Still only in the sandbox: nothing from the room goes over it there.
+    this.commandOut = true;
+    throw new StoreError(failed.status, trying(failed));
+  }
+
+  /**
+   * What a command made, sent again after the store could not be reached:
+   * the sandbox compared with the store as it is by now, as after any
+   * command. Until 23 December it was sent once, the page said it was trying
+   * again, and what a command made as the relay restarted went with the tab.
+   */
+  private async payOwed(): Promise<void> {
+    const rt = this.runtimeReady ? await this.runtime : null;
+    // A Run under way sends it all at its end.
+    if (!rt || !this.owed || this.busy || this.disposed) return;
+    try {
+      await this.publish(rt);
+      this.say("", "saved");
+    } catch (e) {
+      this.say("error", (e as Error).message);
+    }
+  }
+
+  /**
+   * A folder out of the sandbox, for a file of its name. A shell that is up
+   * goes on opening the folder it remembers there — `cp` made an empty copy
+   * of the file, though `ls` listed it — so the next line in each terminal
+   * has a new one, as after a language is fetched.
+   */
+  private async makeWay(rt: Runtime, path: string): Promise<void> {
+    this.installs++;
+    await rt.removeTree(path);
+  }
+
+  /**
+   * What the sandbox would not take while a command had it (`refreshOnce`),
+   * now that none does: where a folder of nothing the pad keeps is in the way
+   * of a file, the folder goes. `holds` is what is in there.
+   */
+  private async takeAgain(rt: Runtime, holds: string[]): Promise<void> {
+    for (const path of this.outOfSandbox) {
+      if (holds.some((p) => p.startsWith(`${path}/`))) continue;
+      const text = this.current(path) ?? this.known.get(path);
+      const base64 = this.binaries.get(path);
+      try {
+        if (text !== undefined || base64 !== undefined) {
+          await this.makeWay(rt, path).catch(() => {});
+          await (text !== undefined ? rt.write(path, text) : rt.writeBytes(path, fromBase64(base64!)));
+        }
+        this.outOfSandbox.delete(path);
+      } catch {
+        // Still in the way: after the next command, then.
+      }
+    }
+  }
+
+  private publishOnce(rt: Runtime): Promise<void> {
     return this.queueWrite(async () => {
       await this.flushModels(rt);
       // Read nothing back before what the page has already written is there.
@@ -4100,14 +4444,20 @@ export class App {
       // A remotely deleted file kept for local recovery still exists in the
       // sandbox. It must stay out of both publication and the store baseline,
       // or an unrelated command would recreate it for everyone.
-      found.changes = found.changes.filter((change) => !this.orphaned.has(change.path));
+      // And one the sandbox would not take is not in it for want of being
+      // deleted.
+      for (const path of this.outOfSandbox) if (found.next.has(path) || found.nextBinaries.has(path)) this.outOfSandbox.delete(path);
+      found.changes = found.changes.filter((change) => !this.orphaned.has(change.path) && !(change.content === null && this.outOfSandbox.has(change.path)));
       for (const path of this.orphaned) {
         found.next.delete(path);
         found.nextBinaries.delete(path);
       }
       // Read back: what a command changed is in `found` now, and a document
       // may be written into the sandbox again whatever it holds.
-      if (!this.anyBusy) this.commandOut = false;
+      if (!this.anyBusy) {
+        this.commandOut = false;
+        await this.takeAgain(rt, [...found.next.keys(), ...found.nextBinaries.keys()]);
+      }
       // What the page wrote to each file while the command ran, one of which
       // it read (`Runtime.recordVersions`). A command starting now keeps its
       // own from here.
@@ -4155,24 +4505,38 @@ export class App {
         }
         // Changed by the command: that change, on top of the document as it
         // is now, and the result stored.
-        const live = doc.contents();
+        let live = doc.contents();
         // Measured from the version the command read: of those the page
         // wrote while it ran, the one its result differs from least. From the
         // last write alone, typing that came after the command read the file
         // looked like the command taking it out. With no record of what the
         // page wrote, the difference from the document itself, which is what
         // taking it back used to do.
-        const made = carryOver(closest(versions.get(change.path) ?? [], change.content) ?? wrote ?? live, change.content, live);
+        let read = closest(versions.get(change.path) ?? [], change.content) ?? wrote ?? live;
+        // Another line ending throughout: the file converted, or written
+        // again with the other. The document takes it, and then the rest.
+        const eol = onlyEol(change.content);
+        if (eol && eol !== (eolOf(live) ?? eol)) {
+          doc.convert(eol);
+          read = withEol(read, eol);
+          live = doc.contents();
+        }
+        const made = carryOver(read, change.content, live);
         if (made) this.applyEdit(change.path, doc, made);
         changes.push({ ...change, content: doc.contents() });
         next.set(change.path, doc.contents());
       }
       // Joined only to put the change in; nothing here shows them.
-      for (const path of elsewhere) if (this.active !== path) this.closeDoc(path);
+      for (const path of elsewhere) if (!this.onScreen(path)) this.closeDoc(path);
       // What the sandbox holds now is what the next command starts from —
-      // the command's text, whatever the documents have since made of it.
+      // the command's text, whatever the documents have since made of it. A
+      // file with no document only once it is stored: taken for the page's
+      // own before that, the next Run put the older text back over it.
+      const unread = new Map<string, string | undefined>();
       for (const change of found.changes) {
-        if (change.content !== null && change.encoding !== "base64") rt.saw(change.path, change.content);
+        if (change.content === null || change.encoding === "base64") continue;
+        if (this.docs.get(change.path)?.ready) rt.saw(change.path, change.content);
+        else unread.set(change.path, rt.wrote(change.path));
       }
       // And what the documents made of it goes back in, so the next command
       // runs the text everybody has: typing that came while this one ran was
@@ -4233,6 +4597,9 @@ export class App {
         else nextBinaries.delete(path);
       }
       this.tellUnsaved(unsaved);
+      for (const change of found.changes) {
+        if (unread.has(change.path) && rt.wrote(change.path) === unread.get(change.path)) rt.saw(change.path, change.content!);
+      }
       this.storeSeq = Math.max(this.storeSeq, seq);
       // What was sent, merged if it had to be, is what the store has of it.
       for (const c of sendable) {
@@ -4252,6 +4619,7 @@ export class App {
         else this.binaries.delete(c.path);
       }
       if (!sendable.length) return;
+      this.nowSaved("saved");
       if (!this.el.markdownPane.hidden && sendable.some((c) => c.encoding === "base64")) this.renderMarkdownSoon();
       for (const change of sendable) {
         // Gone, or now binary: either way, no longer the editor's.
@@ -4355,11 +4723,12 @@ export class App {
     if (!add.length) return;
     const lines = `${add.join("\n")}\n`;
     const next = text && !text.endsWith("\n") ? `${text}\n${lines}` : `${text}${lines}`;
-    const model = this.texts.model(REQUIREMENTS);
-    if (model) {
-      // Open somewhere: an edit like typing, which saves and reaches the room.
-      const end = model.getFullModelRange().getEndPosition();
-      model.pushEditOperations([], [{ range: { startLineNumber: end.lineNumber, startColumn: end.column, endLineNumber: end.lineNumber, endColumn: end.column }, text: next.slice(text.length) }], () => null);
+    const doc = this.docs.get(REQUIREMENTS);
+    // Open somewhere: into the document, which saves and reaches the room.
+    // The command's doing, so no step of anybody's undo.
+    if (doc?.ready) doc.edit(doc.contents().length, 0, next.slice(text.length));
+    if (this.texts.has(REQUIREMENTS)) {
+      if (!doc?.bound) this.setFile(REQUIREMENTS, doc?.ready ? doc.contents() : next);
     } else {
       await rt.write(REQUIREMENTS, next);
     }
@@ -4376,13 +4745,15 @@ export class App {
     // An open pad's link is copied at once, as it always was, and the dialog
     // only adds the copy beside it.
     const url = `${location.origin}/${this.name}`;
+    let copied = true;
     try {
       await navigator.clipboard.writeText(url);
       this.say("", "link copied");
     } catch {
+      copied = false;
       this.say("", url);
     }
-    openOpenShare(ctx);
+    openOpenShare(ctx, copied);
   }
 
   // ---------------------------------------------------------------- roles
@@ -4463,7 +4834,8 @@ export class App {
   private lose(why: "private" | "gone"): void {
     if (this.lost) return;
     if (this.access.role === "owner" && why === "private") this.noticeSignedOut();
-    if (this.dirty.size === 0 && this.local.size === 0) return this.hooks.onPrivate?.(why);
+    const unsaved = this.unsaved();
+    if (unsaved.size === 0 && this.local.size === 0) return this.hooks.onPrivate?.(why);
     this.lost = why;
     this.peers?.close();
     if (this.saveTimer) clearTimeout(this.saveTimer);
@@ -4482,7 +4854,7 @@ export class App {
     } finally {
       this.applyingRemote = false;
     }
-    for (const path of this.dirty) this.local.add(path);
+    for (const path of unsaved) this.local.add(path);
     for (const path of this.local) if (!this.keptFrom.has(path)) this.keptFrom.set(path, this.known.get(path));
     this.access = { ...this.granted, role: "viewer" };
     this.renderFiles();
@@ -4546,7 +4918,7 @@ export class App {
   }
 
   /** Back, signed in as the owner again: what this page kept goes into the pad, then it starts afresh. */
-  private async regain(): Promise<void> {
+  private async regain(again = false): Promise<void> {
     if (!this.signedOut) return;
     let pad: Pad;
     try {
@@ -4560,6 +4932,9 @@ export class App {
     try {
       if (changes.length) await this.store.write(this.name, changes);
     } catch (e) {
+      // Changed again since that read: read and merged once more. Anything
+      // else is said, and tried when they are next back here.
+      if (e instanceof StoreError && e.stale && !again) return this.regain(true);
       this.say("error", (e as Error).message);
       return;
     }
@@ -4601,12 +4976,19 @@ export class App {
     this.say("", `downloaded ${entries.length} ${entries.length === 1 ? "file" : "files"} as ${name}.zip`);
   }
 
+  /** Work a button starts: why it failed, if it does. */
+  private told(work: Promise<void>): void {
+    void work.catch((e: unknown) => this.say("error", (e as Error).message));
+  }
+
   /** One file as itself; a folder as a zip, with the folder at its top. */
   private async download(path: string, folder: boolean): Promise<void> {
     const leaf = path.split("/").pop()!;
     if (!folder) {
-      const entry = (await this.collect()).find((e) => e.path === path);
-      if (entry) save(new Blob([entry.data as BlobPart], { type: "application/octet-stream" }), leaf);
+      const text = this.current(path);
+      const base64 = this.binaries.get(path);
+      if (text === undefined && base64 === undefined) return;
+      save(new Blob([text ?? (fromBase64(base64!) as BlobPart)], { type: "application/octet-stream" }), leaf);
       return;
     }
     const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/") + 1) : "";
@@ -4627,7 +5009,7 @@ export class App {
    */
   private async importZip(zip: File): Promise<void> {
     if (this.viewer || this.importing || this.replacing) return;
-    if (this.busy || this.anyBusy) return this.say("error", "wait for what is running to finish, then import");
+    if (this.busy || this.anyBusy) return this.say("error", `${WAIT_FOR}, then import`);
     this.importing = true;
     try {
       this.say("loading", `reading ${zip.name}…`);
@@ -4698,7 +5080,7 @@ export class App {
       if (brought.unreadable.length) this.say("error", `${brought.unreadable[0]} could not be read from this computer`);
       return;
     }
-    if (this.busy || this.anyBusy) return this.say("error", "wait for what is running to finish, then add them");
+    if (this.busy || this.anyBusy) return this.say("error", `${WAIT_FOR}, then add them`);
     const where = folder ? `${folder}/` : "the top of the pad";
     const only = brought.files.length === 1 && !brought.empty.length ? brought.files[0]! : null;
     if (only && !only.path.includes("/") && /\.zip$/i.test(only.path)) {
@@ -4731,7 +5113,7 @@ export class App {
       const after = new Set([...files, ...sorted.taking.map((f) => f.path), ...sorted.markers]);
       if (after.size > limits.maxFiles) return this.say("error", `that would make ${after.size} files here; a pad holds at most ${limits.maxFiles}`);
       const bringing = sorted.taking.reduce((n, f) => n + f.file.size, 0);
-      const making = this.bytesHeld(new Set(sorted.taking.map((f) => f.path))) + bringing;
+      let making = this.bytesHeld(new Set(sorted.taking.map((f) => f.path))) + bringing;
       if (making > limits.maxBytes) {
         const what = sorted.taking.length === 1 ? `${sorted.taking[0]!.path} is ${size(bringing)}` : `those ${sorted.taking.length} files are ${size(bringing)}`;
         return this.say("error", `${what}, which would make this pad ${size(making)}; it holds at most ${size(limits.maxBytes)}`);
@@ -4748,6 +5130,12 @@ export class App {
           continue;
         }
         const content = textOf(data);
+        // Which of them are text is known only now, and what is not takes a
+        // third more in the pad than on the disk it came from.
+        if (content === null) making += storedAsBase64(data.length) - data.length;
+        if (making > limits.maxBytes) {
+          return this.say("error", `that would make this pad ${size(making)} — what is not text takes a third more in a pad than on a disk; it holds at most ${size(limits.maxBytes)}`);
+        }
         prepared.push(content !== null ? { path, content, encoding: "utf8" } : { path, content: toBase64(data), encoding: "base64" });
       }
       for (const marker of sorted.markers) prepared.push({ path: marker, content: "", encoding: "utf8" });
@@ -4779,13 +5167,28 @@ export class App {
   /** What the pad holds, in bytes as stored, leaving out `but` — files about to be replaced. */
   private bytesHeld(but: ReadonlySet<string>): number {
     let bytes = 0;
-    for (const [path, base64] of this.binaries) if (!but.has(path) && !this.texts.has(path)) bytes += bytesOfBase64(base64);
+    for (const [path, base64] of this.binaries) if (!but.has(path) && !this.texts.has(path)) bytes += base64.length;
     for (const path of this.texts.keys()) {
       if (but.has(path)) continue;
       const model = this.texts.existing(path);
       bytes += model ? utf8Of(model) : new Blob([this.texts.get(path)?.getValue() ?? ""]).size;
     }
     return bytes;
+  }
+
+  /**
+   * What an upload that stopped part way has left in the pad, in words. A
+   * file the pad refused the rest of — no room for it — is taken out again
+   * if the pad did not have it: its start is no use to anybody, and it could
+   * not be finished by adding it again. One cut off by the connection can.
+   */
+  private async tidyPart(e: unknown): Promise<string> {
+    const partly = e instanceof StoreError && contentRefusal(e) ? e.partly : null;
+    if (partly && !this.known.has(partly.path) && !this.binaries.has(partly.path)) {
+      const out = await this.store.write(this.name, [{ path: partly.path, content: null, ...(this.store.basesWork ? { base: partly.base } : {}) }]).then(() => true, () => false);
+      if (out) return `${partly.path} was taken out again; anything before it is in the pad`;
+    }
+    return "what went before is in the pad, so a file may be there only in part: add it again to finish it";
   }
 
   /**
@@ -4862,7 +5265,7 @@ export class App {
         // The parts before this one landed (Store.write), and nothing here
         // has been told: said, so that a file there only in part is not
         // taken for the file.
-        if (part > 0) throw new CutShort(`it stopped at part ${part + 1} of ${parts} (${(e as Error).message}) — what went before is in the pad, so a file may be there only in part: add it again to finish it`);
+        if (part > 0) throw new CutShort(`it stopped at part ${part + 1} of ${parts} (${(e as Error).message}) — ${await this.tidyPart(e)}`);
         throw e;
       }
       this.storeSeq = Math.max(this.storeSeq, seq);
@@ -4893,15 +5296,12 @@ export class App {
           // A file someone has open changes as their typing would, so the
           // room's documents take it rather than undoing it on the next save.
           const doc = this.docs.get(f.path);
-          if (doc?.bound) this.texts.existing(f.path)?.setValue(f.content);
-          else if (doc) {
-            doc.replace(f.content);
-            this.setFile(f.path, f.content);
-          } else this.setFile(f.path, f.content);
+          if (doc) doc.replace(f.content);
+          if (!doc?.bound) this.setFile(f.path, f.content);
           await rt?.write(f.path, f.content);
         }
         // Joined only to put the import in; nothing here shows them.
-        for (const path of elsewhere) if (this.active !== path) this.closeDoc(path);
+        for (const path of elsewhere) if (!this.onScreen(path)) this.closeDoc(path);
         // The starter makes way for what was brought in.
         if (starter && !files.some((f) => f.path === "main.py")) {
           if (this.active === "main.py") this.active = "";
@@ -4937,8 +5337,8 @@ export class App {
     if (this.viewer || this.moving || this.replacing) return;
     const to = toRaw.trim().replace(/^\/+|\/+$/g, "");
     if (!to || to === from) return;
-    const safe = to.split("/").every((p) => p && p !== "." && p !== ".." && !/[\u0000-\u001f\\]/.test(p)) && new TextEncoder().encode(to).length <= 512;
-    if (!safe) return this.say("error", `${to} is not a path a pad can hold`);
+    const why = unkept(to, folder);
+    if (why) return this.say("error", `${to}: ${why}`);
     if (folder && to.startsWith(`${from}/`)) return this.say("error", "a folder cannot go inside itself");
     const isBinary = (p: string) => this.binaries.has(p) && !this.texts.has(p);
     const isKeep = (p: string) => isMarker(p, this.known.get(p)) && !this.texts.has(p);
@@ -4947,7 +5347,7 @@ export class App {
     const paths = [...this.texts.keys(), ...[...this.binaries.keys()].filter(isBinary), ...markers];
     if (!folder && paths.some((p) => p.startsWith(`${to}/`))) return this.say("error", `there is already a folder called ${to}`);
     if (folder && exists(to)) return this.say("error", `there is already a file called ${to}`);
-    if (this.busy || this.anyBusy) return this.say("error", "wait for what is running to finish, then move it");
+    if (this.busy || this.anyBusy) return this.say("error", `${WAIT_FOR}, then move it`);
 
     const pairs = paths.filter((p) => (folder ? p.startsWith(`${from}/`) : p === from)).map((p) => [p, to + p.slice(from.length)] as const);
     // A folder made in this tab with nothing in it yet exists only here.
@@ -5053,12 +5453,11 @@ export class App {
             if (state && !this.viewStates.has(t)) this.viewStates.set(t, state);
             if (gone(p)) this.viewStates.delete(p);
           }
-          for (const [p] of textPairs) {
-            if (!gone(p)) continue;
-            this.dirty.delete(p);
-            this.known.delete(p);
-            this.closeDoc(p);
-            this.texts.delete(p);
+          for (const [p, t] of textPairs) {
+            // One this page kept after somebody deleted it is the pad's
+            // again, under its new name.
+            for (const kept of [this.orphaned, this.orphanedKept, this.local]) kept.delete(t);
+            if (gone(p)) this.letGo(p);
           }
           for (const [p, t] of textPairs) {
             await rt?.write(t, later.get(p)!);
@@ -5149,7 +5548,7 @@ export class App {
       params.delete("imported");
       params.delete("skipped");
       history.replaceState(history.state, "", `${location.pathname}${params.size ? `?${params}` : ""}`);
-      toast(`Made from your zip: ${imported} ${imported === "1" ? "file" : "files"}${skipped ? `, and ${skipped} left out — ${skipped === 1 ? "its path was" : "their paths were"} outside the folder` : ""}.`);
+      toast(`Made from your zip: ${imported} ${imported === "1" ? "file" : "files"}${skipped ? `, and ${skipped} left out that a pad does not keep` : ""}.`);
       return;
     }
     // Made by Copy a pad on the dashboard. Only a name's shape is repeated.
@@ -5225,6 +5624,13 @@ export class App {
   private async keepLocally(rt: Runtime): Promise<void> {
     await this.flushModels(rt);
     const { changes } = await diff(rt, this.known, this.binaries);
+    // Read back, as `publish` does it for an editor. Left as they were from
+    // the first command on, every keystroke of the room's was measured
+    // against the sandbox, and a copy of each version of each file kept.
+    if (!this.anyBusy) this.commandOut = false;
+    rt.takeVersions();
+    if (this.anyBusy) rt.recordVersions();
+    for (const change of changes) if (change.content !== null && change.encoding !== "base64") rt.saw(change.path, change.content);
     this.applyingRemote = true;
     try {
       for (const change of changes) {
@@ -5391,6 +5797,7 @@ export class App {
           confirm: "Make the copy",
           left: limit - used,
           limit,
+          more: me.billing && me.plan !== "paid",
           check: (name) => account.nameFree(name),
         });
         if (chosen === null) return null;
@@ -5513,6 +5920,25 @@ export class App {
     this.el.status.dataset.status = status;
   }
 
+  /**
+   * The editor's code did not come: a dropped connection, or a page from
+   * before a deploy asking for files that went with it. Said, with the way
+   * out; until 23 December the pad said "opening…" for as long as it was
+   * looked at.
+   */
+  private editorFailed(files: number): void {
+    this.say("error", "the editor did not load");
+    this.ui?.setFileCount(files);
+    this.ui?.setBanner(el("div", { className: "viewing" },
+      el("span", { className: "viewing-text" }, "The editor did not load. Your files are safe; reload the page to try again."),
+      el("span", { className: "viewing-actions" }, button("Reload", { className: "quiet-button primary", onClick: () => location.reload() }))));
+  }
+
+  /** The pad is there now, whoever wrote to it first: "nothing saved yet" is no longer so. */
+  private nowSaved(text = ""): void {
+    if (this.el.status.textContent === NEW_FOLDER) this.say("", text);
+  }
+
   private codeFontPx(): number {
     const root = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
     return Math.max(11, Math.min(20, root * 0.8125));
@@ -5554,6 +5980,7 @@ export class App {
     this.disposed = true;
     this.search?.dispose();
     if (this.saveTimer) clearTimeout(this.saveTimer);
+    if (this.owed) clearTimeout(this.owed.timer);
     for (const timer of this.stuck.values()) clearTimeout(timer);
     this.events.abort();
     this.peers?.close();

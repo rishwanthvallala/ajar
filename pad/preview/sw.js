@@ -360,7 +360,11 @@ async function forward({ event, session, guest, url, from, navigation }) {
   for (const [name, value] of pairs) {
     const lower = name.toLowerCase();
     if (lower === "set-cookie" || lower === "content-length") continue;
-    if (lower === "location" && navigation) out.append(name, inPreview(value, session, guest));
+    // Who may frame it, the server says of its own address. Kept here, it
+    // blanked the preview: Express's helmet sends both by default.
+    if (lower === "x-frame-options") continue;
+    if (lower === "content-security-policy") out.append(name, value.replace(/(^|[;,])\s*frame-ancestors\b[^;,]*/gi, "$1"));
+    else if (lower === "location" && navigation) out.append(name, inPreview(value, session, guest));
     else out.append(name, value);
   }
   const redirect = status >= 300 && status < 400 && out.has("location");
@@ -511,10 +515,20 @@ function corsRefusal(request, pairs, guest, from) {
   return null;
 }
 
+/**
+ * What a page here may embed from other sites. `require-corp`, which the pad's
+ * own page has, blocks a picture or a script from any that does not say it may
+ * be embedded, and most do not: a page that worked everywhere else had a
+ * broken picture here, and nothing said why. `credentialless` loads it,
+ * without cookies. Only in a browser that says it is Chromium: Safari does not
+ * know the word, and would refuse the whole page.
+ */
+const EMBEDDER = scope.navigator.userAgentData?.brands?.some((b) => b.brand === "Chromium" && Number(b.version) >= 96) ? "credentialless" : "require-corp";
+
 /** The headers every response here needs: the pad is cross-origin isolated, and frames this origin. */
 function isolated(init) {
   const headers = new Headers(init);
-  headers.set("cross-origin-embedder-policy", "require-corp");
+  headers.set("cross-origin-embedder-policy", EMBEDDER);
   headers.set("cross-origin-opener-policy", "same-origin");
   headers.set("cross-origin-resource-policy", "cross-origin");
   return headers;

@@ -24,6 +24,8 @@ export class EditorGroups {
   private dragging: { path: string; group: string } | null = null;
   private selected = new Map<string, string | null>();
   private readonly mac = /Mac|iPhone|iPad/.test(navigator.platform);
+  /** Installed as an app, in a window of its own: only there do the keys a browser keeps for its tabs, Ctrl-W first, reach the page. */
+  private readonly installed = matchMedia("(display-mode: standalone), (display-mode: minimal-ui), (display-mode: window-controls-overlay)").matches;
   private readonly options: EditorGroupsOptions;
   readonly restored: boolean;
 
@@ -63,7 +65,6 @@ export class EditorGroups {
     this.onChange();
   }
   split(direction: "right" | "down") { this.model.split(direction); this.render(); this.focusEditor(); }
-  rename(from: string, to: string) { this.renameMany([[from, to]]); }
   renameMany(moves: Iterable<readonly [string, string]>) {
     for (const [from, to] of moves) this.model.rename(from, to);
     this.render();
@@ -98,7 +99,7 @@ export class EditorGroups {
         if (!view) {
           const element = document.createElement("section"); element.className = "editor-group"; element.dataset.group = node.id;
           const head = document.createElement("div"); head.className = "editor-group-head";
-          const nav = document.createElement("div"); nav.className = "editor-tab-list"; nav.setAttribute("role", "tablist"); nav.setAttribute("aria-label", "Editor tabs");
+          const nav = document.createElement("div"); nav.className = "editor-tab-list";
           const tools = document.createElement("div"); tools.className = "editor-group-actions";
           tools.append(this.button(`Split right (${this.mac ? "⌘" : "Ctrl"}+\\)`, () => { this.focus(node.id); this.split("right"); }, "◫"), this.button("Editor group actions", () => this.showMenu(node.id), "⋯"));
           const content = this.adopted ? document.createElement("div") : this.options.content;
@@ -141,16 +142,25 @@ export class EditorGroups {
     };
     // Moving existing group elements preserves their editors, iframe state and event handlers.
     const active = document.activeElement as HTMLElement | null;
+    const heldTab = active?.closest<HTMLElement>(".editor-tab") && this.root.contains(active) ? { path: active.closest<HTMLElement>(".editor-tab")!.dataset.path, group: active.closest<HTMLElement>(".editor-group")?.dataset.group } : null;
     this.root.replaceChildren(draw(this.model.state.root));
     this.switcher.replaceChildren(...this.model.groups.map((g, i) => new Option(`Group ${i + 1}${g.active ? ` · ${g.active.split("/").pop()}` : ""}`, g.id)));
     this.paintFocus(); this.persist();
     for (const [view, path] of select) this.onSelect(view, path);
     if (active?.isConnected && active.closest(".editor-group-content") && active.closest<HTMLElement>(".editor-group")?.dataset.group === this.current.id) active.focus({ preventScroll: true });
+    // The keyboard was on a tab, drawn again with the rest: on it still, or on the one now open in its group.
+    if (heldTab && (document.activeElement === document.body || document.activeElement === null)) {
+      const tabs = [...this.root.querySelectorAll<HTMLElement>(`.editor-group[data-group="${heldTab.group}"] [role="tab"]`)];
+      (tabs.find(tab => tab.closest<HTMLElement>(".editor-tab")?.dataset.path === heldTab.path) ?? tabs.find(tab => tab.tabIndex === 0))?.focus({ preventScroll: true });
+    }
     this.onChange();
   }
   private tabs(view: EditorGroupView, group: EditorGroup) {
     const nav = view.element.querySelector<HTMLElement>(".editor-tab-list")!;
     nav.replaceChildren();
+    // A list of tabs only while there is one in it.
+    if (group.tabs.length) { nav.setAttribute("role", "tablist"); nav.setAttribute("aria-label", "Editor tabs"); }
+    else { nav.removeAttribute("role"); nav.removeAttribute("aria-label"); view.content.removeAttribute("aria-labelledby"); }
     for (const path of group.tabs) {
       const item = document.createElement("div"); item.className = `editor-tab${group.active === path ? " active" : ""}`; item.draggable = true; item.dataset.path = path;
       const leaf = path.split("/").pop()!;
@@ -159,7 +169,11 @@ export class EditorGroups {
       const tab = this.button(path, () => { this.open(path, group.id); this.focusEditor(); }, label);
       tab.className = "editor-tab-label"; tab.id = `tab-${group.id}-${group.tabs.indexOf(path)}`; tab.setAttribute("role", "tab"); tab.setAttribute("aria-selected", String(group.active === path)); tab.setAttribute("aria-controls", view.content.id); tab.tabIndex = group.active === path ? 0 : -1;
       if (group.active === path) view.content.setAttribute("aria-labelledby", tab.id);
+      // A pointer's: a list of tabs may hold nothing but tabs, so it is not
+      // read out in it, nor a stop. Delete on the tab closes it, and so does
+      // the menu.
       const close = this.button(`Close ${path}`, () => { this.close(path, group.id); this.focusEditor(); }, "×"); close.className = "editor-tab-close";
+      close.tabIndex = -1; close.setAttribute("aria-hidden", "true"); tab.setAttribute("aria-keyshortcuts", "Delete");
       item.append(tab, close); nav.append(item);
       item.onauxclick = e => { if (e.button === 1) { e.preventDefault(); this.close(path, group.id); } };
       item.oncontextmenu = e => { e.preventDefault(); this.showMenu(group.id, path, e.clientX, e.clientY); };
@@ -206,7 +220,7 @@ export class EditorGroups {
     action(`Split down (${this.mac ? "⌘" : "Ctrl"}+Shift+\\)`, () => split("down"));
     if (this.model.groups.length > 1) action("Close group", () => { this.model.removeGroup(group); this.render(); });
     if (path) {
-      action(`Close tab (${this.mac ? "⌘" : "Ctrl"}+W)`, () => this.close(path, group));
+      action(`Close tab${this.installed ? ` (${this.mac ? "⌘" : "Ctrl"}+W)` : ""}`, () => this.close(path, group));
       action("Close other tabs", () => { for (const p of [...this.model.group(group)!.tabs]) if (p !== path) this.model.close(p, group); this.render(); });
       action("Close all tabs", () => { for (const p of [...this.model.group(group)!.tabs]) this.model.close(p, group); this.render(); });
       const tabs = this.model.group(group)!.tabs, at = tabs.indexOf(path);

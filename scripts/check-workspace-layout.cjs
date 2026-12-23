@@ -153,7 +153,7 @@ async function main() {
       // The magnifier is the drawer's first stop since 19 November, as in the pad's.
       await page.locator('.side-head .search-toggle').focus();
       await page.keyboard.press('Shift+Tab');
-      assert(await page.evaluate(() => document.activeElement?.classList.contains('tree-row')), 'drawer focus wraps backwards');
+      assert(await page.evaluate(() => document.activeElement?.closest('.side-links') !== null && document.activeElement?.textContent === 'Help'), 'drawer focus wraps backwards, to Help under the files');
       await page.keyboard.press('Tab');
       assert(await page.locator('.side-head .search-toggle').evaluate(node => node === document.activeElement), 'drawer focus wraps forwards, to the search icon');
       await page.keyboard.press('Escape');

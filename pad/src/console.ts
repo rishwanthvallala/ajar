@@ -32,8 +32,7 @@ export interface ConsoleHooks {
    * first command.
    */
   shellFor: () => Promise<Shell>;
-  /** Called after any command the person typed, so the folder can be synced. */
-  /** After a typed command, with how it ended — null when it could not start. */
+  /** After a typed command, with how it ended — null when it could not start. For the folder's sync. */
   onFinished: (finished: Finished | null) => void;
   /** The shell if one is open already, for completion — never starts one. */
   openShell?: () => Shell | null;
@@ -46,11 +45,20 @@ export interface ConsoleHooks {
   /**
    * Called with each line before it runs. Fetches a language the line names
    * that this pad does not have yet, and hands back the fresh shell that then
-   * runs it — or nothing, when the shell it has will do.
+   * runs it — or nothing, when the shell it has will do. `stopped` is aborted
+   * when the line is given up on meanwhile: from then on it does nothing to
+   * the shell, which may be running something else.
    */
-  prepare?: (command: string) => Promise<Shell | null>;
+  prepare?: (command: string, stopped: AbortSignal) => Promise<Shell | null>;
   /** Whether the runtime is up already — a second terminal's first line has nothing to wait for. */
   ready?: () => boolean;
+}
+
+/** A line, or a Run, given up on before the shell had it. */
+export class Stopped extends Error {
+  constructor() {
+    super("stopped before it had begun");
+  }
 }
 
 interface Search {
@@ -77,8 +85,19 @@ export class Console {
   /** The line as it was at the last Tab, so a second Tab can list choices. */
   private tabbedAt: string | null = null;
   private warned = false;
-  private started = false;
   private running = false;
+  /**
+   * The line under way, or the Run: aborted by ctrl-c, Stop, and its terminal
+   * closing, and looked at before anything is run. Until 23 December those
+   * reached only what was already in the shell. While the runtime started, or
+   * a language was on its way, they printed `^C`, and seconds later the line
+   * ran all the same — an `rm -rf` as well.
+   */
+  private turn = new AbortController();
+  /** Whether the shell has it yet, and with it whatever is typed. */
+  private handed = false;
+  /** Typed before that, for it: a terminal keeps what is typed ahead. */
+  private early: string[] = [];
   /** A terminal may split one escape sequence across several callbacks. */
   private pendingInput = "";
   /** Input after a line that started a command — the rest of a paste. */
@@ -88,8 +107,8 @@ export class Console {
 
   /** The lines typed so far of a command that is not whole yet, and what would end it. */
   private begun: { text: string; until?: string; heredoc?: boolean } | null = null;
-  /** While bash is asked whether a line is a whole command: keys wait. */
-  private asking = false;
+  /** While bash is asked about the line, or to complete a word of it: keys wait. */
+  private asking: "line" | "word" | null = null;
   /** Whether what is being read was pasted, where a tab is a tab. */
   private pasting = false;
   private saidNoStop = false;
@@ -98,9 +117,14 @@ export class Console {
     return this.begun ? MORE : PROMPT;
   }
 
-  /** Whether a command is in the foreground. */
+  /** Whether a command is in the foreground, or one is being asked about. */
   get busy(): boolean {
-    return this.running;
+    return this.running || this.asking !== null;
+  }
+
+  /** The line or Run under way: `Stopped`, once it has been. */
+  get stopped(): AbortSignal {
+    return this.turn.signal;
   }
 
   constructor(
@@ -108,16 +132,9 @@ export class Console {
     private readonly hooks: ConsoleHooks,
   ) {}
 
-  /**
-   * Hand over a shell that already exists.
-   *
-   * Without this the console asks for one on its first line and announces that
-   * it is starting the runtime — even when Run already did, which reads as a
-   * 60 MB download about to happen twice.
-   */
+  /** Hand over a shell that already exists: Run's, for the next line typed. */
   attach(shell: Shell): void {
     if (!this.shell?.alive) this.shell = shell;
-    this.started = true;
   }
 
   /** Draw the first prompt. Nothing is on screen until this. */
@@ -158,12 +175,23 @@ export class Console {
     // stopping it or closing its input would throw away whatever it had not
     // saved. The Stop button still ends it.
     if (this.asking) {
-      this.queued = data === "\x03" ? "" : this.queued + data;
-      return;
+      if (data !== "\x03") {
+        this.queued += data;
+        return;
+      }
+      if (this.asking === "line") return this.stop();
+      // A completion that does not come is no reason to keep the line.
+      this.asking = null;
+      this.queued = "";
     }
     if (this.running) {
       const fullScreen = this.hooks.fullScreen?.() ?? false;
       if (data === "\x03" && !fullScreen) return this.stop();
+      // Kept whole and in order, with the ctrl-d or ctrl-z in it, for `handOver`.
+      if (!this.handed) {
+        this.early.push(data);
+        return;
+      }
       if (data === "\x04" && !fullScreen) {
         void this.shell?.closeStdin().catch(() => {});
         return;
@@ -175,13 +203,15 @@ export class Console {
         this.saidNoStop = true;
         return;
       }
-      void this.shell?.type(data.replace(/\r/g, "\n"));
+      // Refused after a ctrl-d, by an input that is closed.
+      void this.shell?.type(data.replace(/\r/g, "\n")).catch(() => {});
       return;
     }
     this.pendingInput += data;
     // Keys arrive one at a time; what is longer, and no key's escape
-    // sequence, was pasted.
-    this.pasting = data.length > 1 && data[0] !== "\x1b";
+    // sequence, was pasted — or says it was, for a program that asked for that
+    // and never took it back.
+    this.pasting = data.length > 1 && (data[0] !== "\x1b" || data.startsWith("\x1b[200~"));
     while (this.pendingInput) {
       // A pasted script is a line per command. Once one of them is running,
       // the rest waits its turn instead of being typed into it — which is
@@ -236,10 +266,10 @@ export class Console {
         return this.moveTo(this.line.length);
       case "\x02": // ctrl-b
       case "left":
-        return this.moveTo(this.at - 1);
+        return this.moveTo(charBefore(this.line, this.at));
       case "\x06": // ctrl-f
       case "right":
-        return this.moveTo(this.at + 1);
+        return this.moveTo(charAfter(this.line, this.at));
       case "word-left":
         return this.moveTo(wordStart(this.line, this.at));
       case "word-right":
@@ -288,14 +318,15 @@ export class Console {
 
   private backspace(): void {
     if (this.at === 0) return;
-    this.line = this.line.slice(0, this.at - 1) + this.line.slice(this.at);
-    this.at -= 1;
+    const from = charBefore(this.line, this.at);
+    this.line = this.line.slice(0, from) + this.line.slice(this.at);
+    this.at = from;
     this.redraw();
   }
 
   private deleteForward(): void {
     if (this.at >= this.line.length) return;
-    this.line = this.line.slice(0, this.at) + this.line.slice(this.at + 1);
+    this.line = this.line.slice(0, this.at) + this.line.slice(charAfter(this.line, this.at));
     this.redraw();
   }
 
@@ -332,19 +363,35 @@ export class Console {
    * the UI suite read `$ pend` for `pending-command` on macOS CI.
    */
   private redraw(prefix = this.prompt, line = this.line, width = PROMPT_WIDTH): void {
-    // A recalled command of several lines, and a pasted tab, are edited on one
-    // row, each a character wide.
-    const text = line.replaceAll("\n", "↵").replaceAll("\t", " ");
-    const cols = Math.max(1, this.hooks.columns?.() ?? 80);
+    const text = drawn(line);
     let out = `${this.cursorRow > 0 ? `\x1b[${this.cursorRow}A` : ""}\r\x1b[J${prefix}${text}`;
-    const end = width + text.length;
+    const end = this.cell(text, width);
     // At an exact multiple of the width xterm parks the cursor on the last
     // column rather than the next row; a space moves it on so the arithmetic
     // below holds, and is erased by the next repaint.
-    if (end > 0 && end % cols === 0) out += " \b";
-    this.cursorRow = Math.floor(end / cols);
+    if (end.parked) out += " \b";
+    this.cursorRow = end.row;
     if (prefix === this.prompt && this.at !== text.length) out += this.cursorMoves();
     this.screen.write(out);
+  }
+
+  /** Where the cursor is after `text`, drawn from column `from` of the prompt's row. */
+  private cell(text: string, from: number): { row: number; column: number; parked: boolean } {
+    const cols = Math.max(1, this.hooks.columns?.() ?? 80);
+    let row = Math.floor(from / cols), column = from % cols;
+    if (/^[ -~]*$/.test(text)) {
+      row = Math.floor((from + text.length) / cols);
+      column = (from + text.length) % cols;
+    } else {
+      for (const c of text) {
+        const w = cellsOf(c);
+        // One two cells wide does not start in the last column.
+        if (column + w > cols) [row, column] = [row + 1, 0];
+        column += w;
+        if (column === cols) [row, column] = [row + 1, 0];
+      }
+    }
+    return { row, column, parked: column === 0 && row > 0 };
   }
 
   /** Move the cursor to character `at` of the line, from wherever it is. */
@@ -353,12 +400,10 @@ export class Console {
   }
 
   private cursorMoves(at = this.at): string {
-    const cols = Math.max(1, this.hooks.columns?.() ?? 80);
-    const target = PROMPT_WIDTH + at;
-    const row = Math.floor(target / cols);
+    const { row, column } = this.cell(drawn(this.line.slice(0, at)), PROMPT_WIDTH);
     const moves = (this.cursorRow > row ? `\x1b[${this.cursorRow - row}A` : "")
       + (row > this.cursorRow ? `\x1b[${row - this.cursorRow}B` : "")
-      + `\x1b[${(target % cols) + 1}G`;
+      + `\x1b[${column + 1}G`;
     this.cursorRow = row;
     return moves;
   }
@@ -476,14 +521,20 @@ export class Console {
     const shell = this.hooks.openShell?.() ?? (this.shell?.alive ? this.shell : null);
     if (!shell || shell.busy) return;
     const before = this.line.slice(0, this.at);
-    const word = before.match(/[^\s;|&()<>]*$/)![0];
-    const start = this.at - word.length;
+    const { start, text: word } = wordBefore(before);
     const asCommand = /^\s*$|(?:[;|&(]|&&|\|\|)\s*$/.test(before.slice(0, start)) && !word.includes("/");
-    const snapshot = this.line;
-    const found = await shell.complete(word, asCommand);
-    // Typing carried on while bash was being asked; the answer is for a line
-    // that no longer exists.
-    if (this.line !== snapshot || this.running || this.search) return;
+    // Keys wait for the answer: an Enter just after Tab ran the half-typed
+    // word, or was refused by a shell still busy being asked about it.
+    this.asking = "word";
+    const found = await shell.complete(word, asCommand).catch(() => []);
+    if (this.asking !== "word") return; // ctrl-c, meanwhile
+    this.asking = null;
+    if (!this.running) this.completed(found, word, start, asCommand);
+    this.drainQueued();
+  }
+
+  /** What Tab does with what bash said the word before the cursor could be. */
+  private completed(found: string[], word: string, start: number, asCommand: boolean): void {
     if (found.length === 0) return;
 
     const shared = found.reduce((a, b) => {
@@ -492,8 +543,8 @@ export class Console {
       return a.slice(0, i);
     });
     const done = found.length === 1 && !found[0]!.endsWith("/");
-    const text = escapeWord(found.length === 1 ? found[0]! : shared) + (done ? " " : "");
-    if (text !== escapeWord(word)) {
+    const text = escapeWord(shared) + (done ? " " : "");
+    if (done || shared !== word) {
       this.line = this.line.slice(0, start) + text + this.line.slice(this.at);
       this.at = start + text.length;
       this.tabbedAt = null;
@@ -527,11 +578,57 @@ export class Console {
    * on its own, in the same shell.
    */
   stop(): void {
-    if (!this.running) return;
+    if (!this.running && this.asking !== "line") return;
     this.queued = "";
+    this.early = [];
     // Not written over a full-screen program's display.
     if (!this.hooks.fullScreen?.()) this.screen.write("^C\r\n");
-    this.shell?.interrupt();
+    this.turn.abort();
+    // What is in the shell now, which before the line itself can be pip,
+    // installing what it needs. Not the question about a line: it is short.
+    if (this.running) this.openShell()?.interrupt();
+  }
+
+  /** The terminal's shell as it is now: a language's arrival puts another in its place. */
+  private openShell(): Shell | null {
+    return this.hooks.openShell?.() ?? this.shell;
+  }
+
+  /** A line or a Run begins: busy from here, and not in the shell yet. */
+  private newTurn(): AbortSignal {
+    this.turn = new AbortController();
+    this.handed = false;
+    this.early = [];
+    return this.turn.signal;
+  }
+
+  /** What `begin` starts, unless the line is stopped first. What was begun goes on by itself. */
+  async unlessStopped<T>(begin: () => Promise<T>): Promise<T> {
+    const { signal } = this.turn;
+    if (signal.aborted) throw new Stopped();
+    let stop!: () => void;
+    const stopped = new Promise<never>((_, reject) => signal.addEventListener("abort", (stop = () => reject(new Stopped())), { once: true }));
+    try {
+      return await Promise.race([begin(), stopped]);
+    } finally {
+      signal.removeEventListener("abort", stop);
+    }
+  }
+
+  /** How a line that was stopped before it began ended, once the shell is free of what was got ready for it. */
+  async halted(): Promise<Finished> {
+    await this.idle();
+    return { exitCode: 130, interrupted: true };
+  }
+
+  private async idle(): Promise<void> {
+    while (this.openShell()?.busy) await new Promise((r) => setTimeout(r, 20));
+  }
+
+  /** The shell has the line, and is given what was typed since Enter. */
+  handOver(): void {
+    this.handed = true;
+    for (const data of this.early.splice(0)) this.handle(data);
   }
 
   private setRunning(running: boolean): void {
@@ -592,6 +689,7 @@ export class Console {
       return;
     }
     let whole = this.begun ? `${this.begun.text}\n${command}` : command;
+    const signal = this.newTurn();
     // Known to go on, without asking: inside a here-document or a quote, and
     // this line does not end it.
     const { until, heredoc } = this.begun ?? {};
@@ -600,7 +698,7 @@ export class Console {
     }
     // With a shell to ask, asked before anything is said to be running.
     if (this.shell?.alive && !this.shell.busy) {
-      this.asking = true;
+      this.asking = "line";
       let more: Awaited<ReturnType<Shell["unfinished"]>> = null;
       const typed = whole;
       try {
@@ -609,7 +707,13 @@ export class Console {
       } catch {
         // The shell went as it was asked; the line is run, and says so.
       }
-      this.asking = false;
+      this.asking = null;
+      if (signal.aborted) {
+        this.begun = null;
+        this.remember(whole);
+        this.screen.write(PROMPT);
+        return this.drainQueued();
+      }
       if (more) {
         this.goOn({ text: whole, ...more });
         return this.drainQueued();
@@ -635,23 +739,20 @@ export class Console {
       // worth saying rather than letting somebody discover their `cd` was
       // forgotten.
       const gone = this.shell && !this.shell.alive ? this.shell : null;
-      if (gone) this.shell = null;
-      if (!this.shell && this.started) {
+      if (gone) {
+        this.shell = null;
         this.screen.write(
-          gone?.lost
+          gone.lost
             ? "\x1b[90m(the shell restarted — your folder and variables are as they were before the last command)\x1b[0m\r\n"
             : "\x1b[90m(the shell restarted — you are back in the folder root)\x1b[0m\r\n",
         );
       }
       if (!this.shell) {
-        if (!this.started) {
-          this.started = true;
-          if (!this.hooks.ready?.()) this.screen.write("\x1b[90mstarting the runtime, first command only…\x1b[0m\r\n");
-        }
-        this.shell = await this.hooks.shellFor();
+        if (!this.hooks.ready?.()) this.screen.write("\x1b[90mstarting the runtime, first command only…\x1b[0m\r\n");
+        this.shell = await this.unlessStopped(() => this.hooks.shellFor());
         // The first line there is, which there was no shell to ask about.
         const more = await this.shell.unfinished(whole);
-        if (more) {
+        if (more && !signal.aborted) {
           goingOn = true;
           this.setRunning(false);
           this.goOn({ text: whole, ...more });
@@ -660,13 +761,18 @@ export class Console {
         }
       }
       this.remember(whole);
-      const fresh = await this.hooks.prepare?.(whole);
+      const fresh = await this.unlessStopped(async () => this.hooks.prepare?.(whole, signal));
       if (fresh) this.shell = fresh;
-      finished = await this.shell.run(whole);
+      // Still completing a word, when ctrl-c gave up on the answer.
+      await this.unlessStopped(() => this.idle());
+      const running = this.shell.run(whole);
+      this.handOver();
+      finished = await running;
     } catch (e) {
       // In history even so, to be tried again with ↑.
       this.remember(whole);
-      this.screen.write(`${this.freshRow()}\x1b[31m${(e as Error).message}\x1b[0m\r\n`);
+      if (signal.aborted && !this.handed) finished = await this.halted();
+      else this.screen.write(`${this.freshRow()}\x1b[31m${(e as Error).message}\x1b[0m\r\n`);
     } finally {
       if (!goingOn) {
         this.setRunning(false);
@@ -675,6 +781,12 @@ export class Console {
     }
     // After the prompt is back, so a slow sync never delays the next command.
     this.hooks.onFinished(finished);
+    this.carryOn(finished);
+  }
+
+  /** What waits for the prompt: the rest of a paste, then what was typed and read by nothing. */
+  private carryOn(finished: Finished | null): void {
+    this.queued += finished?.left ?? "";
     this.drainQueued();
   }
 
@@ -705,10 +817,23 @@ export class Console {
     return true;
   }
 
+  /**
+   * Run was pressed: busy from now, while the runtime, a language or the
+   * packages may still be on their way. So the button is Stop, and a line
+   * typed meanwhile is kept for the shell rather than racing Run to it.
+   */
+  hold(): void {
+    this.begun = null;
+    if (this.search) this.endSearch(this.search.saved);
+    this.newTurn();
+    // No prompt while there is nobody to type at one, as under a command.
+    this.screen.write(`${this.cursorRow > 0 ? `\x1b[${this.cursorRow}A` : ""}\r\x1b[J`);
+    this.cursorRow = 0;
+    this.setRunning(true);
+  }
+
   /** Echo a command the page is running on the user's behalf. */
   announce(command: string): void {
-    this.begun = null;
-    this.setRunning(true);
     // In history too: the button is a shortcut for typing it, so ↑ should
     // find it like anything typed.
     this.remember(command);
@@ -721,7 +846,7 @@ export class Console {
     this.setRunning(false);
     this.finish(finished);
     if (this.line) this.redraw();
-    this.drainQueued();
+    this.carryOn(finished);
   }
 }
 
@@ -765,6 +890,43 @@ export function takeKey(input: string): { key: string; length: number } | null {
   return { key: "escape", length: 1 };
 }
 
+/** The line as it is drawn: one of several lines, and a pasted tab, are edited on one row, each a character wide. */
+const drawn = (line: string) => line.replaceAll("\n", "↵").replaceAll("\t", " ");
+
+/** How many cells xterm gives a character (its Unicode 6 table: an emoji is one, and takes the room of one). */
+function cellsOf(c: string): number {
+  if (/^[\p{Mn}\p{Me}\p{Cf}\u1160-\u11ff]$/u.test(c)) return 0;
+  return /^[\u1100-\u115f\u2329\u232a\u2e80-\u303e\u3040-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe19\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{20000}-\u{3fffd}]$/u.test(c) ? 2 : 1;
+}
+
+/**
+ * Where the character before `at`, or at it, starts and ends: a character as
+ * a person counts them. Half of an emoji was deleted, and the other half ran.
+ */
+// Not in Firefox before 125, where the page has to load all the same.
+const characters = "Segmenter" in Intl ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
+function charBefore(line: string, at: number): number {
+  return Math.max(0, characters?.segment(line).containing(at - 1)?.index ?? at - 1);
+}
+function charAfter(line: string, at: number): number {
+  const here = characters?.segment(line).containing(at);
+  return here ? here.index + here.segment.length : Math.min(line.length, at + 1);
+}
+
+/** The word a completion is for: where it starts, and what it says without its quotes and backslashes. */
+export function wordBefore(line: string): { start: number; text: string } {
+  let start = 0, text = "", quote = "";
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i]!;
+    if (c === "\\" && quote !== "'") text += line[++i] ?? "";
+    else if (quote) c === quote ? (quote = "") : (text += c);
+    else if (c === "'" || c === '"') quote = c;
+    else if (/[\s;|&()<>]/.test(c)) [start, text] = [i + 1, ""];
+    else text += c;
+  }
+  return { start, text };
+}
+
 const isWordChar = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}_]/u.test(c);
 
 /** The start of the word before `at`, as readline's alt-b counts words. */
@@ -791,7 +953,7 @@ export function bigWordStart(line: string, at: number): number {
   return i;
 }
 
-/** A completed name, made safe to type: spaces and shell syntax escaped. */
+/** A completed name, made safe to type: spaces and shell syntax escaped. A `~` is not, so `~/` stays home. */
 function escapeWord(word: string): string {
   return word.replace(/([ \t'"\\$`!&;|<>()*?[\]#{}])/g, "\\$1");
 }

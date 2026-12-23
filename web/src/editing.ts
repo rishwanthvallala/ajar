@@ -9,6 +9,7 @@ import { onThemeChange } from "@ajar/workspace-ui";
 import { replaceText } from "./replace";
 import { carryOver } from "./carry";
 import { eolOf } from "@ajar/workspace-ui/eol";
+import { editFromOutside, SharedUndo } from "@ajar/workspace-ui/undo";
 
 /**
  * Collaborative editing bound to Monaco.
@@ -78,6 +79,9 @@ export class DocSession {
   readonly ydoc = new Y.Doc();
   readonly ytext: Y.Text;
   readonly awareness: Awareness;
+  /** This person's own changes, step by step: the bound model's (`SharedUndo`). */
+  private readonly steps: Y.UndoManager;
+  private undo: SharedUndo | null = null;
   private binding: (() => void) | null = null;
   private applyingRemote = false;
   private readonly views = new Map<monaco.editor.IStandaloneCodeEditor, { model: monaco.editor.ITextModel; decorations: monaco.editor.IEditorDecorationsCollection; dispose: () => void }>();
@@ -103,6 +107,7 @@ export class DocSession {
     private send: (kind: "update" | "awareness", bytes: Uint8Array) => void,
   ) {
     this.ytext = this.ydoc.getText("content");
+    this.steps = new Y.UndoManager(this.ytext, { trackedOrigins: new Set(), captureTimeout: Infinity });
     this.awareness = new Awareness(this.ydoc);
     this.awareness.setLocalStateField("user", { id: me.id, name: me.name });
 
@@ -133,6 +138,11 @@ export class DocSession {
   /** Whether any of our updates has yet to come back from the host. */
   get waiting(): boolean {
     return this.unconfirmed.length > 0;
+  }
+
+  /** Whether anything in it was typed on this page, the host having it or not. */
+  get typed(): boolean {
+    return Y.getState(this.ydoc.store, this.ydoc.clientID) > 0;
   }
 
   /** What was sent of this document, and how much of it the host has confirmed. */
@@ -221,6 +231,14 @@ export class DocSession {
     }
     replaceText(model, this.ytext.toString());
 
+    const undo = new SharedUndo(model, this.steps, {
+      // To the character on its left, which undoing what came after it leaves be.
+      mark: (offset) => Y.createRelativePositionFromTypeIndex(this.ytext, offset, -1),
+      find: (mark) => Y.createAbsolutePositionFromRelativePosition(mark as Y.RelativePosition, this.ydoc)?.index ?? null,
+    });
+    this.undo = undo;
+    this.steps.addTrackedOrigin(model);
+
     const onRemote = (event: Y.YTextEvent, tr: Y.Transaction) => {
       if (tr.origin === model) return;
       this.applyingRemote = true;
@@ -229,22 +247,25 @@ export class DocSession {
         // index tracking the resulting text. Batching them would mean every
         // offset after the first was computed against the wrong document.
         let index = 0;
+        let ended = 0;
         for (const op of event.delta) {
           if (op.retain != null) {
             index += op.retain;
           } else if (op.insert != null) {
             const text = op.insert as string;
             const at = model.getPositionAt(index);
-            model.applyEdits([
+            editFromOutside(model, [
               { range: monaco.Range.fromPositions(at, at), text, forceMoveMarkers: true },
             ]);
             index += text.length;
           } else if (op.delete != null) {
             const from = model.getPositionAt(index);
             const to = model.getPositionAt(index + op.delete);
-            model.applyEdits([{ range: monaco.Range.fromPositions(from, to), text: "" }]);
+            editFromOutside(model, [{ range: monaco.Range.fromPositions(from, to), text: "" }]);
           }
+          if (op.retain == null) ended = index;
         }
+        undo.changed(ended);
       } finally {
         this.applyingRemote = false;
       }
@@ -257,6 +278,7 @@ export class DocSession {
 
     const onLocal = model.onDidChangeContent((event) => {
       if (this.applyingRemote) return;
+      undo.typing();
       this.ydoc.transact(() => {
         // Monaco reports changes in descending offset order, which is exactly
         // what keeps earlier offsets valid as we apply them.
@@ -280,6 +302,8 @@ export class DocSession {
       themed.abort();
       this.ytext.unobserve(onRemote);
       onLocal.dispose();
+      this.steps.removeTrackedOrigin(model);
+      undo.dispose();
       for (const view of [...this.views.values()]) view.dispose();
     };
     this.binding = binding;
@@ -300,8 +324,10 @@ export class DocSession {
       this.awareness.setLocalStateField("cursor", { index: start, length: end - start });
     });
     const onAwareness = () => this.drawCursors(model);
+    const hide = this.undo?.show(editor);
     const dispose = () => {
       if (this.views.get(editor)?.dispose !== dispose) return;
+      hide?.();
       this.views.get(editor)?.decorations.clear();
       this.views.delete(editor);
       onCursor.dispose();
@@ -368,6 +394,7 @@ export class DocSession {
 
   destroy() {
     this.binding?.();
+    this.steps.destroy();
     removeAwarenessStates(this.awareness, [this.awareness.clientID], "local");
     this.awareness.destroy();
     this.ydoc.destroy();

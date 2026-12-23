@@ -1,5 +1,6 @@
 import type { EditorPane } from "./workspace";
 import type { DocSession, Held } from "./editing";
+import { confirmDialog } from "@ajar/workspace-ui/kit";
 import { Channel, DocKind, TARGET_ALL, jsonFrame, streamFrame, tagged, untag, parseJson, type Frame, type Doc, type Fs } from "./proto";
 
 interface OpenFile {
@@ -108,14 +109,20 @@ export class SessionDocuments {
       const actions = document.createElement("span"); actions.className = "document-recovery";
       const save = document.createElement("button"); save.type = "button"; save.textContent = "Save local copy";
       save.onclick = () => {
-        const url = URL.createObjectURL(new Blob([this.editor.models.get(file.path)?.getValue() ?? file.held?.local ?? ""], { type: "text/plain;charset=utf-8" }));
-        const link = document.createElement("a"); link.href = url; link.download = file.path.split("/").pop()!; document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        this.saveCopy(file);
         file.held = null; file.holding?.dispose(); file.holding = null;
         this.editor.stranded(file.path, `${file.failed} — local copy downloaded`); this.settle();
       };
       const discard = document.createElement("button"); discard.type = "button"; discard.textContent = "Discard local changes";
-      discard.onclick = () => {
-        if (!confirm(`Discard the retained changes to ${file.path}?`)) return;
+      discard.onclick = async () => {
+        const yes = await confirmDialog({
+          title: `Discard your changes to ${file.path}?`,
+          body: "What you typed and the host never took is only in this tab. Discarded, it cannot be got back.",
+          confirm: "Discard",
+          danger: true,
+        });
+        // Taken by the host after all, while it was being asked.
+        if (!yes || this.files.get(file.path) !== file || !file.failed) return;
         file.held = null; file.holding?.dispose(); file.holding = null;
         for (const group of [...this.editor.groups.model.groups]) if (group.tabs.includes(file.path)) this.editor.groups.close(file.path, group.id);
         this.editor.forget(file.path); this.files.delete(file.path); this.settle();
@@ -123,6 +130,12 @@ export class SessionDocuments {
       actions.append(save, discard); note.append(actions);
     }
   }
+  private saveCopy(file: OpenFile) {
+    const url = URL.createObjectURL(new Blob([this.editor.models.get(file.path)?.getValue() ?? file.held?.local ?? ""], { type: "text/plain;charset=utf-8" }));
+    const link = document.createElement("a"); link.href = url; link.download = file.path.split("/").pop()!; document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
+  /** Every file with typing the host never had, to this computer. It is kept here as well: the host may yet come back for it. */
+  saveCopies() { for (const file of this.files.values()) if (this.hasPendingEdits(file)) this.saveCopy(file); }
   private hasPendingEdits(file: OpenFile) {
     return !!file.doc?.waiting || !!file.held?.sent.unconfirmed.length || (!!file.held && this.editor.models.get(file.path)?.getValue() !== file.held.local);
   }
@@ -132,7 +145,7 @@ export class SessionDocuments {
     if (this.shownCopies.has(file.path) && this.shownCopies.get(file.path) === text) return;
     this.shownCopies.set(file.path, text);
     if (text !== undefined) void this.editor.show(file.path, text, false, true, "saved copy, read-only while the host is away");
-    else this.editor.problem(file.path, this.options.copy() ? "not in the saved copy — it opens when the host is back" : "the host is away — waiting for the saved copy");
+    else this.editor.problem(file.path, this.options.copy() ? "not in the saved copy — it opens when the host is back" : "the host is away — waiting for the saved copy", true);
   }
   copyChanged() { for (const path of this.editor.groups.visiblePaths) { if (this.options.skip?.(path)) continue; const file = this.file(path); if (!file.doc && !file.held) this.showCopy(file); } }
   disconnected() { this.settle(); }
@@ -190,9 +203,12 @@ export class SessionDocuments {
       if (msg.t === "closed") {
         const file = this.streams.get(msg.doc_id);
         if (file) {
+          // Typed here, it is nowhere else once the file has gone, whether or
+          // not the host had it by then. A file only read has lost nothing.
+          const typed = file.held !== null || (file.doc?.typed ?? false);
           if (file.doc?.waiting) { file.held = { sent: file.doc.sent(), local: this.editor.models.get(file.path)?.getValue() ?? file.doc.ytext.toString() }; this.hold(file); }
           this.release(file, false); file.failed = msg.reason;
-          this.editor.stranded(file.path, msg.reason); this.sync();
+          this.editor.stranded(file.path, msg.reason, typed); this.sync();
         }
       } else if (msg.t === "error") {
         const file = this.file(msg.path); file.requested = false; file.failed = msg.message;
@@ -252,6 +268,7 @@ export class SessionDocuments {
     const generation = file.generation;
     await this.editor.load();
     if (this.disposed || generation !== file.generation) return;
+    const typed = file.held !== null;
     if (file.held) {
       const local = this.editor.models.get(file.path)?.getValue() ?? file.held.local;
       doc.handBack({ sent: file.held.sent, local }); file.held = null;
@@ -261,7 +278,7 @@ export class SessionDocuments {
     const model = await this.editor.show(file.path, text, false, this.options.readOnly());
     if (!model || this.disposed || generation !== file.generation) return;
     if (model.getValue() !== text) {
-      this.release(file, true); file.failed = "mixed line endings or a byte-order mark"; this.editor.stranded(file.path, file.failed); return;
+      this.release(file, true); file.failed = "mixed line endings or a byte-order mark"; this.editor.stranded(file.path, file.failed, typed); return;
     }
     doc.onDrift = () => { if (file.doc === doc) { this.release(file, true); file.failed = "its line endings changed — reopen it to edit"; this.editor.stranded(file.path, file.failed); } };
     doc.bindModel(model);

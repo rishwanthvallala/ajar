@@ -48,7 +48,7 @@ export class Completer {
   private readonly latest: Int32Array | null;
   private readonly waiting = new Map<number, (c: Completion | null) => void>();
   private readonly onProgress?: (loaded: number, total: number) => void;
-  private precision: number;
+  private readonly precision: number;
   private info: Info | null = null;
   private next = 1;
   private disposed = false;
@@ -77,11 +77,11 @@ export class Completer {
         this.waiting.delete(m.id);
       }
     };
-    // A worker that dies — at its start or later — leaves no request waiting.
+    // A worker that dies — at its start or later — leaves no request waiting,
+    // and is asked nothing more: it would never answer.
     this.worker.onerror = (e) => {
       settle.reject(new Error(e.message || "the completion worker failed"));
-      for (const done of this.waiting.values()) done(null);
-      this.waiting.clear();
+      this.dispose();
     };
     const manifest = new URL(o.manifest, location.href).href;
     this.send({ type: "init", manifest, threads, latest: this.latest ? (this.latest.buffer as SharedArrayBuffer) : null, relaxed: o.relaxed });
@@ -112,10 +112,6 @@ export class Completer {
   shows(c: Completion): boolean {
     const cut = this.info?.confidence[String(this.precision)];
     return c.text.trim() !== "" && (cut === undefined || c.confidence >= cut);
-  }
-
-  setPrecision(p: number): void {
-    this.precision = p;
   }
 
   dispose(): void {

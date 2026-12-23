@@ -16,7 +16,7 @@
 .shell.narrow .search-mobile { display: inline-flex !important; }
 .shell .project-search { min-height: 0; min-width: 0; display: flex; flex-direction: column; gap: 0.65rem; padding: 0.65rem; overflow: auto; font-size: 0.75rem; }
 .shell .project-search > label { display: flex; flex-direction: column; gap: 0.3rem; }
-.shell .project-search input:not([type="checkbox"]), .shell .project-search select { min-width: 0; width: 100%; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--rule); border-radius: 4px; padding: 0.45rem; }
+.shell .project-search input:not([type="checkbox"]), .shell .project-search select { min-width: 0; width: 100%; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--field-line); border-radius: 4px; padding: 0.45rem; }
 .shell .search-options { display: flex; flex-wrap: wrap; gap: 0.6rem; }
 .shell .search-options label { display: flex; align-items: center; gap: 0.25rem; }
 .shell .search-replace summary { cursor: pointer; margin-bottom: 0.5rem; }
@@ -98,6 +98,8 @@
 .shell .image-view { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.5rem; padding: 1rem; overflow: auto;
   background-color: var(--surface); background-image: linear-gradient(45deg, var(--surface-2) 25%, transparent 25%, transparent 75%, var(--surface-2) 75%), linear-gradient(45deg, var(--surface-2) 25%, transparent 25%, transparent 75%, var(--surface-2) 75%); background-size: 16px 16px; background-position: 0 0, 8px 8px; }
 .shell .image-view[hidden] { display: none; }
+/* What is said in place of a picture, or of a file that cannot be opened. */
+.shell .image-view:not(:has(img)) { background-image: none; }
 .shell .image-view img { max-width: 100%; max-height: calc(100% - 2rem); object-fit: contain; box-shadow: 0 1px 4px rgb(0 0 0 / 0.15); background: #fff; }
 .shell .image-caption { margin: 0; font-size: 0.75rem; color: var(--muted); background: var(--surface); padding: 0.1rem 0.5rem; border-radius: 4px; }
 
@@ -146,6 +148,7 @@
 :is(.shell, .help) .md-body table { border-collapse: collapse; margin: 0; }
 :is(.shell, .help) .md-body :is(th, td) { padding: 0.4em 0.8em; border: 1px solid var(--rule); text-align: left; }
 :is(.shell, .help) .md-body th { font-weight: 600; background: var(--surface-2); }
+:is(.shell, .help) .md-body thead td { background: var(--surface-2); }
 :is(.shell, .help) .md-body tr:nth-child(2n) td { background: color-mix(in srgb, var(--surface-2) 45%, transparent); }
 :is(.shell, .help) .md-body details { padding: 0.5em 0.75em; border: 1px solid var(--rule); border-radius: 6px; }
 :is(.shell, .help) .md-body summary { cursor: pointer; font-weight: 600; }
@@ -159,6 +162,12 @@
 .shell .tab-wrap:hover .tab-close, .shell .tab-close:focus-visible { opacity: 1; }
 .shell .tab-close:hover { color: var(--hard); background: var(--surface-2); }
 @media (hover: none) { .shell .tab-close { opacity: 0.7; } }
+/* A finger's, both halves: it closes the terminal, for everyone in a session,
+   and was 17 px across beside the tab it is in. */
+@media (pointer: coarse) {
+  .shell .tab-wrap > .tab { min-height: 2.5rem; padding-right: 2.9rem; }
+  .shell .tab-close { right: 0; min-width: 2.5rem; min-height: 2.5rem; }
+}
 
 /* A phone keyboard's missing keys, under the terminal's header on a touch
    screen (App.addTouchKeys): a row of their own, scrolled sideways when

@@ -29,6 +29,7 @@ import PADFETCH_PY from "./tools/_padfetch.py?raw";
 import CURL_PY from "./tools/curl.py?raw";
 import GO_PY from "./tools/go.py?raw";
 import CXX_PY from "./tools/cxx.py?raw";
+import LINES_SH from "./tools/lines.sh?raw";
 // Built by scripts/build-awk.mjs, and committed: a URL to it in the build, so
 // its bytes are one fetch the browser caches rather than part of the bundle.
 import AWK_WASM from "./tools/awk.wasm?url";
@@ -105,21 +106,37 @@ for a; do
   set -- "$@" "$a"
 done
 exec /usr/bin/ls -1 "$@"`,
-  // The runtime's cannot remove a folder with much in it, nor copy one.
+  // The runtime's cannot remove a folder with much in it, nor copy one, and
+  // `cp` with any option at all is the Python one's: it knows them all.
   rm: `for a; do case $a in --) break ;; --recursive|--dir|-[!-]*[rRd]*|-[rRd]*) exec /usr/bin/python3 ${LIB}/run.py rm "$@" ;; esac; done
 exec /usr/bin/rm "$@"`,
-  cp: `for a; do case $a in --) break ;; --recursive|--archive|--preserve*|--no-dereference|-[!-]*[rRapdP]*|-[rRapdP]*) exec /usr/bin/python3 ${LIB}/run.py cp "$@" ;; esac; done
+  cp: `for a; do case $a in --) break ;; -?*) exec /usr/bin/python3 ${LIB}/run.py cp "$@" ;; esac; done
 exec /usr/bin/cp "$@"`,
-  // Given no program but one on stdin, bash too takes itself to be at a terminal.
-  ...Object.fromEntries(["bash", "sh"].map((name) => [name, `if (( $# == 0 )) || [[ $1 == -s ]]; then
+  // Given no program but one on stdin, bash too takes itself to be at a
+  // terminal: `curl … | bash -`, `bash -x < s.sh`. So it is told where from,
+  // unless a program is named, given (-c), or a prompt asked for (-i). `sh` is
+  // bash by its own name, which reads BASH_ENV: by the other it does not, and
+  // an awk program of several lines in `sh s.sh` lost all but the first.
+  ...Object.fromEntries(["bash", "sh"].map((name) => [name, `options=() all=("$@") stdin=
+while (( $# )); do
+  case $1 in
+    -|--) shift; break ;;
+    --rcfile|--init-file) options+=("$1" "$2"); shift; shift ;;
+    --*) options+=("$1"); shift ;;
+    -*[ci]*) exec /bin/bash "\${all[@]}" ;;
+    [-+]*)
+      words=\${1//[!oO]/}
+      if [[ $1 == -*s* ]]; then stdin=1 a=\${1//s/}; [[ $a == - ]] || options+=("$a"); else options+=("$1"); fi
+      shift
+      while [[ $words ]]; do options+=("$1"); shift; words=\${words#?}; done ;;
+    *) break ;;
+  esac
+done
+if [[ $stdin || $# == 0 ]]; then
   ${LIB}/terminals
-  if (( ! ($? & 1) )); then
-    [[ $1 == -s ]] && shift
-    [[ $1 == -- ]] && shift
-    exec /bin/${name} /dev/stdin "$@"
-  fi
+  (( $? & 1 )) || exec /bin/bash "\${options[@]}" /dev/stdin "$@"
 fi
-exec /bin/${name} "$@"`])),
+exec /bin/bash "\${all[@]}"`])),
   // Colour by default, into a file as well: `jq . > b.json` was not JSON.
   jq: `${LIB}/terminals
 (( $? & 2 )) || set -- -M "$@"
@@ -131,9 +148,20 @@ if (( ! (t & 1) )) && [[ $# == 0 || $1 == - ]]; then shift; exec /usr/bin/node /
 exec /usr/bin/node "$@"`,
   egrep: `exec grep -E "$@"`,
   fgrep: `exec grep -F "$@"`,
-  // Everything here is root already.
-  sudo: `while [[ $1 == -* ]]; do case $1 in -u|-g) shift 2 ;; *) shift ;; esac; done
-[[ $1 ]] && exec "$@"`,
+  // Everything here is root already: what its options say is passed over, and
+  // -s and -i are a shell, or a command for one.
+  sudo: `shell= only=
+while [[ $1 == -* ]]; do
+  if [[ $1 == -- ]]; then shift; break; fi
+  [[ $1 =~ ^-[A-Zabekns]*[si] || $1 == --login || $1 == --shell ]] && shell=1
+  [[ $1 =~ ^-[vklK]+$ ]] && only=1
+  [[ $1 =~ ^(-[EHnSbkKPAis]*[ugpCDRrTtU]|--(user|group|prompt|chdir|close-from|command-timeout|host))$ ]] && shift
+  shift
+done
+while [[ $1 == [A-Za-z_]*=* ]]; do export "$1"; shift; done
+if [[ $shell ]]; then (( $# )) && exec bash -c "$*"; exec bash; fi
+[[ $1 ]] && exec "$@"
+[[ $only ]] || { echo "usage: sudo COMMAND" >&2; exit 1; }`,
   // No `clear` ships in any package here, and it is the first thing people
   // type to tidy a terminal. It only has to say two sequences.
   clear: `printf '\\033[H\\033[2J\\033[3J'`,
@@ -145,25 +173,33 @@ exec /usr/bin/node "$@"`,
   ...Object.fromEntries(["clang", ...CLANG_ALIASES.map(([name]) => name)].map((name) => [name, `exec /usr/bin/clang -resource-dir /lib/clang/16 -fno-integrated-cc1 -Qunused-arguments "$@"`])),
 };
 // gzip asks `isatty` before writing to stdout or reading stdin, and refuses:
-// -f where it is not a terminal after all.
+// -f where it is not a terminal after all. Not to unpack what is on stdin:
+// with -f gzip copies what is not gzip, so an error page in place of the file
+// came out of `curl … | gunzip` as its contents (23 December). Python does that.
 for (const name of ["gzip", "gunzip", "zcat"]) {
-  SCRIPTS[name] = `unpack=${name === "gzip" ? "" : 1} out= files=
+  SCRIPTS[name] = `unpack=${name === "gzip" ? "" : 1} out= files= force=
 for a; do
   case $a in
     --) files=1 ;;
-    --decompress|--uncompress|--test|--list) unpack=1 ;;
+    --decompress|--uncompress|--test) unpack=1 ;;
+    --list) unpack=l ;;
+    --force) force=1 ;;
     --stdout|--to-stdout) out=1 ;;
     --*) ;;
-    -?*) [[ $a == *[dtl]* ]] && unpack=1; [[ $a == *c* ]] && out=1 ;;
+    -?*) [[ $a == *[dt]* && $unpack != l ]] && unpack=1; [[ $a == *l* ]] && unpack=l; [[ $a == *c* ]] && out=1; [[ $a == *f* ]] && force=1 ;;
     -) ;;
     *) files=1 ;;
   esac
 done
-force=
-if [[ ! $files || ( $out && ! $unpack ) ]]; then
+if [[ ! $force && ( ! $files || ( $out && ! $unpack ) ) ]]; then
   ${LIB}/terminals; t=$?
-  if [[ $unpack ]]; then (( t & 1 )) || force=-f; else (( t & 2 )) || force=-f; fi
+  if [[ ! $unpack ]]; then (( t & 2 )) || force=-f
+  elif (( ! (t & 1) )); then
+    [[ $unpack == l ]] || exec /usr/bin/python3 ${LIB}/run.py gunzip "$@"
+    force=-f
+  fi
 fi
+[[ $force == -f ]] || force=
 exec /usr/bin/${name} $force "$@"`;
 }
 
@@ -179,6 +215,7 @@ const MISSING: readonly (readonly [string, string])[] = [
   ["ssh|scp|sftp|rsync|ping|telnet|nc|ncat|dig|nslookup|host|traceroute|ftp|ifconfig|ip|netstat|ss", "a pad has no network of its own. `curl` works for sites that answer web pages, and `pip` for packages"],
   ["apt|apt-get|yum|dnf|apk|brew|snap|dpkg", "nothing can be installed this way. `pip install` works, and C, C++, Go, Java, Node, PHP are fetched when first used"],
   ["man|info", "no manuals here; most commands answer `--help`"],
+  ["npx", "not in the pad. `node FILE` runs a file"],
   ["make|cmake", "not in the pad. A shell script does it: `bash build.sh`"],
   ["docker|podman|kubectl|systemctl|service|crontab|at|screen|tmux|su", "not something a sandbox in a browser can run"],
   ["mkfifo|mknod", "this filesystem has no pipes or devices. Write to a file and read it back"],
@@ -196,49 +233,21 @@ const NOT_FOUND = `command_not_found_handle() { case $1 in ${MISSING
  * Read by the terminal's shell, and by every bash script it starts (BASH_ENV).
  *
  * The runtime hands a program its arguments as lines, so one with a line
- * break in it arrives as two: `awk '{` was the program of an awk script laid
- * out over several lines, and a `curl -d` of a JSON body the same (22
- * December). Nothing downstream can tell, so it is put right before the
- * program starts, for the commands that are given such things: a program goes
- * in a file, and for anything Python runs so do all its arguments, which
- * sitecustomize.py puts back (PAD_ARGS). `sh -c` does not read this.
+ * break in it arrives as two. For the commands that are given such things,
+ * and for a few that turn up with one, tools/lines.sh finds another way in,
+ * or refuses. It is read only then: this is read at every start of a bash,
+ * and what is defined in the terminal's is said again after every command
+ * (shell.ts, afterEach). It turns `-x` off for itself, or `bash -x s.sh` would
+ * begin with forty lines of it. /bin/sh by its path does not read this, nor
+ * does a program that is not one of these.
  */
-const FUNCTIONS = `${NOT_FOUND}
-__pad_program() {
-  local name=$1 file=${KEPT}/program.$BASHPID.$RANDOM a= last done=; shift
-  local -a args
-  while (( $# )); do
-    last=$a a=$1; shift
-    if [[ $a != *$'\\n'* ]]; then args+=("$a")
-    elif [[ $done ]]; then args+=("\${a//$'\\n'/ }")
-    else
-      case $name in
-        awk|sed|jq)
-          if [[ $name == awk && ( $a == *=* && $last == -v ) ]]; then args+=("\${a//$'\\n'/\\\\n}"); continue; fi
-          printf '%s\\n' "$a" > "$file"
-          [[ $name == sed && $last == -e ]] && unset 'args[-1]'
-          args+=(-f "$file") ;;
-        bash|sh) printf '%s\\n' "$a" > "$file"; args+=("source $file") ;;
-        node) printf '%s\\n' "$a" > "$file"; args+=("eval(require('fs').readFileSync('$file','utf8'))") ;;
-        php) printf '%s\\n' "$a" > "$file"; args+=("eval(file_get_contents('$file'));") ;;
-      esac
-      done=1
-    fi
-  done
-  command "$name" "\${args[@]}"
-}
-__pad_python() {
-  local name=$1 file=${KEPT}/args.$BASHPID.$RANDOM; shift
-  printf '%s\\0' "$@" > "$file"
-  PAD_ARGS=$file command "$name" "\${@//$'\\n'/ }"
-}
-for __n in awk sed jq bash sh node php; do
-  eval "$__n() { if [[ \\"\\$*\\" == *\\$'\\\\n'* ]]; then __pad_program $__n \\"\\$@\\"; else command $__n \\"\\$@\\"; fi; }"
-done
-for __n in python python3 curl wget aws find xargs sqlite3 envsubst watch timeout; do
-  eval "$__n() { if [[ \\"\\$*\\" == *\\$'\\\\n'* ]]; then __pad_python $__n \\"\\$@\\"; else command $__n \\"\\$@\\"; fi; }"
+const FUNCTIONS = `{ __x=$-; set +x; } 2>/dev/null
+${NOT_FOUND}
+for __n in awk sed jq grep egrep fgrep tr paste cut expr bash sh node php go java env sudo python python3 curl wget aws find xargs sqlite3 envsubst watch timeout; do
+  eval "$__n() { if [[ \\"\\$*\\" == *\\$'\\\\n'* ]]; then (source ${LIB}/lines.sh; __pad_lines $__n \\"\\$@\\"); else command $__n \\"\\$@\\"; fi; }"
 done
 unset __n
+{ [[ $__x == *x* ]] && set -x; unset __x; } 2>/dev/null
 `;
 
 let awkFetched: Promise<Uint8Array> | null = null;
@@ -353,6 +362,7 @@ export async function installCommands(rt: Runtime, run: (command: string) => Pro
     file(`${SITE}/_padsite.py`, SITE_PY),
     file(`${SITE}/_padfetch.py`, PADFETCH_PY),
     file(`${LIB}/functions.sh`, FUNCTIONS),
+    file(`${LIB}/lines.sh`, LINES_SH),
     ...Object.entries(SCRIPTS).map(([name, text]) => command(name, `#!/bin/bash\n${text}\n`)),
     ...PYTHON_COMMANDS.map((name) => command(name, `#!/usr/bin/python3 ${LIB}/run.py\n`)),
     // Who uid 0 is: python's getpass, pathlib and pip ask, and there was no answer.

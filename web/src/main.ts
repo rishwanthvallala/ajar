@@ -8,7 +8,7 @@ import "@ajar/workspace-ui/workspace.css";
 import "@ajar/workspace-ui/tools.css";
 import "@ajar/workspace-ui/kit.css";
 import "./session.css";
-import { confirmDialog, toast, toastRegions } from "@ajar/workspace-ui/kit";
+import { clearToasts, confirmDialog, progressToast, toast, toastRegions } from "@ajar/workspace-ui/kit";
 import { droppedFiles, pickFiles } from "@ajar/workspace-ui/uploads";
 import type { Place } from "@ajar/workspace-ui/problems";
 import { ProjectSearch } from "@ajar/workspace-ui/search";
@@ -21,7 +21,7 @@ import { placeLinks, Places, screenReaderToggle, screenReaderWanted, touchKeys }
 import { FileTree } from "./tree";
 import { Workspace } from "./workspace";
 import { SessionDocuments } from "./documents";
-import type { Sealer } from "./sealed";
+import { Sealer } from "./sealed";
 import { codeFontPx } from "./scale";
 import {
   Channel,
@@ -100,6 +100,9 @@ function gate(options: GateOptions) {
     options.tone === "info"
       ? `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 11v5M12 8h.01" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`
       : `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l9.5 17h-19z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M12 10v4M12 17h.01" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`;
+  // What the session last said is not true of the end of it: "You're still
+  // in" stood under "The host ended the session".
+  clearToasts();
   app.innerHTML = `
     <main class="centered">
       <section class="gate ${options.tone ?? "alert"}">
@@ -107,7 +110,7 @@ function gate(options: GateOptions) {
         <h1 tabindex="-1">${escapeHtml(options.title)}</h1>
         ${options.session ? `<code class="name-chip">${escapeHtml(options.session)}</code>` : ""}
         ${options.lines.map((l) => `<p class="muted">${escapeHtml(l)}</p>`).join("")}
-        ${options.command ? `<div class="install gate-command"><code id="gate-command">${escapeHtml(options.command)}</code><button type="button" id="gate-copy">copy</button></div>` : ""}
+        ${options.command ? `<div class="install gate-command"><code id="gate-command" tabindex="0">${escapeHtml(options.command)}</code><button type="button" id="gate-copy">copy</button></div>` : ""}
         ${options.action ? `<button type="button" id="gate-action" class="gate-action">${escapeHtml(options.action.label)}</button>` : ""}
       </section>
     </main>`;
@@ -184,7 +187,7 @@ function renderLanding() {
       </p>
 
       <div class="install">
-        <code id="install-cmd">curl -sSf ${location.origin}/run.sh | sh</code>
+        <code id="install-cmd" tabindex="0">curl -sSf ${location.origin}/run.sh | sh</code>
         <button id="copy" title="Copy">copy</button>
       </div>
 
@@ -231,18 +234,19 @@ function renderLanding() {
           <li>Files two people can edit at once, with cursors</li>
           <li>End-to-end encryption — the relay routes what it cannot read</li>
           <li>Reconnects invisibly; terminals keep running while you're away</li>
+          <li>macOS and Linux hosts. Windows works through WSL2, untested</li>
         </ul>
         <h2>What it doesn't</h2>
         <ul>
           <li>Keep anything once you close it. While it is open the relay holds a
             sealed copy of the folder, which it cannot read, so guests can still
             read the files if you drop off; <code>--no-sync</code> turns that off</li>
-          <li>macOS and Linux. Windows works through WSL2, untested</li>
         </ul>
       </section>
 
       <footer class="landing-foot">
-        Already have a link? It looks like <code>/j/quiet-ember-4417</code>.
+        Already have a link? It looks like <code>/j/quiet-ember-4417#k=…</code>,
+        and needs everything after the <code>#</code>.
         <a href="/help">The guide</a> has the rest: what a guest can do, the
         panel's keys, and what happens when your connection drops.
       </footer>
@@ -267,7 +271,7 @@ function renderLanding() {
 
 function renderJoin(session: string) {
   // Read the key before the fragment can be lost to navigation.
-  const sealerReady = import("./sealed").then((m) => m.Sealer.fromHash(location.hash));
+  const sealerReady = Sealer.fromHash(location.hash).catch(() => "cannot" as const);
   app.innerHTML = `
     <main class="centered">
       <h1>ajar</h1>
@@ -285,16 +289,34 @@ function renderJoin(session: string) {
 
   const form = document.getElementById("join") as HTMLFormElement;
   const input = document.getElementById("name") as HTMLInputElement;
-  input.value = localStorage.getItem("ajar.name") ?? "";
+  // Storage a browser refuses is a name typed again, not a page that cannot
+  // join: these two threw, and Join did nothing but reload.
+  try {
+    input.value = localStorage.getItem("ajar.name") ?? "";
+  } catch {
+    // None kept, then.
+  }
   input.focus();
 
   form.onsubmit = async (e) => {
     e.preventDefault();
     const name = input.value.trim();
     if (!name) return;
-    localStorage.setItem("ajar.name", name);
+    try {
+      localStorage.setItem("ajar.name", name);
+    } catch {
+      // As above.
+    }
     const sealer = await sealerReady;
     if (!sealer) return incompleteLink(session);
+    // It threw where nobody was listening, and Join did nothing.
+    if (sealer === "cannot") {
+      return gate({
+        title: "This address can't open an encrypted session",
+        session,
+        lines: ["Everything in a session is encrypted, and a browser only does that on an https:// address. Ask the host for a link that begins with https://."],
+      });
+    }
     renderSession(session, name, sealer);
   };
 }
@@ -308,7 +330,7 @@ interface TerminalTab {
   el: HTMLDivElement;
 }
 
-function renderSession(session: string, name: string, sealer: Sealer | null) {
+function renderSession(session: string, name: string, sealer: Sealer) {
   const workspace = new Workspace(app, session);
   // There before the first thing is said: a live region made together with
   // its first message is one screen readers often miss.
@@ -374,6 +396,14 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
   /** When the relay stops holding the session, for the countdown. */
   let awayUntil = 0;
   let awayTimer: ReturnType<typeof setInterval> | null = null;
+  /**
+   * The relay stopped holding the session, and this page has typing the host
+   * never had. It ends for everyone else; here it goes on asking, since a
+   * host's agent takes its link back however long it was gone.
+   */
+  let letGo = false;
+  /** Whether the relay has said if the session is locked: the first time is how it is, not news. */
+  let lockHeard = false;
   /** What the away banner says about the saved copy, once the relay answers. */
   let copyNote = "";
   /**
@@ -408,26 +438,45 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
   // than the relay will queue for a slow connection.
   const downloads = new Map<number, { name: string; bytes: number; chunks: Uint8Array[]; received: number; acked: number }>();
   let downloadWait: ReturnType<typeof setTimeout> | null = null;
+  /** What was asked for and has not begun to arrive. */
+  let preparing: string[] = [];
 
   function requestDownload(path: string) {
     conn.send(jsonFrame(Channel.Fs, TARGET_ALL, { t: "download", path } satisfies Fs));
     toast(`Preparing ${path || "the whole workspace"} to download…`);
+    preparing.push(path || "the whole workspace");
     if (downloadWait) clearTimeout(downloadWait);
     // An agent from before downloads says nothing at all. A minute, not
     // less: a large folder is read whole before the host answers.
     downloadWait = setTimeout(() => {
       downloadWait = null;
+      preparing = [];
       toast("No answer from the host after a minute. Their ajar may be too old to send downloads — ask them to update.", "error");
     }, 60_000);
   }
 
-  function downloadAnswered() {
+  function downloadAnswered(which: (path: string) => boolean) {
     if (downloadWait) clearTimeout(downloadWait);
     downloadWait = null;
+    preparing.splice(Math.max(0, preparing.findIndex(which)), 1);
+  }
+
+  /**
+   * The socket or the host went, and with it every download on its way: said,
+   * and let go. "Downloading big.bin…" was the last word on one that would
+   * never come, and what had arrived of it stayed in memory.
+   */
+  function downloadsLost(why: string) {
+    const names = [...[...downloads.values()].map((d) => d.name), ...preparing];
+    if (downloadWait) clearTimeout(downloadWait);
+    downloadWait = null;
+    preparing = [];
+    downloads.clear();
+    if (names.length) toast(`Not downloaded — ${names.join(", ")}: ${why}. Ask for ${names.length === 1 ? "it" : "them"} again once you are connected to the host.`, "error");
   }
 
   function startReceiving(id: number, name: string, bytes: number) {
-    downloadAnswered();
+    downloadAnswered((path) => [path.split("/").pop(), `${path.split("/").pop()}.zip`].includes(name));
     downloads.set(id, { name, bytes, chunks: [], received: 0, acked: 0 });
     if (bytes > 1024 * 1024) toast(`Downloading ${name} (${(bytes / (1024 * 1024)).toFixed(1)} MB)…`);
     if (bytes === 0) finishDownload(id);
@@ -469,6 +518,9 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
   /** Whether the host would change the folder for this guest now. */
   const writable = () => files.does("write") && connState === "open" && hostHeard && !hostAway && !readOnly;
   const whyNot = () => (readOnly ? "the host made this session read-only" : hostAway ? "the host is away" : "not connected to the host");
+  /** What was asked of the host and did not come out: not done, and why — or, its answer lost, that this page cannot say. */
+  const notDone = (what: string, done: string, outcome: { message: string; unknown?: boolean }) =>
+    toast(outcome.unknown ? `The host did not say whether ${what} was ${done}: ${outcome.message}. The list of files shows it once the host answers again.` : `${what} was not ${done}: ${outcome.message}.`, "error");
   let wasWritable = false;
   /** What the page may do changed: the tree's buttons, the search's Replace and a terminal's cross follow. */
   function abilityChanged() {
@@ -507,7 +559,9 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
     const reading = dropped ? droppedFiles(dropped, { max: UPLOAD_FILES, skip: (dir) => /(^|\/)(node_modules|\.git)$/.test(dir) }) : null;
     const brought = reading ?? pickFiles().then((files) => ({ files: files.map((file) => ({ path: file.name, file })), empty: [], unreadable: [], skipped: [], more: false }));
     const { files: chosen, empty, unreadable, skipped, more } = await brought;
-    if ((!chosen.length && !empty.length && !unreadable.length && !skipped.length) || !writable()) return;
+    if (!chosen.length && !empty.length && !unreadable.length && !skipped.length) return;
+    // Taken away while they were being picked.
+    if (!writable()) return void toast(`Nothing was uploaded: ${whyNot()}.`, "error");
     const tooBig = chosen.filter((f) => f.file.size > UPLOAD_MAX);
     const taking = chosen.filter((f) => f.file.size <= UPLOAD_MAX);
     const where = folder ? `${folder}/` : "the top of the folder";
@@ -525,8 +579,16 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
     }
     let done = 0;
     const failed: string[] = [];
-    for (const { path, file } of taking) {
-      toast(`Uploading ${path}${taking.length > 1 ? ` (${done + 1} of ${taking.length})` : ""}…`, "ok", taking.length > 1 && done > 0);
+    // On screen for as long as it takes: one line, saying which file it is at.
+    const progress = progressToast();
+    for (const [at, chosen] of taking.entries()) {
+      const { path, file } = chosen;
+      // The rest of them would each have waited out the host's answer.
+      if (!writable()) {
+        failed.push(`${path}: ${whyNot()}`);
+        continue;
+      }
+      progress.say(`Uploading ${path}${taking.length > 1 ? ` (${at + 1} of ${taking.length})` : ""}…`);
       let data: Uint8Array;
       try {
         data = new Uint8Array(await file.arrayBuffer());
@@ -534,12 +596,19 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
         failed.push(`${path}: it could not be read from this computer`);
         continue;
       }
-      const outcome = await files.put(pathOf(path), data, tree.has(pathOf(path)));
+      // Over another file only where that was agreed to above. A file made
+      // there since is the host's to keep, and it says so.
+      const outcome = await files.put(pathOf(path), data, taken.includes(chosen));
       if (outcome.ok) done++;
-      else failed.push(`${path}: ${outcome.message}`);
+      else failed.push(`${path}: ${outcome.unknown ? `the host did not say whether it has it — ${outcome.message}` : outcome.message}`);
     }
     // A folder that came with nothing in it: nothing made it on the way.
-    for (const dir of empty) if (!tree.has(pathOf(dir))) await files.make(pathOf(dir), true);
+    for (const dir of empty) {
+      if (tree.has(pathOf(dir))) continue;
+      const outcome = await files.make(pathOf(dir), true);
+      if (!outcome.ok) failed.push(`${dir}/: ${outcome.message}`);
+    }
+    progress.end();
     for (const { path } of tooBig) failed.push(`${path}: over ${UPLOAD_MAX / 1024 / 1024} MB, more than is taken in one upload`);
     for (const path of unreadable) failed.push(`${path}: it could not be read from this computer`);
     for (const dir of skipped) failed.push(`${dir}/: not uploaded with the rest — it is not what a folder is shared for`);
@@ -559,7 +628,7 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
       const outcome = await files.make(path, dir);
       if (!outcome.ok) {
         if (openWhenMade === path) openWhenMade = null;
-        toast(`${path} was not made: ${outcome.message}.`, "error");
+        notDone(path, "made", outcome);
       }
     },
     onMove: async (from, dir, to) => {
@@ -576,7 +645,7 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
         if (!replace) return;
       }
       const outcome = await files.rename(from, to, replace);
-      if (!outcome.ok) toast(`${from} was not moved: ${outcome.message}.`, "error");
+      if (!outcome.ok) notDone(from, "moved", outcome);
     },
     onDelete: async (path, dir) => {
       const yes = await confirmDialog({
@@ -590,7 +659,7 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
       if (!yes) return;
       const outcome = await files.remove(path);
       if (outcome.ok) toast(`Deleted ${path}.`);
-      else toast(`${path} was not deleted: ${outcome.message}.`, "error");
+      else notDone(path, "deleted", outcome);
     },
     onUpload: (folder, dropped) => void upload(folder, dropped),
   });
@@ -652,9 +721,11 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
     files: () => tree.paths.files.map((path) => ({ path })),
     folders: () => tree.paths.folders.sort(),
     canReplace: () => files.does("search") && writable(),
+    // Away before old: until the host has spoken, what it can do is not known
+    // to be nothing.
     unavailable: () =>
-      !files.does("search") ? "The host's ajar is too old to search inside files (it needs 0.0.9). File names can still be searched — or ask them to run the install command again."
-        : hostAway || connState !== "open" ? "The host is away: file contents can be searched when they are back." : null,
+      hostAway || connState !== "open" || !hostHeard ? "The host is away: file contents can be searched when they are back."
+        : !files.does("search") ? "The host's ajar is too old to search inside files (it needs 0.0.9). File names can still be searched — or ask them to run the install command again." : null,
     find: async (options) => {
       searched = { query: options.query, folder: options.folder, matchCase: options.matchCase, wholeWord: options.wholeWord };
       const found = await files.find(searched);
@@ -690,7 +761,7 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
       if (!searched) throw new Error("search again first");
       const sums = await Promise.all(plan.files.map(async (f) => ({ path: f.path, sum: await sumOf(f.before) })));
       const outcome = await files.replace(searched, plan.replacement, sums);
-      if (!outcome.ok) throw new Error(outcome.message);
+      if (!outcome.ok) throw new Error(outcome.unknown ? `${outcome.message}, and the host did not say how much of it was done. Search again to see` : outcome.message);
       return outcome.message;
     },
   });
@@ -725,6 +796,10 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
   let panes: (number | null)[] = [null];
   /** The pane a tab click lands in. */
   let focused = 0;
+  /** Split was pressed with one terminal: the second, asked for, goes beside it. */
+  let splitWanted = false;
+  /** Opened by someone else and not looked at here yet: marked in the tabs. */
+  const unseen = new Set<number>();
   const active = () => panes[focused] ?? null;
   const themeEvents = new AbortController();
   onThemeChange(() => {
@@ -763,7 +838,14 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
     // Typing the host has not sent back may have gone down with the socket.
     if (s === "reconnecting") documents.disconnected();
     // And nothing asked of the host on it will be answered.
-    if (s !== "open") files.lost("the connection to the host dropped");
+    if (s !== "open") nothingComes("the connection to the host dropped");
+  }
+
+  /** What was asked of the host and has not come yet will not. */
+  function nothingComes(why: string) {
+    splitWanted = false;
+    files.lost(why);
+    downloadsLost(why);
   }
 
   /**
@@ -783,6 +865,7 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
     newBtn.disabled = connState !== "open" || hostAway || readOnly || !hostHeard;
     newBtn.title = readOnly ? "The host made terminals read-only" : hostAway ? "The host is away" : "";
     for (const tab of tabs.values()) tab.term.options.disableStdin = readOnly || hostAway;
+    paintSplit();
     if (writable() !== wasWritable) abilityChanged();
   }
 
@@ -799,7 +882,7 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
   }
   function leaveAway() {
     if (!hostAway) return;
-    hostAway = false;
+    hostAway = letGo = false;
     if (awayTimer) clearInterval(awayTimer);
     awayTimer = null; offlineFiles = null;
     paintAway(); paintStatus();
@@ -808,9 +891,12 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
   let welcomedOnce = false;
 
   function waitingForHost(code: string) {
+    if (letGo) return paintAway();
     awayEl.textContent =
       code === "rate_limited"
         ? "The relay is turning away new connections for a moment. Trying again…"
+        : code === "unavailable"
+        ? "The relay can't let anyone in for a moment. Trying again…"
         : "The relay restarted and the host's agent hasn't reconnected yet. Trying again — terminals keep running on their machine.";
     awayEl.hidden = false;
   }
@@ -818,6 +904,21 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
   function paintAway() {
     if (!hostAway) {
       awayEl.hidden = true;
+      return;
+    }
+    if (letGo) {
+      // Once, and then left alone: this is asked for at every try, and the
+      // button may have the keyboard.
+      if (awayEl.querySelector("button")) return;
+      const save = document.createElement("button");
+      save.type = "button";
+      save.textContent = "Save a copy";
+      save.onclick = () => documents.saveCopies();
+      awayEl.replaceChildren(
+        "The host has been away too long, and the relay has stopped waiting for them. What you typed since is only in this tab. It is sent if they come back, for as long as this page is open. ",
+        save,
+      );
+      awayEl.hidden = false;
       return;
     }
     const left = Math.max(0, Math.ceil((awayUntil - Date.now()) / 1000));
@@ -834,16 +935,31 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
     // outline nobody could see.
     peopleEl.setAttribute("role", "list");
     peopleEl.setAttribute("aria-label", "People here");
-    peopleEl.innerHTML = people
-      .map((p) => {
-        // "…" is someone who has not said who they are yet.
-        const name = p.name === "…" ? "someone joining" : p.name;
-        const tags = [p.role === "host" ? "host" : "", p.id === me ? "you" : ""].filter(Boolean).join(", ");
-        // A dot in their cursor's colour, so who is typing where can be told
-        // at a glance; on a phone, the dots and a count are all that fit.
-        return `<span role="listitem" data-id="${p.id}" class="person${p.role === "host" ? " host" : ""}${p.id === me ? " me" : ""}" title="${escapeHtml(name)}${tags ? ` (${tags})` : ""}"><span class="person-dot" style="background:${colourFor(p.id)}" aria-hidden="true"></span><span class="person-name">${escapeHtml(name)}</span>${tags ? ` <span class="person-tag">(${tags})</span>` : ""}</span>`;
-      })
-      .join("") + `<span class="people-count" aria-hidden="true">${people.length} here</span>`;
+    // It scrolls sideways where they do not fit, and the keyboard has to be
+    // able to.
+    peopleEl.tabIndex = 0;
+    const span = (className: string, text = "") => Object.assign(document.createElement("span"), { className, textContent: text });
+    // Elements, not a string of HTML: a guest chooses their name, and a quote
+    // in one ended the attribute it was put in and began another.
+    const chips = people.map((p) => {
+      // "…" is someone who has not said who they are yet.
+      const name = p.name === "…" ? "someone joining" : p.name;
+      const tags = [p.role === "host" ? "host" : "", p.id === me ? "you" : ""].filter(Boolean).join(", ");
+      const chip = span(`person${p.role === "host" ? " host" : ""}${p.id === me ? " me" : ""}`);
+      chip.setAttribute("role", "listitem");
+      chip.dataset.id = String(p.id);
+      chip.title = `${name}${tags ? ` (${tags})` : ""}`;
+      // A dot in their cursor's colour, so who is typing where can be told
+      // at a glance; on a phone, the dots and a count are all that fit.
+      const dot = span("person-dot");
+      dot.style.background = colourFor(p.id);
+      dot.setAttribute("aria-hidden", "true");
+      chip.append(dot, span("person-name", name), ...(tags ? [" ", span("person-tag", `(${tags})`)] : []));
+      return chip;
+    });
+    const count = span("people-count", `${people.length} here`);
+    count.setAttribute("aria-hidden", "true");
+    peopleEl.replaceChildren(...chips, count);
   }
 
   function onFrame(f: Frame) {
@@ -938,7 +1054,7 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
           // the socket between us and them.
           hostAway = true;
           // What was asked of it and not yet answered went with it.
-          files.lost("the host is away");
+          nothingComes("the host is away");
           awayUntil = Date.now() + msg.grace_secs * 1000;
           copyNote = "";
           if (awayTimer) clearInterval(awayTimer);
@@ -966,13 +1082,25 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
           break;
         }
         case "locked":
-          if (lockedEl.hidden === msg.locked) {
+          if (lockHeard && lockedEl.hidden === msg.locked) {
             toast(msg.locked ? "The host locked this session: nobody new can join. You're still in." : "The host unlocked this session.");
           }
+          lockHeard = true;
           lockedEl.hidden = !msg.locked;
           lockedEl.title = msg.locked ? "Nobody new can join. You're still in, and a reload keeps you in." : "";
           break;
         case "closed":
+          // The relay is done waiting for the host. Ending here threw away
+          // everything typed since they went, with the banner above it still
+          // promising to send it.
+          if (unsent && hostAway && /did not come back/i.test(msg.reason)) {
+            letGo = true;
+            if (awayTimer) clearInterval(awayTimer);
+            awayTimer = null;
+            paintAway();
+            conn.resume();
+            break;
+          }
           dispose();
           conn.close();
           // Not necessarily the end: a host that went away for longer than
@@ -1011,10 +1139,11 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
       const msg = parseJson<Pty>(f);
       if (msg.t === "opened") {
         announced?.add(msg.pty_id);
-        openTab(msg.pty_id, msg.cols, msg.rows);
+        openTab(msg.pty_id, msg.cols, msg.rows, msg.opened_by);
         if (msg.opened_by === me) termNotice.textContent = "";
       } else if (msg.t === "refused") {
         // Said out loud: a button that silently does nothing reads as a bug.
+        splitWanted = false;
         termNotice.textContent = `No new terminal: ${msg.reason}`;
         toast(`No new terminal: ${msg.reason}.`, "error");
       } else if (msg.t === "closed") {
@@ -1045,9 +1174,6 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
         }
         for (const tab of tabs.values()) tab.term.options.cursorBlink = !readOnly;
         paintStatus();
-        // The host drops edits while this is on; the editor says so by not
-        // taking them, rather than letting someone type into a file that
-        // will not keep it.
 
         // Arriving to "No terminals yet" meant a click before anything worked,
         // and a shell is what most people came for. The host sends every live
@@ -1071,9 +1197,11 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
         watching.set(msg.participant_id, msg.active_pty);
         drawTabs();
       } else if (msg.t === "roster") {
-        people = msg.people;
+        people = msg.people.map((p) => ({ ...p, name: shownName(p.name) }));
         document.getElementById("workspace")!.textContent = msg.workspace;
         document.getElementById("workspace")!.title = msg.workspace;
+        // Which of several sessions a browser tab is.
+        document.title = `${msg.workspace} · ajar`;
         drawPeople();
         drawTabs();
         // What this host's ajar does for a guest. Absent from an older one,
@@ -1133,7 +1261,7 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
           startReceiving(msg.id, msg.name, msg.bytes);
           break;
         case "download_error":
-          downloadAnswered();
+          downloadAnswered((path) => path === (msg.path || "the whole workspace"));
           toast(`Can't download ${msg.path || "the workspace"}: ${msg.message}.`, "error");
           break;
         case "tree":
@@ -1169,7 +1297,7 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
     }
   }
 
-  function openTab(ptyId: number, cols: number, rows: number) {
+  function openTab(ptyId: number, cols: number, rows: number, openedBy: number) {
     const existing = tabs.get(ptyId);
     if (existing) {
       // The host re-announced this terminal, which happens when it comes
@@ -1247,64 +1375,116 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
     });
 
     tabs.set(ptyId, { ptyId, term, fit, el });
-    select(ptyId);
+    if (openedBy === me) {
+      if (splitWanted && panes.length === 1 && panes[0] !== null) {
+        panes = [panes[0]!, ptyId];
+        focused = 1;
+      }
+      splitWanted = false;
+      return select(ptyId);
+    }
+    // Someone else's. Shown where nothing is, with the keyboard only if
+    // nothing has it; otherwise it waits in the tabs, marked. It took
+    // everybody's screen and keyboard: half a command typed in one terminal
+    // went into the other.
+    const empty = panes.indexOf(null);
+    if (empty >= 0) {
+      panes[empty] = ptyId;
+      const idle = document.activeElement === null || document.activeElement === document.body;
+      layout();
+      if (idle && empty === focused) term.focus();
+      return reportPresence();
+    }
+    // Not while the host is naming the ones there were already.
+    if (!announced && firstTerminalSettled) {
+      unseen.add(ptyId);
+      const who = people.find((p) => p.id === openedBy)?.name;
+      toast(`${who ? `${who} opened` : "There is a new"} terminal ${ptyId}.`, "ok", true);
+    }
+    drawTabs();
   }
 
   /**
-   * Rebuilds the tab strip, including who else is watching each terminal.
-   * Each tab has the cross that closes its terminal, as a pad's has — for
+   * The tab strip as it is now, including who else is watching each terminal.
+   * It is asked for whenever anyone changes terminal, so a tab that has not
+   * changed is left alone, and one that has keeps the keyboard if it had it.
+   */
+  function drawTabs() {
+    const had = new Map([...tabsEl.querySelectorAll<HTMLElement>(".tab-wrap")].map((el) => [el.dataset.terminal, el]));
+    for (const [id, el] of had) if (!tabs.has(Number(id))) el.remove();
+    for (const ptyId of [...tabs.keys()].sort((a, b) => a - b)) {
+      const now = drawTab(ptyId);
+      const old = had.get(String(ptyId));
+      if (old?.isEqualNode(now)) continue;
+      if (!old) {
+        const after = [...tabsEl.querySelectorAll<HTMLElement>(".tab-wrap")].find((el) => Number(el.dataset.terminal) > ptyId);
+        tabsEl.insertBefore(now, after ?? null);
+        continue;
+      }
+      const held = old.contains(document.activeElement) ? document.activeElement!.className.split(" ")[0] : null;
+      old.replaceWith(now);
+      if (held) now.querySelector<HTMLElement>(`.${held}`)?.focus();
+    }
+  }
+
+  /**
+   * A terminal's tab, and the cross that closes it, as a pad's has — for
    * everyone here, since the terminal is the host's and everyone's, so it
    * asks first. The host has always closed one when asked; the page never
    * asked.
    */
-  function drawTabs() {
-    for (const b of Array.from(tabsEl.querySelectorAll(".tab-wrap"))) b.remove();
-    for (const ptyId of [...tabs.keys()].sort((a, b) => a - b)) {
-      const others = people
-        .filter((p) => p.id !== me && watching.get(p.id) === ptyId)
-        .map((p) => p.name);
+  function drawTab(ptyId: number): HTMLElement {
+    const others = people
+      .filter((p) => p.id !== me && watching.get(p.id) === ptyId)
+      .map((p) => p.name);
 
-      const pane = panes.indexOf(ptyId);
-      const wrap = document.createElement("span");
-      wrap.className = "tab-wrap";
-      const b = document.createElement("button");
-      b.className =
-        "tab" + (pane === focused ? " active" : pane >= 0 ? " shown" : "");
-      b.dataset.pty = String(ptyId);
-      b.textContent = `terminal ${ptyId}`;
-      if (others.length) {
-        const w = document.createElement("span");
-        w.className = "watchers";
-        // Read as "terminal 1, also here: bob", not "terminal 1bob".
-        const said = document.createElement("span");
-        said.className = "visually-hidden";
-        said.textContent = ", also here: ";
-        b.appendChild(said);
-        w.textContent = others.join(", ");
-        w.title = `${others.join(", ")} ${others.length === 1 ? "is" : "are"} here`;
-        b.appendChild(w);
-      }
-      b.onclick = () => select(ptyId);
-      b.setAttribute("aria-pressed", String(pane === focused));
-      const close = document.createElement("button");
-      close.type = "button";
-      close.className = "tab-close";
-      close.textContent = "×";
-      close.title = `Close terminal ${ptyId}, for everyone`;
-      close.setAttribute("aria-label", `Close terminal ${ptyId}`);
-      close.hidden = readOnly || hostAway || connState !== "open";
-      close.onclick = async () => {
-        const yes = await confirmDialog({
-          title: `Close terminal ${ptyId}?`,
-          body: `It closes for everyone here${others.length ? ` — ${others.join(", ")} ${others.length === 1 ? "is" : "are"} in it` : ""}, and whatever is running in it stops.`,
-          confirm: "Close it",
-          danger: true,
-        });
-        if (yes && tabs.has(ptyId)) conn.send(jsonFrame(Channel.Pty, TARGET_ALL, { t: "close", pty_id: ptyId } satisfies Pty));
-      };
-      wrap.append(b, close);
-      tabsEl.appendChild(wrap);
+    const pane = panes.indexOf(ptyId);
+    const wrap = document.createElement("span");
+    wrap.className = "tab-wrap";
+    wrap.dataset.terminal = String(ptyId);
+    const b = document.createElement("button");
+    b.className =
+      "tab" + (pane === focused ? " active" : pane >= 0 ? " shown" : unseen.has(ptyId) ? " unseen" : "");
+    b.dataset.pty = String(ptyId);
+    b.textContent = `terminal ${ptyId}`;
+    if (unseen.has(ptyId)) {
+      const fresh = document.createElement("span");
+      fresh.className = "tab-new";
+      fresh.textContent = "new";
+      b.append(" ", fresh);
     }
+    if (others.length) {
+      const w = document.createElement("span");
+      w.className = "watchers";
+      // Read as "terminal 1, also here: bob", not "terminal 1bob".
+      const said = document.createElement("span");
+      said.className = "visually-hidden";
+      said.textContent = ", also here: ";
+      b.appendChild(said);
+      w.textContent = others.join(", ");
+      w.title = `${others.join(", ")} ${others.length === 1 ? "is" : "are"} here`;
+      b.appendChild(w);
+    }
+    b.onclick = () => select(ptyId);
+    b.setAttribute("aria-pressed", String(pane === focused));
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "tab-close";
+    close.textContent = "×";
+    close.title = `Close terminal ${ptyId}, for everyone`;
+    close.setAttribute("aria-label", `Close terminal ${ptyId}`);
+    close.hidden = readOnly || hostAway || connState !== "open";
+    close.onclick = async () => {
+      const yes = await confirmDialog({
+        title: `Close terminal ${ptyId}?`,
+        body: `It closes for everyone here${others.length ? ` — ${others.join(", ")} ${others.length === 1 ? "is" : "are"} in it` : ""}, and whatever is running in it stops.`,
+        confirm: "Close it",
+        danger: true,
+      });
+      if (yes && tabs.has(ptyId)) conn.send(jsonFrame(Channel.Pty, TARGET_ALL, { t: "close", pty_id: ptyId } satisfies Pty));
+    };
+    wrap.append(b, close);
+    return wrap;
   }
 
   /** Tell the host what fits in this window — one size per guest is all it keeps. */
@@ -1335,6 +1515,7 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
     const existing = panes.indexOf(ptyId);
     if (existing >= 0) focused = existing;
     else panes[focused] = ptyId;
+    unseen.delete(ptyId);
     layout();
     tabs.get(ptyId)?.term.focus();
     reportPresence();
@@ -1350,6 +1531,7 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
       tab.el.style.order = String(pane);
     }
     drawTabs();
+    paintSplit();
     // Fitting has to wait for the browser to apply the new widths, or every
     // terminal measures itself against the layout it had a moment ago.
     requestAnimationFrame(() => {
@@ -1366,27 +1548,34 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
       panes = [panes[focused] ?? panes[0] ?? null];
       focused = 0;
     } else {
-      // Open the split on a different terminal if there is one, so the second
-      // pane starts out useful rather than showing the same thing twice.
+      // On a different terminal if there is one. If not, another is opened,
+      // as a pad's Split does, and the split waits for it: an empty half is
+      // no use to anyone, and the next terminal came up in place of the first.
       const other = [...tabs.keys()].find((id) => id !== panes[0]) ?? null;
+      if (other === null) {
+        if (splitWanted) return;
+        splitWanted = true;
+        return requestTerminal();
+      }
       panes = [panes[0] ?? null, other];
-      focused = other === null ? 0 : 1;
+      focused = 1;
+      unseen.delete(other);
     }
-    termsEl.classList.toggle("split", panes.length > 1);
-    splitBtn.classList.toggle("on", panes.length > 1);
-    splitBtn.setAttribute("aria-pressed", String(panes.length > 1));
     layout();
     reportPresence();
   }
 
-  /**
-   * Tell the host where we're looking. It stamps our id and rebroadcasts —
-   * the relay has no idea what a participant is, and we would like to keep
-   * it that way.
-   */
+  /** Split as it stands: whether it is on, and off where it would have nothing to put in its other half. */
+  function paintSplit() {
+    const on = panes.length > 1;
+    termsEl.classList.toggle("split", on);
+    splitBtn.setAttribute("aria-pressed", String(on));
+    splitBtn.disabled = !on && tabs.size < 2 && (tabs.size === 0 || newBtn.disabled);
+    splitBtn.title = !splitBtn.disabled ? "" : tabs.size === 0 ? "There is no terminal to split" : `There is one terminal, and another cannot be opened: ${whyNot()}`;
+  }
+
   /** The stored copy arrives sealed; the key is the one from the link. */
   async function useOfflineCopy(sealed: Uint8Array<ArrayBuffer>) {
-    if (!sealer) return;
     const opened = await sealer.openPayload(sealed);
     if (!opened) return;
     let body: SnapshotBody;
@@ -1399,14 +1588,20 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
     offlineFiles = new Map(body.files.map((f) => [f.path, f.text]));
     // Which ones, roughly: the copy leaves out what it cannot usefully keep.
     const all = tree.count;
-    copyNote =
-      offlineFiles.size < all
+    // Joined since they went: the list of files is the host's to send.
+    copyNote = all === 0 ? " The files are listed once they are back."
+      : offlineFiles.size < all
         ? ` ${offlineFiles.size} of ${all} files are still readable from a saved copy — large and binary files aren't kept.`
         : ` All ${all} files are still readable from a saved copy.`;
     paintAway();
     documents.copyChanged();
   }
 
+  /**
+   * Tell the host where we're looking. It stamps our id and rebroadcasts —
+   * the relay has no idea what a participant is, and we would like to keep
+   * it that way.
+   */
   function reportPresence() {
     conn.send(
       jsonFrame(Channel.Presence, TARGET_ALL, {
@@ -1419,19 +1614,32 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
   function closeTab(ptyId: number) {
     const tab = tabs.get(ptyId);
     if (!tab) return;
+    // In it, or on its tab: the keyboard goes to the terminal now in front.
+    const held = tab.el.contains(document.activeElement) || !!document.activeElement?.closest(`.tab-wrap[data-terminal="${ptyId}"]`);
     tab.term.dispose();
     tab.el.remove();
     tabs.delete(ptyId);
+    unseen.delete(ptyId);
 
     // Backfill any pane that was showing it, so a split doesn't collapse to
     // a blank half the moment one side exits.
     const spare = [...tabs.keys()].filter((id) => !panes.includes(id));
     panes = panes.map((id) => (id === ptyId ? spare.shift() ?? null : id));
+    if (panes.length > 1 && panes.includes(null)) {
+      panes = [panes.find((id) => id !== null) ?? null];
+      focused = 0;
+    }
+    for (const id of panes) if (id !== null) unseen.delete(id);
 
     if (tabs.size === 0) {
       termsEl.appendChild(emptyEl);
     }
     layout();
+    if (held) {
+      const id = active();
+      if (id !== null) tabs.get(id)?.term.focus();
+      else newBtn.focus();
+    }
     reportPresence();
   }
 
@@ -1497,6 +1705,8 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
     documents.dispose();
     search.dispose();
     files.lost("the session ended");
+    if (downloadWait) clearTimeout(downloadWait);
+    downloads.clear();
     disposed = true;
     if (awayTimer) clearInterval(awayTimer);
     awayTimer = null;
@@ -1533,8 +1743,6 @@ function renderSession(session: string, name: string, sealer: Sealer | null) {
     e.preventDefault();
     cycleRegion(e.shiftKey);
   }, { signal: pageEvents.signal });
-
-  /** A screen that ends the session view, with a way back in. */
 }
 
 const rejoin = { label: "Rejoin", run: () => location.reload() };
@@ -1632,7 +1840,7 @@ const STATE_WORDS: Record<ConnState, string> = {
   closed: "disconnected",
 };
 
-/** The most the host takes in one upload (`UPLOAD_MAX` in the agent). */
+/** The most the host takes in one upload (`UPLOAD_MAX_BYTES` in the protocol). */
 const UPLOAD_MAX = 50 * 1024 * 1024;
 
 /** The most files of a dropped folder that are looked at: each is a round trip to the host. */
@@ -1646,7 +1854,7 @@ function toBase64(bytes: Uint8Array): string {
 }
 
 /** Refusals worth waiting out, for a page that has been in the session. */
-const RETRYABLE = new Set(["no_such_session", "rate_limited"]);
+const RETRYABLE = new Set(["no_such_session", "rate_limited", "unavailable"]);
 
 /** A rough size for a brand-new terminal before its element is measured. */
 function probeSize(): { cols: number; rows: number } {
@@ -1675,8 +1883,17 @@ function terminalTheme() {
   };
 }
 
+/** For text put into HTML, attributes included: `innerHTML` alone leaves quotes as they are. */
 function escapeHtml(s: string): string {
   const d = document.createElement("div");
   d.textContent = s;
-  return d.innerHTML;
+  return d.innerHTML.replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+/**
+ * A person's name as this page shows it. They chose it, so what would break
+ * the line it is on, or turn the text after it around, is left out.
+ */
+function shownName(name: string): string {
+  return String(name).replace(/[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]+/gu, " ").trim() || "someone";
 }

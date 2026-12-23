@@ -16,6 +16,8 @@ export interface Outcome {
   ok: boolean;
   /** What happened, or why not, in the host's words. */
   message: string;
+  /** No answer came, so it may have been done: said as not known, never as not done. */
+  unknown?: boolean;
 }
 
 export interface FindOptions {
@@ -32,8 +34,6 @@ const SLOW_WAIT = 120_000;
 /** How far ahead of what the host has acknowledged an upload runs: the relay cuts off a host whose queue grows past 8 MB. */
 const UPLOAD_WINDOW = 1024 * 1024;
 const UPLOAD_CHUNK = 64 * 1024;
-/** The most the host sends of a file to look at (`VIEW_MAX` in the agent). */
-export const VIEW_MAX = 5 * 1024 * 1024;
 
 interface Waiting {
   resolve: (outcome: Outcome) => void;
@@ -45,7 +45,6 @@ interface Upload {
   sent: number;
   acked: number;
   started: boolean;
-  progress?: (sent: number, total: number) => void;
 }
 
 interface View {
@@ -96,7 +95,7 @@ export class HostFiles {
       const timer = setTimeout(() => {
         this.waiting.delete(id);
         this.uploads.delete(id);
-        resolve({ ok: false, message: "the host did not answer" });
+        resolve({ ok: false, message: "the host did not answer", unknown: true });
       }, wait);
       this.waiting.set(id, { resolve, timer });
       this.send(jsonFrame(Channel.Fs, TARGET_ALL, message(id)));
@@ -116,13 +115,13 @@ export class HostFiles {
   }
 
   /** A file written on the host, whole: sent a window at a time against its acknowledgements. */
-  put(path: string, data: Uint8Array, replace: boolean, progress?: (sent: number, total: number) => void): Promise<Outcome> {
+  put(path: string, data: Uint8Array, replace: boolean): Promise<Outcome> {
     let mine = 0;
     const done = this.ask((id) => {
       mine = id;
       return { t: "put", id, path, bytes: data.length, replace };
     }, SLOW_WAIT + data.length / 20);
-    this.uploads.set(mine, { data, sent: 0, acked: 0, started: false, progress });
+    this.uploads.set(mine, { data, sent: 0, acked: 0, started: false });
     return done.finally(() => this.uploads.delete(mine));
   }
 
@@ -134,7 +133,6 @@ export class HostFiles {
       this.send(streamFrame(Channel.Fs, id, upload.data.slice(upload.sent, end)));
       upload.sent = end;
     }
-    upload.progress?.(upload.sent, upload.data.length);
   }
 
   /** Every file's text, searched where the files are. An earlier search still running is given up. */
@@ -172,9 +170,22 @@ export class HostFiles {
     const wanted = this.views.shift();
     if (!wanted) return;
     const id = this.id();
-    const timer = setTimeout(() => this.endView(id, "the host did not answer"), ANSWER_WAIT);
-    this.viewing = { ...wanted, id, timer, stream: null, expected: 0, chunks: [], received: 0 };
+    this.viewing = { ...wanted, id, timer: this.viewWait(id), stream: null, expected: 0, chunks: [], received: 0 };
     this.send(jsonFrame(Channel.Fs, TARGET_ALL, { t: "bytes", id, path: wanted.path }));
+  }
+
+  /**
+   * How long the next of a view may take, from now: renewed at every piece.
+   * One wait for the whole of it gave up on a 5 MB picture that was arriving
+   * at 120 KB a second, saying that the host did not answer.
+   */
+  private viewWait(id: number) {
+    return setTimeout(() => this.endView(id, "the host did not answer"), ANSWER_WAIT);
+  }
+
+  private renewView(view: View) {
+    clearTimeout(view.timer);
+    view.timer = this.viewWait(view.id);
   }
 
   private endView(id: number, result: Uint8Array | string) {
@@ -232,6 +243,7 @@ export class HostFiles {
         if (!view || view.id !== msg.id) return true;
         view.stream = msg.stream;
         view.expected = msg.bytes;
+        this.renewView(view);
         if (msg.bytes === 0) this.endView(msg.id, new Uint8Array());
         return true;
       }
@@ -254,7 +266,7 @@ export class HostFiles {
         at += chunk.length;
       }
       this.endView(view.id, whole);
-    }
+    } else this.renewView(view);
     return true;
   }
 
@@ -266,7 +278,7 @@ export class HostFiles {
   lost(why: string) {
     for (const [id, waiting] of this.waiting) {
       clearTimeout(waiting.timer);
-      waiting.resolve({ ok: false, message: why });
+      waiting.resolve({ ok: false, message: why, unknown: true });
       this.waiting.delete(id);
     }
     this.uploads.clear();
@@ -275,9 +287,11 @@ export class HostFiles {
       find.reject(new Error(why));
       this.finds.delete(id);
     }
-    const viewing = this.viewing;
-    if (viewing) this.endView(viewing.id, why);
-    for (const view of this.views.splice(0)) view.resolve(why);
+    // The queue before the one being waited for: ending that one asks for the
+    // next, of a host that is not there.
+    const queued = this.views.splice(0);
+    if (this.viewing) this.endView(this.viewing.id, why);
+    for (const view of queued) view.resolve(why);
   }
 }
 

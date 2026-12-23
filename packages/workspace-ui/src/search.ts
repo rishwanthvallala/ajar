@@ -71,6 +71,12 @@ export class ProjectSearch {
   private generation = 0;
   private result: SearchResults | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  /** A search asked for and not yet answered. */
+  private running = false;
+  /** When what is searched first changed since the last search began. */
+  private changedAt: number | null = null;
+  /** What the results on screen were drawn from, so the same ones are left as they are. */
+  private drawn = "";
   private opened = false;
   private preparing = false;
   private applying = false;
@@ -110,7 +116,7 @@ export class ProjectSearch {
     for (const input of [this.query, this.mode, this.folder, this.matchCase, this.wholeWord]) {
       // A query's change event fires on blur, during a result's mousedown.
       // Redrawing then removes the button before its click can arrive.
-      input.addEventListener(input === this.query ? "input" : "change", () => this.invalidate(), { signal });
+      input.addEventListener(input === this.query ? "input" : "change", () => this.ask(), { signal });
     }
     // Capture before editor/terminal handlers, and only consume our exact shortcuts.
     window.addEventListener("keydown", (event) => {
@@ -146,28 +152,61 @@ export class ProjectSearch {
     this.mode.value = mode;
     this.ui.showSearch(true);
     this.query.focus(); this.query.select();
-    this.invalidate();
+    this.ask();
   }
 
   private close(): void {
     this.opened = false;
     this.generation++;
+    this.running = false; this.changedAt = null;
     if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
     this.ui.showSearch(false);
     if (this.previousFocus?.isConnected && this.previousFocus.getClientRects().length) this.previousFocus.focus();
     else this.ui.shell.el("side-toggle").focus();
   }
 
-  invalidate(): void {
+  /** The person asked for something else: what is on screen does not answer it. */
+  private ask(): void {
     if (!this.opened) return;
     this.generation++;
-    this.result = null;
-    this.paintControls();
+    this.running = false; this.changedAt = null;
+    this.nothing(this.query.value ? "Searching…" : `Type to search ${this.words.here}.`, !!this.query.value);
     if (this.timer) clearTimeout(this.timer);
-    this.results.replaceChildren();
-    this.status.textContent = this.query.value ? "Searching…" : `Type to search ${this.words.here}.`;
-    this.results.setAttribute("aria-busy", String(!!this.query.value));
     this.timer = setTimeout(() => this.run(), 150);
+  }
+
+  /**
+   * The files changed, or what may be done with them: searched again, with
+   * what was found left on screen, and the keyboard on it, until the new
+   * results are in. Emptied first, the list could not be used at all while
+   * somebody was typing in a file. After a pause in the changes, but at least
+   * once a second while they go on; and one search at a time, so one that is
+   * slower than the changes still ends.
+   */
+  invalidate(): void {
+    if (!this.opened) return;
+    this.paintControls();
+    this.changedAt ??= Date.now();
+    if (this.running) return;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.run(), Math.max(0, Math.min(150, this.changedAt + 1000 - Date.now())));
+  }
+
+  /** No results, and why. The keyboard, if it was on one, goes back to the query. */
+  private nothing(why: string, busy = false): void {
+    if (this.results.contains(document.activeElement)) this.query.focus();
+    this.result = null; this.drawn = "";
+    this.results.replaceChildren();
+    this.status.textContent = why;
+    this.results.setAttribute("aria-busy", String(busy));
+    this.paintControls();
+  }
+
+  /** The search under way has ended; the files changed during it, so there is another. */
+  private ended(): void {
+    this.running = false;
+    if (this.changedAt !== null) this.invalidate();
   }
 
   private options(): SearchOptions {
@@ -180,42 +219,38 @@ export class ProjectSearch {
     this.matching.hidden = !content;
     this.replaceDetails.hidden = !content || !this.hooks.canReplace();
     this.preview.disabled = this.preparing || this.applying || !this.result || this.result.truncated || !this.result.groups.length || !this.hooks.canReplace();
+    for (const b of this.results.querySelectorAll<HTMLButtonElement>(".search-file-head button")) b.disabled = this.preparing || !!this.result?.truncated;
   }
 
   private run(): void {
     this.timer = null;
+    this.changedAt = null;
     if (!this.opened) return;
+    const generation = ++this.generation;
     const selected = this.folder.value;
     const folders = this.hooks.folders();
     this.folder.replaceChildren(new Option(this.words.whole, ""), ...folders.map((p) => new Option(p, p)));
     if (selected && !folders.includes(selected)) this.folder.append(new Option(`${selected} (unavailable)`, selected));
     this.folder.value = selected;
-    if (selected && !folders.includes(selected)) {
-      this.status.textContent = "This folder is no longer available. Choose another folder.";
-      this.results.setAttribute("aria-busy", "false"); return;
-    }
+    if (selected && !folders.includes(selected)) return this.nothing("This folder is no longer available. Choose another folder.");
     if (!this.query.value || /[\r\n]/.test(this.query.value)) {
-      this.status.textContent = this.query.value ? "Search for text on a single line." : `Type to search ${this.words.here}.`;
-      this.results.setAttribute("aria-busy", "false"); return;
+      return this.nothing(this.query.value ? "Search for text on a single line." : `Type to search ${this.words.here}.`);
     }
     if (this.mode.value === "contents") {
       const why = this.hooks.unavailable?.() ?? null;
-      if (why) {
-        this.status.textContent = why;
-        this.results.setAttribute("aria-busy", "false"); return;
-      }
+      if (why) return this.nothing(why);
       if (this.hooks.find) {
         // Found where the files are, and what is found shown as the
         // worker's would be. An answer to a search since overtaken is not one.
-        const generation = this.generation;
+        this.running = true;
         this.hooks.find(this.options()).then((found) => {
           if (!this.opened || generation !== this.generation) return;
           this.result = { generation, ...found };
           this.render();
         }, (e: Error) => {
           if (!this.opened || generation !== this.generation) return;
-          this.status.textContent = `Search did not finish: ${e.message}`;
-          this.results.setAttribute("aria-busy", "false"); this.paintControls();
+          this.nothing(`Search did not finish: ${e.message}`);
+          this.ended();
         });
         return;
       }
@@ -242,15 +277,16 @@ export class ProjectSearch {
       }
       const removed = [...this.indexed.keys()].filter((p) => !next.has(p));
       this.indexed = next;
-      const request: SearchRequest = { generation: this.generation, updates, removed, options: this.options() };
+      const request: SearchRequest = { generation, updates, removed, options: this.options() };
+      this.running = true;
       this.worker.postMessage(request);
     } catch { this.workerFailed(); }
   }
 
   private workerFailed(): void {
-    this.worker?.terminate(); this.worker = null; this.indexed.clear(); this.result = null;
-    this.status.textContent = "Search could not start. Change the query to try again.";
-    this.results.setAttribute("aria-busy", "false"); this.paintControls();
+    this.worker?.terminate(); this.worker = null; this.indexed.clear();
+    this.running = false;
+    this.nothing("Search could not start. Change the query to try again.");
   }
 
   private render(): void {
@@ -260,14 +296,22 @@ export class ProjectSearch {
     const fileCount = `${result.groups.length} ${result.groups.length === 1 ? "file" : "files"}`;
     this.status.textContent = count ? `${count}${result.truncated ? "+" : ""} ${names ? `${count === 1 ? "file" : "files"}.` : `${count === 1 ? "match" : "matches"} in ${fileCount}.`}${result.truncated ? " Results limited to 5,000. Narrow your search to replace." : ""}` : "No results.";
     this.results.setAttribute("aria-busy", "false");
+    const canReplace = this.hooks.canReplace();
+    // The same again, after a change somewhere else: nothing to redraw.
+    const drawing = JSON.stringify([names, canReplace, result.groups.map((g) => [g.path, g.matches])]);
+    if (drawing === this.drawn) { this.paintControls(); return this.ended(); }
+    this.drawn = drawing;
+    const at = document.activeElement;
+    const held = at instanceof HTMLElement && this.results.contains(at) ? { key: at.dataset.at, index: this.targets().indexOf(at) } : null;
+    const scrolled = [this.ui.searchHost.scrollTop, this.results.scrollTop] as const;
     this.results.replaceChildren();
     for (const group of result.groups) {
       const section = el("section", { className: "search-group" });
       if (!names) {
         const head = el("div", { className: "search-file-head" }, el("strong", {}, `${group.path} (${group.matches.length})`));
-        if (this.hooks.canReplace()) {
+        if (canReplace) {
           const preview = button("Replace…", { onClick: () => void this.prepare(group.path) });
-          preview.disabled = result.truncated || this.preparing;
+          preview.dataset.at = group.path;
           head.append(preview);
         }
         section.append(head);
@@ -275,6 +319,7 @@ export class ProjectSearch {
       for (const match of group.matches) {
         const b = el("button", { type: "button", className: "search-hit" });
         b.title = names ? group.path : `${group.path}:${match.line}:${match.column}`;
+        b.dataset.at = `${b.title}:`;
         b.setAttribute("aria-label", names ? group.path : `${group.path}, line ${match.line}, column ${match.column}: ${match.before}${match.hit}${match.after}`);
         if (!names) b.append(el("span", { className: "search-line" }, String(match.line)));
         const snippet = el("span", { className: "search-snippet" }, match.before, el("mark", {}, match.hit), match.after);
@@ -287,6 +332,18 @@ export class ProjectSearch {
       this.results.append(section);
     }
     this.paintControls();
+    if (held) {
+      // The same result; or, that one gone, the one in its place.
+      const targets = this.targets();
+      (targets.find((t) => t.dataset.at === held.key) ?? targets[Math.min(held.index, targets.length - 1)] ?? this.query).focus({ preventScroll: true });
+    }
+    [this.ui.searchHost.scrollTop, this.results.scrollTop] = scrolled;
+    this.ended();
+  }
+
+  /** What in the results the keyboard can be on. */
+  private targets(): HTMLElement[] {
+    return [...this.results.querySelectorAll<HTMLElement>("button")];
   }
 
   private async prepare(path?: string): Promise<void> {
@@ -296,7 +353,6 @@ export class ProjectSearch {
       const file = this.indexed.get(g.path);
       return file?.text !== undefined && file.revision === g.revision ? [{ path: g.path, before: file.text, matches: g.matches }] : [];
     });
-    if (!held.length && !this.hooks.texts) return;
     this.preparing = true; this.paintControls();
     try {
       let files = held;
@@ -308,6 +364,9 @@ export class ProjectSearch {
       }
       const plan = await this.hooks.prepare(files, this.replacement.value);
       if (this.events.signal.aborted) return;
+      // Found, and not among them: said, or a replacement would look whole that is not.
+      const why = this.hooks.texts ? "its text could not be read" : "changed since it was searched";
+      for (const g of groups) if (!files.some((f) => f.path === g.path)) plan.skipped.push(`${g.path} (${why})`);
       const { dialog, body } = modal("Preview replacements", `Changes apply to ${this.words.everyone}.`, "search-preview");
       this.dialog = dialog;
       const count = plan.files.reduce((n, f) => n + f.matches.length, 0);

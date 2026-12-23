@@ -30,6 +30,11 @@ const TYPES = {
   ".wasm": "application/wasm", ".webc": "application/webc", ".js": "text/javascript", ".mjs": "text/javascript",
 };
 
+// The runtime held back, to look at a page whose runtime is on its way for as
+// long as it takes to look. Not against a deployment.
+let release = () => {}, held = null;
+const hold = () => { held = new Promise((r) => { release = () => { held = null; r(); }; }); };
+
 const server = createServer(async (req, res) => {
   res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
   res.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
@@ -39,6 +44,7 @@ const server = createServer(async (req, res) => {
     res.setHeader("Content-Type", "application/json");
     return res.end(req.method === "PUT" ? JSON.stringify({ seq: 1 }) : JSON.stringify({ exists: false, seq: 0, files: {} }));
   }
+  if (held && path.startsWith("/vendor/wasmer/")) await held;
   if (path === "/sw.js") res.setHeader("Service-Worker-Allowed", "/");
   try {
     const file = join(ROOT, path);
@@ -108,7 +114,51 @@ async function keys(name, setup, sequence, want) {
   await settle();
 }
 
+const known = (path) => page.evaluate((p) => window.__pad.known().includes(p), path);
+const button = () => page.evaluate(() => document.querySelector("#run span").textContent);
+const status = () => page.evaluate(() => document.getElementById("status").textContent);
+/** A page whose runtime does not come until `release`. */
+async function early() {
+  hold();
+  await page.goto(`${ORIGIN}/`, { waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => window.__pad, null, { timeout: 60_000 });
+  await page.waitForFunction(() => window.monaco?.editor.getEditors()[0]?.getValue(), null, { timeout: 60_000 });
+  await page.click("#terminal");
+}
+
 try {
+  // ---- before there is a shell ----
+  // Ctrl-C and Stop reached only what the shell already had. During the
+  // seconds a first visit waits they printed `^C`, and the line ran anyway.
+  if (!LIVE) {
+    await early();
+    await type("echo x > stopped-line.txt"); await press("Enter"); await settle();
+    expect("a line waits for the runtime", await page.evaluate(() => window.__pad.shellBusy()));
+    await press("Control+c");
+    expect("ctrl-c while it does gives the prompt back", await page.waitForFunction(() => !window.__pad.shellBusy(), null, { timeout: 3000 }).then(() => true, () => false));
+    await type(`python -c "print('got', input())"`); await press("Enter"); await settle();
+    await type("typed-early"); await press("Enter");
+    release();
+    expect("what is typed before the runtime is there reaches the program", await shown("got typed-early", 60_000), (await rows()).filter(Boolean).slice(-3).join(" | "));
+    await idle();
+    await run("ls stopped-line.txt");
+    expect("…and the line that was stopped never ran", !(await known("stopped-line.txt")) && (await rows()).some((l) => l.includes("No such file")), (await rows()).filter(Boolean).slice(-2).join(" | "));
+
+    await early();
+    await page.evaluate(() => window.monaco.editor.getEditors()[0].setValue("open('run-was-stopped.txt', 'w').close()\n"));
+    await page.click("#run"); await settle(700);
+    expect("Run is Stop from the moment it is pressed", (await button()) === "Stop", await button());
+    await page.click("#run"); await settle();
+    expect("…and stops there", (await button()) === "Run" && (await status()) === "stopped", `${await button()}, ${await status()}`);
+    // Closed while its shell is still to come.
+    await page.click("#new-terminal"); await settle();
+    await type("echo x > closed-terminal.txt"); await press("Enter"); await settle();
+    await page.click("[aria-label=\"Close terminal 2\"]"); await settle();
+    release();
+    await page.click("#terminal"); await run("sleep 1; ls run-was-stopped.txt closed-terminal.txt");
+    expect("…so the program does not run, nor a closed terminal's line", (await rows()).filter((l) => l.includes("No such file")).length === 2, (await rows()).filter(Boolean).slice(-3).join(" | "));
+  }
+
   await page.goto(`${ORIGIN}/`, { waitUntil: "domcontentloaded" });
   await page.waitForFunction(() => window.__pad, null, { timeout: 60_000 });
   await page.click("#terminal");
@@ -177,6 +227,27 @@ try {
   await run("cd sub");
   await keys("completion follows cd", "cat inn", ["Tab"], "$ cat inner-file.txt");
   await run("cd ..");
+  await run("touch 'my file.txt'");
+  await keys("Tab completes a name with a space, escaped", "cat my\\ f", ["Tab"], "$ cat my\\ file.txt");
+  await keys("…and quoted", "cat 'my f", ["Tab"], "$ cat my\\ file.txt");
+  await run("mkdir ~/in-the-home-folder");
+  await keys("…and a folder in the home one, with a slash", "ls ~/in-the-h", ["Tab"], "$ ls ~/in-the-home-folder/");
+  await run("rmdir ~/in-the-home-folder");
+  // Pressed before bash had answered, Enter ran the half-typed word, or was
+  // refused by a shell that was still being asked about it.
+  await page.keyboard.type("echo completion-t"); await press("Tab"); await press("Enter");
+  expect("Enter straight after Tab waits for the name", await shown("completion-target.txt"), (await rows()).filter(Boolean).slice(-3).join(" | "));
+  await idle(); await settle();
+
+  // ---- characters wider than one ----
+  await keys("Backspace takes a whole emoji", "echo a🙂b", ["ArrowLeft", "Backspace"], "$ echo ab");
+  await keys("…and an arrow goes past one", "echo 👩‍💻b", ["ArrowLeft", "ArrowLeft", "text:x"], "$ echo x👩‍💻b");
+  await run("clear");
+  await type(`echo ${"日".repeat(100)}`);
+  for (let i = 0; i < 5; i++) await press("Backspace");
+  await settle();
+  expect("a line of wide characters that wraps leaves no copies of itself", (await rows()).filter((l) => l.startsWith("$ echo")).length === 1, `${(await rows()).filter((l) => l.startsWith("$ echo")).length} copies`);
+  await press("Control+c"); await settle();
 
   // ---- search ----
   await run("echo needle-in-history");
@@ -233,6 +304,47 @@ try {
   await run("echo after-interrupt");
   expect("…and the shell carries on", await shown("after-interrupt"));
 
+  // ---- typed while something runs ----
+  // Without Enter, and read by nothing: it stayed in the shell's input. The
+  // next command, at once, went after it there and ran nothing; a moment
+  // later it went first, and what was typed under it came out as `lsecho`.
+  await type("sleep 1"); await press("Enter"); await settle(300);
+  await type("ls"); await idle(); await settle(50);
+  expect("what is typed ahead without Enter is on the next prompt", (await promptLine()) === "$ ls", await promptLine());
+  await settle(1500); await press("Control+u");
+  await type("sleep 1"); await press("Enter"); await settle(300);
+  await type("echo typed-under"); await press("Enter");
+  expect("…and in front of nothing typed later", await shown("typed-under"), (await rows()).filter(Boolean).slice(-2).join(" | "));
+  await idle();
+  await type("sleep 1"); await press("Enter"); await settle(300); await type("ls");
+  await page.waitForFunction(() => !window.__pad.shellBusy(), null, { polling: 5 });
+  await paste("\x15echo after-leftover\n");
+  expect("…and does not swallow a command that comes at once", await shown("after-leftover"), (await rows()).filter(Boolean).slice(-2).join(" | "));
+  await idle();
+  await paste("sleep 1\necho pasted-after\n"); await settle(400);
+  await type("ls"); await shown("pasted-after"); await idle(); await settle();
+  expect("…nor a paste's next line", (await shown("pasted-after")) && (await promptLine()) === "$ ls", (await rows()).filter(Boolean).slice(-3).join(" | "));
+  await press("Control+c"); await settle();
+  // With Enter, the shell runs it next. What it made was not saved until
+  // some later command was run.
+  await type("sleep 1"); await press("Enter"); await settle(300);
+  await type("echo x > typed-ahead.txt"); await press("Enter");
+  expect("what a line typed ahead makes is saved, with no other command", await page.waitForFunction(() => window.__pad.known().includes("typed-ahead.txt"), null, { timeout: 8000 }).then(() => true, () => false));
+  await idle();
+  await type("sleep 1"); await press("Enter"); await settle(300);
+  await type("cat"); await press("Enter"); await settle(1500);
+  await type("for-cat"); await press("Enter"); await settle();
+  expect("a program typed ahead is given what is typed to it", (await rows()).filter((l) => l === "for-cat").length === 2 && !(await rows()).some((l) => l.includes("__pad") || l.includes("^U")), (await rows()).filter(Boolean).slice(-3).join(" | "));
+  await press("Control+c"); await idle(); await settle();
+
+  // ---- more than can be drawn as it comes ----
+  // At 50 MB undrawn xterm throws, and the reading of the shell ended there.
+  await run("clear");
+  await type(`yes ${"0123456789".repeat(9)} | head -c 70000000; echo; echo after-a-burst`); await press("Enter");
+  expect("70 MB of output ends in a prompt", await shown("after-a-burst", 90_000), (await rows()).filter(Boolean).slice(-2).join(" | "));
+  await idle(); await run("echo and-the-next");
+  expect("…and the shell carries on", await shown("and-the-next"));
+
   // ---- errors ----
   // What a program writes to stderr is on the screen, in order with what it
   // writes to stdout. Until 27 September none of it was: the SDK's terminal
@@ -272,6 +384,17 @@ try {
   await page.waitForFunction(() => /exit 1/.test(document.querySelector("#terminal .xterm-rows")?.innerText ?? ""), null, { timeout: 60_000 }).catch(() => {});
   await idle();
   expect("Run shows a syntax error's message", (await rows()).some((l) => l.includes("SyntaxError")), (await rows()).filter(Boolean).slice(-3).join(" | "));
+
+  // ---- Run, as a command ends ----
+  // With text left over, which would have been in front of what Run writes.
+  await run("clear");
+  await page.evaluate(() => window.monaco.editor.getEditors()[0].setValue("print('from-' + 'run')\n"));
+  await page.click("#terminal");
+  await type("sleep 1"); await press("Enter"); await settle(300); await type("ls");
+  await page.waitForFunction(() => document.querySelector("#run span").textContent === "Run" && (document.querySelector("#run").click(), true), null, { polling: 5 });
+  expect("Run pressed as a command ends runs, whatever was typed under it", await shown("from-run", 30_000), (await rows()).filter(Boolean).slice(-3).join(" | "));
+  await idle(); await settle();
+  expect("…which is still at the prompt after", (await promptLine()) === "$ ls", await promptLine());
 } catch (e) {
   fail("the run completed", String(e.message).split("\n")[0]);
 } finally {

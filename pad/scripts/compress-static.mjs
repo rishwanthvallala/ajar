@@ -12,12 +12,12 @@
 // server would per request — brotli at its highest setting, about 30% under
 // gzip at nginx's level for the page's scripts — and costs once, at the
 // deploy, not on every visit. A copy newer than its file is kept.
-import { createReadStream, createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream, realpathSync } from "node:fs";
 import { readdir, rename, rm, stat } from "node:fs/promises";
 import { cpus } from "node:os";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { constants, createBrotliCompress, createGzip } from "node:zlib";
 
 const COMPRESSIBLE = /\.(js|mjs|css|wasm|ttf|otf|svg|json|html|txt|map)$/;
@@ -84,7 +84,9 @@ export async function compressAll(dist = DIST) {
   return { files: todo.length, made, raw, brotli };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// By the file itself: a space in the path, or a link on the way to it, made
+// the two differ, and this did nothing and said nothing.
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const started = Date.now();
   const { files: n, made, raw, brotli } = await compressAll();
   console.log(`  ${n} files compressed as stored (${made} new): ${(raw / 1048576).toFixed(1)} MB → ${(brotli / 1048576).toFixed(1)} MB brotli, ${((Date.now() - started) / 1000).toFixed(0)} s`);

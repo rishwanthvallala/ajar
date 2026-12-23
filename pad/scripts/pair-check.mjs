@@ -234,10 +234,24 @@ try {
       for (const ws of window.__sockets) ws.close();
     });
     await wait(a, 2000);
+    // Its save waits until B has the file. Left to land when it would, it was
+    // a race between half a second and a page's whole start, and on a slow
+    // machine B opened with A's line already in it: another case than this.
+    await a.evaluate(() => {
+      const real = window.fetch;
+      let open;
+      const gate = new Promise((go) => { open = go; });
+      window.fetch = async (what, how) => {
+        if (how?.method === "PUT") await gate;
+        return real(what, how);
+      };
+      window.__letSave = () => { window.fetch = real; open(); };
+    });
     await caretAt(a, 3, 1);
     await a.keyboard.type("three\n");
     const b = await place(name, "B");
     await b.waitForFunction(() => window.__pad.text("main.py") === "one\ntwo\n", null, { timeout: 15_000 });
+    await a.evaluate(() => window.__letSave());
     await caretAt(b, 1, 1);
     await b.keyboard.type("B");
     await wait(b, 1500);
@@ -748,23 +762,18 @@ try {
     const name = `pair-orphan-${Date.now().toString(36)}`;
     await fetch(`${ORIGIN}/api/pad/${name}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ writes: [{ path: "notes.txt", content: "one\n" }, { path: "mine.txt", content: "one\n" }, { path: "other.txt", content: "x\n" }] }) });
     const [a, b] = await pair(name);
-    for (const page of [a, b]) page.on("dialog", (d) => void d.accept());
     const openIn = async (page, path) => {
       await page.locator(`#files .row.file[data-path="${path}"]`).click();
       await page.waitForFunction((p) => window.__pad.active() === p, path, { timeout: 10_000 });
       await wait(page, 500);
     };
-    // Until the store has let go of it, however long that takes. Deleting
-    // waits for the page's runtime (App.deleteFile), and here a three-second
-    // wait stood for "removed": in CI the runtime comes from a CDN, and on 3
-    // December the second place's was still arriving — the file was not
-    // removed yet, the page that was to keep its typing saved it instead
-    // once its saves were let through, and two lines failed for a deletion
-    // that happened after they had looked. The line before them had passed
-    // the same way: nothing kept, of a file nothing had removed.
+    // Until the store has let go of it, however long that takes: a
+    // three-second wait stood for "removed" until 3 December, and two lines
+    // failed in CI for a deletion that happened after they had looked.
     const remove = async (page, path) => {
       await page.hover(`#files .file-row:has(.row.file[data-path="${path}"])`);
       await page.locator(`#files button[aria-label="Delete ${path}"]`).click();
+      await page.locator("dialog.modal-confirm[open]").getByRole("button", { name: "Delete", exact: true }).click();
       for (let i = 0; i < 480; i++) {
         if (!(path in (await (await fetch(`${ORIGIN}/api/pad/${name}`)).json()).files)) return;
         await wait(page, 250);

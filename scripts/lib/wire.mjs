@@ -685,14 +685,22 @@ export function fail(msg) {
   console.error(`\n  FAIL  ${msg}\n`);
 }
 
+/** The end of a suite: its headline, or every failure. No headline is a suite that stopped short, and so one too. */
 export function finish(procs, headline) {
   procs.killAll();
+  if (!headline && !failed) fail("the suite ended early, and did not say why");
   if (failed) {
     console.error(`\n  failed:`);
     for (const f of failures) console.error(`    FAIL  ${f}`);
     console.error(`  ${failures.length} failed\n`);
-    process.exit(1);
+  } else {
+    console.log(`\n  ${headline}\n`);
   }
-  console.log(`\n  ${headline}\n`);
-  process.exit(0);
+  // Not at once: each suite takes its folder away in a `.finally` after this,
+  // which an exit here never let run, and 543 of them were in one machine's
+  // temp directory. What falls over meanwhile, everything having been killed,
+  // is not a result.
+  const code = failed ? 1 : 0;
+  for (const late of ["uncaughtException", "unhandledRejection"]) process.on(late, () => {});
+  setTimeout(() => process.exit(code), 300);
 }

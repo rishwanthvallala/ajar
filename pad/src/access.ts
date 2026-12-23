@@ -255,7 +255,7 @@ export function forgetCode(name: string): void {
  * Forget every pad's code — signing out. On a shared computer the next person
  * should not walk into the pads the last one was given links to.
  */
-export function forgetAllCodes(): void {
+function forgetAllCodes(): void {
   held = new Map();
   try {
     for (const key of Object.keys(localStorage)) if (key.startsWith("pad.code.")) localStorage.removeItem(key);
@@ -367,20 +367,11 @@ export function resetLink(pad: PadInfo, role: "viewer" | "editor"): Promise<Link
   return account.newLink(pad.name, role, true);
 }
 
-/** The words a setting is shown as, everywhere. */
-export const VIEW_LABEL: Record<View, string> = {
-  link: "Anyone with the link",
-  code: "Only people with a view link",
-  owner: "Only you",
-};
-export const EDIT_LABEL: Record<Edit, string> = {
-  code: "Anyone with an edit link",
-  owner: "Only you",
-};
-
 export function size(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  const gb = bytes / 1024 ** 3;
+  if (gb >= 1 && Number.isInteger(gb)) return `${gb} GB`;
   const mb = bytes / (1024 * 1024);
   return `${Number.isInteger(mb) || mb >= 10 ? Math.round(mb) : mb.toFixed(1)} MB`;
 }

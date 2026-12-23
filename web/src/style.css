@@ -5,8 +5,6 @@
      default font was getting 11px regardless. */
   --fs-xs: 0.69rem;
   --fs-sm: 0.75rem;
-  --fs-md: 0.8125rem;
-  --fs-lg: 0.875rem;
 
   /* One row height, read by the tree's virtualisation too — see tree.ts.
      It used to be written twice, in px here and as a constant there, which
@@ -17,10 +15,6 @@
      length, so it is read from here once and passed in — otherwise the chrome
      scales with the reader's font setting and the code does not. */
   --code-size: 0.8125rem;
-
-  /* How much of the main column the file viewer gets. Dragged by the
-     splitter, remembered per browser. */
-  --split: 45%;
 }
 
 * { box-sizing: border-box; }
@@ -179,7 +173,7 @@ form {
   font: inherit;
   padding: 9px 12px;
   /* 3:1 against the page, which a field's outline needs to be found. */
-  border: 1px solid color-mix(in srgb, var(--ink) 38%, var(--surface));
+  border: 1px solid var(--field-line);
   border-radius: 5px;
   background: var(--surface);
   color: var(--ink);
@@ -284,13 +278,6 @@ button:disabled { opacity: 0.45; cursor: default; }
   overflow: hidden;
 }
 
-/* Collapsed by choice, or because the window is too narrow to be worth it.
-   Either way it is a toggle, never a disappearance: the old rule hid the
-   file tree outright below 720px, which is what a laptop at 200% zoom is,
-   and left no way to get it back. */
-.body.no-sidebar { grid-template-columns: 0 minmax(0, 1fr); }
-.body.no-sidebar > #sidebar { display: none; }
-
 #sidebar {
   display: grid;
   grid-template-rows: auto 1fr;
@@ -308,14 +295,9 @@ button:disabled { opacity: 0.45; cursor: default; }
 
 .main {
   display: grid;
-  /* viewer · splitter · terminals. A fixed half each meant that on a short
-     window — or a zoomed one — both panes were too small to use and there
-     was nothing to do about it. */
-  grid-template-rows: minmax(0, var(--split)) auto minmax(4rem, 1fr);
   min-height: 0;
   overflow: hidden;
 }
-.main:has(.viewer[hidden]) { grid-template-rows: 0 0 minmax(0, 1fr); }
 
 /* Placed explicitly rather than auto-flowed.
  *
@@ -401,16 +383,6 @@ button:disabled { opacity: 0.45; cursor: default; }
   background: var(--surface);
   font-size: var(--fs-sm);
 }
-
-.workspace-head strong {
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 3rem;
-}
-
-.spacer { flex: 1; }
 
 .side-toggle {
   background: transparent;
@@ -514,8 +486,6 @@ button:disabled { opacity: 0.45; cursor: default; }
 }
 .new:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); }
 
-.tabs-spacer { flex: 1; }
-
 .split {
   background: transparent;
   border: 1px solid var(--rule);
@@ -525,7 +495,6 @@ button:disabled { opacity: 0.45; cursor: default; }
   line-height: 1;
 }
 .split:hover { color: var(--ink); }
-.split.on { color: var(--accent); border-color: var(--accent); }
 
 .terms { display: flex; min-height: 0; overflow: hidden; }
 
@@ -563,6 +532,8 @@ button:disabled { opacity: 0.45; cursor: default; }
 .term, .term .xterm-viewport { background-color: var(--surface) !important; }
 
 .tab.shown { color: var(--ink-2); background: var(--surface-2); }
+/* One somebody else has opened, until it is looked at here. */
+.tab-new { padding: 0 0.35rem; border-radius: 99px; background: var(--accent); color: var(--on-accent); font-size: 0.625rem; font-weight: 600; line-height: 1.5; }
 
 .empty {
   display: flex;
@@ -613,7 +584,10 @@ button:disabled { opacity: 0.45; cursor: default; }
 .people-count { display: none; font-size: 0.75rem; color: var(--muted); align-self: center; white-space: nowrap; }
 .shell.narrow .person { padding: 0.25rem 0.1rem; }
 .shell.narrow .person-name, .shell.narrow .person-tag { display: none; }
-.shell.narrow .people-count { display: inline; }
+/* The count kept in sight at the end of however many dots there are room for:
+   cut at the row's edge, "2 here" was "2 h". */
+.shell.narrow .people { min-width: 3.75rem; }
+.shell.narrow .people-count { display: inline-flex; align-items: center; align-self: stretch; flex: none; position: sticky; right: -2px; padding: 0 2px 0 0.25rem; background: var(--surface); }
 
 .landing-head { position: relative; }
 .landing-foot a, .help-home { color: var(--accent); }

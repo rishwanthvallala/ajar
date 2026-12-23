@@ -21,6 +21,7 @@ import { imageType } from "@ajar/workspace-ui/images";
 import { canDrop, folderOf, nameProblem, pathFor, type Taken } from "@ajar/workspace-ui/names";
 import { TREE_ICONS as ICONS } from "@ajar/workspace-ui/tree-icons";
 import { carriesFiles } from "@ajar/workspace-ui/uploads";
+import { unkept } from "./sync";
 
 export { canDrop, nameProblem, pathFor, type Taken } from "@ajar/workspace-ui/names";
 
@@ -327,7 +328,7 @@ export class FileTree {
     if (!typed) return { path: "", problem: null };
     const path = pathFor(typed, n.folder);
     const from = n.from === null ? null : { path: n.from, folder: n.kind === "folder" };
-    return { path, problem: nameProblem(path, this.taken(), from) };
+    return { path, problem: nameProblem(path, this.taken(), from) ?? unkept(path, n.kind === "folder") };
   }
 
   private showProblem(): void {
@@ -336,7 +337,9 @@ export class FileTree {
     if (!n) return;
     n.problem.textContent = problem ?? "";
     n.problem.hidden = problem === null;
-    n.input.toggleAttribute("aria-invalid", problem !== null);
+    // "true" in words: the attribute alone, empty, means it is not.
+    if (problem !== null) n.input.setAttribute("aria-invalid", "true");
+    else n.input.removeAttribute("aria-invalid");
   }
 
   /**

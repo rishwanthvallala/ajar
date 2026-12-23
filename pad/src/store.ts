@@ -18,7 +18,6 @@ export interface StoredFile {
   hash?: string;
 }
 
-/** One kept version of a pad: when, how many files, how big. */
 /** What Run last printed in a pad: the file, the command, how it ended, when, and its output. */
 export interface LastRun {
   path: string;
@@ -28,6 +27,7 @@ export interface LastRun {
   output: string;
 }
 
+/** One kept version of a pad: when, how many files, how big. */
 export interface Version {
   id: number;
   at_ms: number;
@@ -88,7 +88,7 @@ export async function storedHash(text: string): Promise<string> {
  * whatever a pad holds. A pad holds 200 MiB since 29 October, so an upload, a
  * copy or one large file goes in several requests.
  */
-export const REQUEST_BYTES = 24 * 1024 * 1024;
+const REQUEST_BYTES = 24 * 1024 * 1024;
 
 /**
  * One request of a write. `follows` says its one change goes on from what the
@@ -252,6 +252,9 @@ export function plan(changes: Change[], max = REQUEST_BYTES): Step[] {
 }
 
 export class StoreError extends Error {
+  /** The file a write in several requests stopped inside, as far as it got, and that much of it by its hash. */
+  partly: { path: string; base: string } | null = null;
+
   constructor(
     readonly status: number,
     message: string,
@@ -282,14 +285,15 @@ export class StoreError extends Error {
 
 async function refuse(res: Response): Promise<never> {
   const body = await res.text().catch(() => "");
-  // A proxy's answer while the relay is away is not something to repeat.
-  if (res.status >= 502 && res.status <= 504) throw new StoreError(res.status, "can't reach the server right now — trying again");
+  // A proxy's answer while the relay is away is not something to repeat. Nor
+  // is that anything is trying again: only who asked knows whether it is.
+  if (res.status >= 502 && res.status <= 504) throw new StoreError(res.status, "can't reach the server right now");
   throw new StoreError(res.status, body || `the server said ${res.status}`);
 }
 
-/** fetch, with a dropped connection as a StoreError like any other refusal. */
 /**
- * With a deadline for the answer to start. A request that never answered held
+ * fetch, with a dropped connection as a StoreError like any other refusal, and
+ * with a deadline for the answer to start. A request that never answered held
  * the page's write queue for good: every save and every command's publish
  * after it waited behind it, and a file a command made never reached the tree
  * — once, against production, on 5 October. Out of time, it fails like a lost
@@ -301,7 +305,7 @@ async function request(url: string, init: RequestInit, deadline: number): Promis
   const failed = () =>
     new StoreError(
       0,
-      controller.signal.aborted ? "the server did not answer in time" : "can't reach the server right now — check your connection",
+      controller.signal.aborted ? "the server did not answer in time" : "can't reach the server right now: check your connection",
     );
   try {
     const res = await fetch(url, { ...init, signal: controller.signal });
@@ -345,10 +349,6 @@ function filledIn(pad: Pad, had: Pad["files"]): Pad | null {
 
 export class Store {
   /**
-   * `code` is the pad link's code, if this browser holds one: sent with every
-   * request, because the server decides who may read and write.
-   */
-  /**
    * Whether this relay takes edits rather than whole files. Learnt from its
    * answers, which carry hashes when it does: one from before would read an
    * edit's `content: null` as deleting the file.
@@ -391,6 +391,10 @@ export class Store {
 
   constructor(
     private readonly base = "",
+    /**
+     * The pad link's code, if this browser holds one: sent with every
+     * request, because the server decides who may read and write.
+     */
     private readonly code: (name: string) => string | null = () => null,
     /** How long the server has to start answering. A write gets more for its size. */
     private readonly deadline = 30_000,
@@ -488,17 +492,15 @@ export class Store {
   }
 
   /**
-   * Apply changes and return the new sequence number. `leaving` is a save
-   * made as the page goes away, which the browser lets finish after it has
-   * gone — up to 64 KB of them, so a bigger one is sent as usual and may not.
-   */
-  /**
    * Apply changes, and return the sequence the pad reached. A write bigger
    * than one request — an upload, a copy, a large file — goes in several, in
    * order; if one fails, those before it have landed, and a file sent in
-   * parts may hold only the first of them until it is saved again. `sent` is
-   * told as each of several goes — how many have, of how many — so that an
-   * upload on a slow line is seen to be moving.
+   * parts may hold only the first of them until it is saved again, which the
+   * error says (`StoreError.partly`). `sent` is told as each of several goes
+   * — how many have, of how many — so that an upload on a slow line is seen
+   * to be moving. `leaving` is a save made as the page goes away, which the
+   * browser lets finish after it has gone — up to 64 KB of them, so a bigger
+   * one is sent as usual and may not.
    */
   async write(name: string, changes: Change[], leaving = false, sent?: (done: number, of: number) => void): Promise<number> {
     let seq = 0;
@@ -513,7 +515,13 @@ export class Store {
         if (!base) throw new StoreError(0, "the relay did not say what it stored, so the rest of the file cannot follow");
         batch = [{ ...next, base }];
       }
-      ({ seq, hashes } = await this.writeOnce(name, batch, leaving));
+      try {
+        ({ seq, hashes } = await this.writeOnce(name, batch, leaving));
+      } catch (e) {
+        const base = batch[0]?.base;
+        if (step.follows && next && base && e instanceof StoreError) e.partly = { path: next.path, base };
+        throw e;
+      }
     }
     return seq;
   }
@@ -541,12 +549,16 @@ export class Store {
 }
 
 /**
- * A name for a folder nobody asked to name.
+ * A name for a folder nobody asked to name: two words and six characters.
  *
- * Three short words beat a random string for the same reason session links use
- * them: this ends up in a message, and occasionally read aloud. The server's
- * own rule is lowercase letters, digits and dashes, which this satisfies by
- * construction.
+ * The words are to know it by, in a list of tabs or read aloud; the characters
+ * are what keeps it. A pad nobody owns is open to whoever has its name, and
+ * until 23 December the last part was a number of four digits: five million
+ * names in all, which a program can go through. These are 24 × 24 × 30^6, about
+ * 39 bits, as the relay's three words are — minted here all the same, so that
+ * a new pad waits for no answer. No 0, 1, i, l, o or u, which are misread for
+ * another. The server's own rule is lowercase letters, digits and dashes,
+ * which this satisfies by construction.
  */
 const ADJECTIVES = [
   "amber", "brisk", "candid", "dusky", "eager", "fluent", "gentle", "hazel",
@@ -559,11 +571,17 @@ const NOUNS = [
   "hollow", "inlet", "juniper", "lagoon", "marsh", "notch", "orchard", "ridge",
 ];
 
+const NAME_CHARACTERS = "23456789abcdefghjkmnpqrstvwxyz";
+
+/** One of `from`, each as likely as the next: a draw past the last whole run of them is made again. */
+export function pick<T>(from: ArrayLike<T>, draw = () => crypto.getRandomValues(new Uint32Array(1))[0]!): T {
+  const whole = 2 ** 32 - (2 ** 32 % from.length);
+  let n = draw();
+  while (n >= whole) n = draw();
+  return from[n % from.length]!;
+}
+
 export function mintName(): string {
-  const pick = <T>(xs: readonly T[]): T => {
-    const n = crypto.getRandomValues(new Uint32Array(1))[0]!;
-    return xs[n % xs.length]!;
-  };
-  const digits = (crypto.getRandomValues(new Uint32Array(1))[0]! % 9000) + 1000;
-  return `${pick(ADJECTIVES)}-${pick(NOUNS)}-${digits}`;
+  const tail = Array.from({ length: 6 }, () => pick(NAME_CHARACTERS)).join("");
+  return `${pick(ADJECTIVES)}-${pick(NOUNS)}-${tail}`;
 }

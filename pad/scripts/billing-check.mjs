@@ -3,7 +3,7 @@
 // a payment begun, left by Back and carried on, paid on Razorpay's page and
 // back on the paid plan; one paid with the tab closed before the way back,
 // found when the page next looks; and the dashboard saying which plan, and
-// until when.
+// until when. And one nobody has heard the end of, which is not called unpaid.
 //
 // Razorpay is a stand-in here (below) that makes payment links, shows a page
 // to pay one on, and sends the payer back signed with the key's secret as
@@ -279,7 +279,8 @@ try {
   is(link?.callback_url, `${ORIGIN}/api/billing/return`, "to come back to this site");
   const methods = link?.options?.checkout?.method ?? {};
   is(JSON.stringify(Object.keys(methods).sort().map((k) => `${k}=${methods[k]}`)), JSON.stringify(["card=0", "netbanking=0", "upi=1", "wallet=0"]), "by UPI alone");
-  is(link?.customer?.name, "Ravi", "with the payer's name, so Razorpay's page need not ask");
+  const told = JSON.stringify(link);
+  yes(!("customer" in link) && !/ravi/i.test(told), "and nothing of who is paying, which its page would show to anyone with the link");
 
   // Back without paying: the payment is still there to finish.
   await page.goBack();
@@ -319,12 +320,45 @@ try {
   await page.goto(`${ORIGIN}/dashboard`);
   await page.waitForSelector(".plan-link:not([hidden])", { timeout: 20_000 });
   yes(/^Paid plan/.test(await words(".page-usage")) && /of 50 pads/.test(await words(".page-usage")), "the dashboard counts against the paid plan's room");
+  yes(/of 1 GB/.test(await words(".page-usage")), "said in gigabytes where it is one");
   yes((await words(".plan-link")).startsWith("Paid plan until"), "and says until when it is paid for");
   // Deleting the account says the days go with it — and is cancelled here.
   await page.locator(".dash-account .btn-quiet-danger").click();
   const asking = await words("dialog[open]");
   yes(/days left on your paid plan go with it/.test(asking), "deleting the account says its paid days go with it");
   await page.keyboard.press("Escape");
+
+  // One whose link ran out with Razorpay not saying how it ended — down, or
+  // this server was — may have been paid. The relay's own answer, with its
+  // newest payment made one of those; its tests prove that it goes on asking.
+  const third = { reference: "ajar-unheard", status: "created", url: null, payment_id: null, paid_at: null, until: null };
+  await page.route("**/api/billing", async (route) => {
+    const answer = await route.fetch();
+    const body = await answer.json();
+    const old = body.now - 3 * 86400;
+    body.payments.unshift({ ...body.payments[0], ...third, created: old, expires: old + 1800 });
+    await route.fulfill({ response: answer, json: body });
+  });
+  await page.goto(`${ORIGIN}/pricing?payment=ajar-unheard`);
+  await page.waitForSelector(".pay-outcome:not([hidden])", { timeout: 20_000 });
+  const unheard = await words(".pay-outcome");
+  yes(!/no money was taken|didn't go through/i.test(unheard), "a payment Razorpay has not said the end of is not called unpaid");
+  yes(/couldn't confirm/.test(unheard) && /ajar-unheard/.test(unheard), "it is said to be unconfirmed, with its reference");
+  is((await words(".pay-history tbody tr .pay-chip")).trim(), "Not confirmed", "in the list of payments too");
+  third.status = "expired";
+  await page.locator(".pay-outcome button").click();
+  await page.waitForFunction(() => /No money was taken/.test(document.querySelector(".pay-outcome")?.textContent ?? ""), null, { timeout: 20_000 });
+  ok("Check again asks, and once Razorpay says it ran out unpaid the page does");
+  await page.unroute("**/api/billing");
+
+  // Signing out that fails says so and stays, rather than looking done.
+  await page.route("**/auth/logout", (route) => route.fulfill({ status: 500, contentType: "text/plain", body: "the server could not do that just now" }));
+  await page.locator(".account-button").click();
+  await page.locator(".menu button.menu-item").click();
+  await page.waitForSelector(".toast", { timeout: 20_000 });
+  yes(/could not do that/.test(await words(".toast")), "signing out that fails says so");
+  yes(await shown(".account-button"), "and the page is still signed in, as the browser is");
+  await page.unroute("**/auth/logout");
 
   // A payment that is not this account's says so, rather than waiting.
   await page.goto(`${ORIGIN}/pricing?payment=ajar-someone-else`);

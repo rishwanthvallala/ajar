@@ -52,6 +52,8 @@ const manySaved = [];
 // and a page with routes has its requests sent past its service worker.
 let holding = null;
 const heldBack = new Set();
+// Refused the first time each is asked for, as by a rate limit.
+const refuseOnce = new Set();
 const server = createServer(async (req, res) => {
   res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
   res.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
@@ -104,6 +106,10 @@ const server = createServer(async (req, res) => {
   if (holding && /^\/sw\.js$|^\/assets\/(xterm|terminals)-[\w-]+\.js$/.test(path)) {
     heldBack.add(path === "/sw.js" ? "sw" : "terminal");
     await holding;
+  }
+  if (refuseOnce.delete(path)) {
+    res.statusCode = 429;
+    return res.end();
   }
   try {
     const file = join(ROOT, path);
@@ -161,9 +167,8 @@ const pageErrors = [];
 // "Canceled" alone is never all there is to go on.
 let section = "loading";
 page.on("pageerror", (e) => pageErrors.push(`${section}: ${e.message} ${(e.stack ?? "").split("\n").slice(1, 4).map((l) => l.trim()).join(" < ")}`));
-// The browser's own confirm, which deleting a file still asks with.
-let answer = null;
-page.on("dialog", (d) => (answer === null ? d.dismiss() : d.accept(answer)));
+// The browser's own questions, none of which the pad asks here.
+page.on("dialog", (d) => d.dismiss());
 /** A name typed into the row the tree opens for it, as a person would, and Enter. */
 async function nameInTree(name) {
   const input = page.locator("#files input.name-input");
@@ -615,10 +620,9 @@ try {
 
   // ---- deleting from the tree ----
   section = "deleting from the tree";
-  answer = "yes";
   await page.hover('#files .file-row:has(> .row.file > .name:text-is("run.sh"))');
   await page.click('#files .file-row:has(> .row.file > .name:text-is("run.sh")) .delete');
-  answer = null;
+  await page.locator("dialog.modal-confirm[open]").getByRole("button", { name: "Delete", exact: true }).click();
   const deleted = await page.waitForFunction(() => ![...document.querySelectorAll("#files .file")].some((b) => b.textContent === "run.sh"), null, { timeout: 10_000 }).then(() => true, () => false);
   await typed("ls run.sh 2>&1 | tail -1");
   expect("the delete button removes a file from the tree and the folder", deleted && (await shows(/No such file/)), await tail(2));
@@ -1393,6 +1397,10 @@ with zipfile.ZipFile(sys.argv[1]) as z:
   if (!LIVE) {
     let release;
     holding = new Promise((r) => (release = r));
+    // What the worker is told of the mirror, refused as it installs: until
+    // 23 December it took that for no mirror at all, for as long as it lived.
+    const TOLD = ["/packages/manifest.json", "/packages/registry.json", "/packages/own.json"];
+    for (const path of TOLD) refuseOnce.add(path);
     const cold = await marked(await chromium.launch({ channel: process.env.PAD_BROWSER_CHANNEL || undefined }), ORIGIN);
     const first = await (await cold.newContext()).newPage();
     await first.goto(`${ORIGIN}/`, { waitUntil: "domcontentloaded" });
@@ -1437,6 +1445,30 @@ with zipfile.ZipFile(sys.argv[1]) as z:
       setTimeout(() => resolve(null), 3000);
     }));
     expect("and the runtime's packages came through the service worker all the same", stats?.intercepted > 0, JSON.stringify(stats));
+    const mirror = await readFile(join(ROOT, "packages/manifest.json")).then(() => true, () => false);
+    if (mirror) expect("from the mirror, though its list was refused at first", refuseOnce.size === 0 && stats?.mirrored > 0, JSON.stringify([stats, [...refuseOnce]]));
+    refuseOnce.clear();
+    // Reloaded with Shift held, a page is nobody's until the worker is asked
+    // to take it: Java and C++, which only the worker has, could not be had.
+    await (await first.context().newCDPSession(first)).send("Page.reload", { ignoreCache: true });
+    const claimed = await first.waitForFunction(() => window.__pad && !!navigator.serviceWorker.controller, null, { timeout: 15_000 }).then(() => true, () => false);
+    expect("a page reloaded past its service worker gets it back", claimed, "");
+    // A deploy takes the scripts away that a page was just told of.
+    const stale = await first.context().newPage();
+    await stale.route(/\/assets\/bootstrap-[\w-]+\.js$/, (route) => route.fulfill({ status: 404, body: "" }));
+    await stale.goto(`${ORIGIN}/`, { waitUntil: "domcontentloaded" });
+    const reload = stale.getByRole("button", { name: "Reload" });
+    const offered = await reload.waitFor({ timeout: 10_000 }).then(() => true, () => false);
+    await stale.unroute(/\/assets\/bootstrap-[\w-]+\.js$/);
+    if (offered) await reload.click();
+    const recovered = offered && await stale.waitForFunction(() => window.__pad, null, { timeout: 30_000 }).then(() => true, () => false);
+    expect("a page whose script is gone says so, with a Reload that opens it", recovered, JSON.stringify({ offered, body: (await stale.innerText("body").catch(() => "")).slice(0, 120) }));
+    // The plans have no editor on them, and were fetching one.
+    const fetched = [];
+    stale.on("request", (r) => /monaco|editor\.api/.test(r.url()) && fetched.push(new URL(r.url()).pathname));
+    await stale.goto(`${ORIGIN}/pricing`, { waitUntil: "load" });
+    await wait(1500);
+    expect("/pricing does not fetch the editor", fetched.length === 0, fetched.join(" "));
     await cold.close();
   }
 
@@ -1548,7 +1580,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     const pane = document.querySelector("#markdown-pane");
     return {
       cells: pane.querySelectorAll("table td").length,
-      coloured: pane.querySelectorAll("pre.md-coloured span[class^='mtk']").length,
+      coloured: pane.querySelectorAll("pre span[class^='mtk']").length,
       boxes: [...pane.querySelectorAll("input")].map((i) => `${i.type} ${i.checked} ${i.disabled}`).join(", "),
       picture: pane.querySelector("img")?.naturalWidth ?? 0,
       pwned: window.__mdPwned ?? null,

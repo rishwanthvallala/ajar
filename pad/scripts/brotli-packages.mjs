@@ -16,11 +16,11 @@
 // and the copies are made from the mirror, not fetched. fetch-packages.mjs
 // drops what its manifest does not name, these among them; the next deploy
 // makes them again.
-import { createReadStream, createWriteStream, existsSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, realpathSync } from "node:fs";
 import { readdir, rename, rm, stat } from "node:fs/promises";
 import { cpus } from "node:os";
 import { pipeline } from "node:stream/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { constants, createBrotliCompress } from "node:zlib";
 
 const DIR = process.argv[2] ?? fileURLToPath(new URL("../public/packages/", import.meta.url));
@@ -73,7 +73,9 @@ export async function brotliAll(where = dir) {
   return made;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// By the file itself: a space in the path, or a link on the way to it, made
+// the two differ, and this did nothing and said nothing.
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const made = await brotliAll();
   console.log(made ? `  ${made} brotli copies made` : "  every package has its brotli copy");
 }

@@ -28,6 +28,7 @@ export const ICONS = {
   close: stroke(`<path d="m4 4 8 8M12 4l-8 8"/>`),
   out: stroke(`<path d="M6.2 13.4H3.8a1.2 1.2 0 0 1-1.2-1.2V3.8a1.2 1.2 0 0 1 1.2-1.2h2.4M10.4 11.2 13.6 8l-3.2-3.2M13.4 8H6"/>`),
   reset: stroke(`<path d="M2.8 8a5.2 5.2 0 1 0 1.6-3.8"/><path d="M2.6 2.6v2.8h2.8"/>`),
+  help: stroke(`<circle cx="8" cy="8" r="6.2"/><path d="M6.2 6.4a1.8 1.8 0 1 1 2.7 1.6c-.6.3-.9.7-.9 1.2M8 11.4h.01"/>`),
   alert: stroke(`<circle cx="8" cy="8" r="6.2"/><path d="M8 4.8v3.6M8 11h.01"/>`),
   upload: stroke(`<path d="M8 10.5v-8M4.8 5.7 8 2.5l3.2 3.2M3 13.5h10"/>`),
   download: stroke(`<path d="M8 2.5v8M4.8 7.3 8 10.5l3.2-3.2M3 13.5h10"/>`),

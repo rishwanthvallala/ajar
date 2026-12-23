@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // The session client, in a real browser, through the things that go wrong
 // around it: a blip on the guest's own connection, Back out of the
-// back/forward cache, the relay restarting, the host away, other guests
-// arriving and leaving, files the editor cannot safely edit, and a terminal
+// back/forward cache, the relay restarting, the host away and away too long,
+// a connection that goes quiet, other guests arriving and leaving, files the editor cannot safely edit, and a terminal
 // the host refuses.
 //
 // Each of these was found broken by putting a browser through it, in the
@@ -30,6 +30,7 @@ const PORT = 8841;
 const GUEST_PORT = 8842;
 const AGENT_PORT = 8843;
 const LAG_PORT = 8844;
+const QUIET_PORT = 8845;
 const RELAY = `http://127.0.0.1:${PORT}`;
 /** Guests load the page through their own hop, so their socket can be cut. */
 const GUEST = `http://127.0.0.1:${GUEST_PORT}`;
@@ -331,6 +332,19 @@ async function main() {
     check(shown, `a link ${hash ? (hash.length < 40 ? "with its key cut short" : "with someone else's key") : "with no key"} says "${title}"`);
     await page.close();
   }
+  // An address a browser gives no encryption on, which is any http:// one that
+  // is not this machine's own.
+  const plain = await browser.newPage();
+  await plain.addInitScript(() => {
+    Object.defineProperty(Crypto.prototype, "subtle", { get: () => undefined });
+    Object.defineProperty(window, "isSecureContext", { get: () => false });
+  });
+  await plain.goto(`${GUEST}/j/${link.session}#k=${link.key}`);
+  await plain.fill("#name", "plain");
+  await plain.click("#join button[type=submit]");
+  const told = await plain.locator(".gate", { hasText: "https://" }).waitFor({ timeout: 10_000 }).then(() => true, () => false);
+  check(told, "a page that may not encrypt says it needs https://, rather than nothing");
+  await plain.close();
   const dots = await ana.locator("#people .person-dot").count();
   check(dots === (await ana.locator("#people [role=listitem]").count()) && dots >= 2, "each person has a dot in their cursor's colour", String(dots));
   check(
@@ -718,6 +732,39 @@ async function main() {
   const both = (t) => t.startsWith("B: ") && t.split("shared ").length === 2 && t.split("later ").length === 2 && t.includes("shared later omega\n");
   const shared = await onDisk(flight, both);
   check(both(shared), "and with someone else typing in the file meanwhile, it is not put in twice either", `disk ${JSON.stringify(shared)}, page ${JSON.stringify(await editorText(ana))}`);
+
+  // ---- undo, with someone else in the file, and after the disk changed ---------
+  // Monaco's own undo keeps places as line and column, and a line put in
+  // above moved the text under them: ctrl-z took out what stood where the
+  // typing had been, somebody else's as often as not (23 December).
+  const undone = join(workdir, "undone.txt");
+  await writeFile(undone, "alpha\nbeta\ngamma\n");
+  await until(async () => (await ana.locator('.tree-row[data-path="undone.txt"]').count()) > 0, 10_000);
+  await open(ana, "undone.txt");
+  await open(bea, "undone.txt");
+  const UNDO = process.platform === "darwin" ? "Meta+Z" : "Control+Z";
+  await cursorAt(ana, 0);
+  await ana.keyboard.type("mine");
+  await onDisk(undone, (t) => t.startsWith("mine"));
+  await cursorAt(bea, 0);
+  await bea.keyboard.type("bea");
+  await bea.keyboard.press("Enter");
+  await onDisk(undone, (t) => t.startsWith("bea\nmine"));
+  await focusEditor(ana);
+  await ana.keyboard.press(UNDO);
+  const theirs = await onDisk(undone, (t) => !t.includes("mine"));
+  check(theirs === "bea\nalpha\nbeta\ngamma\n", "undo takes out what this guest typed, and none of what another typed above it", JSON.stringify(theirs));
+  await cursorAt(ana, 0);
+  await ana.keyboard.type("again");
+  await onDisk(undone, (t) => t.startsWith("again"));
+  await sleep(1000);
+  await writeFile(undone, `from a script\n${await readFile(undone, "utf8")}`);
+  await until(async () => (await editorText(ana)).includes("from a script"), 8000);
+  await focusEditor(ana);
+  await ana.keyboard.press(UNDO);
+  const script = await onDisk(undone, (t) => !t.includes("again"));
+  check(script === "from a script\nbea\nalpha\nbeta\ngamma\n", "nor what a program on the host wrote into it", JSON.stringify(script));
+  await open(ana, "flight.txt");
   await bea.close();
 
   // ---- typing from an outage, after someone else's edit before it -------------
@@ -983,6 +1030,15 @@ async function main() {
     check(roster, "and nobody's roster gained a nameless guest", JSON.stringify(await ana.locator("#people").textContent()));
   }
 
+  // For the end of this, once it has heard from the relay for a while.
+  const quietHop = cuttableProxy(QUIET_PORT, PORT);
+  await quietHop.listen();
+  const gus = await browser.newPage();
+  await gus.goto(`http://127.0.0.1:${QUIET_PORT}/j/${link.session}#k=${link.key}`);
+  await gus.fill("#name", "gus");
+  await gus.click("#join button[type=submit]");
+  await gus.locator(".term.shown .xterm").first().waitFor({ timeout: 20_000 });
+
   // ---- the host's keys -------------------------------------------------------
   // The agent as a person runs it, in a terminal with its panel, its keys
   // pressed. Every other check here runs it with no panel, and so never
@@ -1088,6 +1144,15 @@ async function main() {
     return (await quinn.locator("#status").textContent()) === "connected" && (await quinn.locator("#locked").isVisible()) ? "in" : null;
   }, 40_000, 250);
   check(quinnBack === "in", "a locked session takes its guests back after the relay restarts", String(quinnBack));
+  // The badge was put up as the lock was turned, and by nothing else.
+  await quinn.reload();
+  await quinn.fill("#name", "quinn");
+  await quinn.click("#join button[type=submit]");
+  check(
+    await quinn.locator("#locked:not([hidden])").waitFor({ timeout: 10_000 }).then(() => true, () => false),
+    "a guest who reloads in a locked session is shown that it is locked",
+  );
+  check((await quinn.locator(".toast", { hasText: "locked this session" }).count()) === 0, "and is not told it as news");
   const rex = await browser.newPage();
   await rex.goto(`${RELAY}/j/${panelLink.session}#k=${panelLink.key}`);
   await rex.fill("#name", "rex");
@@ -1125,6 +1190,42 @@ async function main() {
   await quinn.close();
   panel.press("q");
   await rm(panelDir, { recursive: true, force: true });
+
+  // ---- the host away for longer than the relay waits, and a quiet connection --
+  // Two that take about a minute each, together. With typing the host never
+  // had, the page used to be taken down the moment the relay gave up, and the
+  // typing with it; the banner had promised to send it.
+  await open(ana, "long.txt");
+  await ana.keyboard.press("Escape");
+  await focusEditor(ana);
+  await ana.keyboard.press(START);
+  agentHop.cut();
+  await ana.locator("#away:not([hidden])").waitFor({ timeout: 10_000 });
+  await ana.keyboard.type("LETGO ");
+  // Both ways gone, and neither end told.
+  const quietAt = Date.now();
+  quietHop.stall("up");
+  quietHop.stall("down");
+  const noticed = await gus.locator("#status", { hasText: "reconnecting" }).waitFor({ timeout: 80_000 }).then(() => Date.now() - quietAt, () => 0);
+  quietHop.restore();
+  check(noticed, `a guest whose connection goes quiet is told, and dials again${noticed ? ` (after ${Math.round(noticed / 1000)} s)` : ""}`);
+  const stayed = await ana.locator("#away button", { hasText: "Save a copy" }).waitFor({ timeout: 60_000 }).then(() => true, () => false);
+  if (check(stayed, "a page with typing the host never had is kept when the relay stops waiting for them", (await ana.locator(".gate h1").count()) ? await ana.locator(".gate h1").textContent() : "")) {
+    check(await leaving(), "and leaving it still asks first");
+    const [download] = await Promise.all([ana.waitForEvent("download", { timeout: 10_000 }), ana.click("#away button")]);
+    const saved = await readFile(await download.path(), "utf8");
+    check(download.suggestedFilename() === "long.txt" && saved.startsWith("LETGO "), "and what was typed can be saved from it", `${download.suggestedFilename()}: ${JSON.stringify(saved.slice(0, 40))}`);
+    // Everyone with nothing to lose is told it is over.
+    check(
+      await dan.locator(".gate h1", { hasText: "The host has been away too long" }).waitFor({ timeout: 10_000 }).then(() => true, () => false),
+      "while a page with nothing unsent says the host has been away too long",
+    );
+    agentHop.restore();
+    const sent = await onDisk(long, (t) => t.includes("LETGO "), 45_000);
+    check(sent.includes("LETGO "), "and when the host is back after all, it reaches the file", JSON.stringify(await ana.locator("#away").textContent()));
+    check(!(await leaving()), "and leaving asks nothing again");
+  }
+  quietHop.close();
 
   for (const [who, page] of [["ana", ana], ["dan", dan], ["pat", pat], ["quinn", quinn]]) {
     check(page.errors.length === 0, `no page errors (${who})`, page.errors.join(" | "));

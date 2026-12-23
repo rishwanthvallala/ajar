@@ -302,15 +302,23 @@ function settle(base: Pieces, from: number, to: number, mineIn: Hunk[], theirsIn
  */
 function onTheWay(start: string, middle: string, end: string): boolean {
   if (middle === start || middle === end) return false;
+  // Both put in where there was nothing: the earlier is the later one's
+  // start, as typing goes, with what an editor closes behind it.
+  if (start === "") return within(middle, end, /^[\s)\]}"'`]*$/);
   return (within(start, middle) && within(middle, end)) || (within(end, middle) && within(middle, start));
 }
 
-/** Whether `a` is `b` with nothing, or only some characters, taken out. */
-function within(a: string, b: string): boolean {
+/**
+ * Whether `a` is `b` with one stretch taken out, `rest` what may follow it.
+ * One, because typing caught part way is: any characters missing anywhere
+ * took somebody's `- beer` for the start of a `- bread and butter`, and
+ * dropped it (23 December).
+ */
+function within(a: string, b: string, rest?: RegExp): boolean {
   if (a.length > b.length) return false;
-  let i = 0;
-  for (let j = 0; i < a.length && j < b.length; j++) if (a.charCodeAt(i) === b.charCodeAt(j)) i++;
-  return i === a.length;
+  let head = 0;
+  while (head < a.length && a.charCodeAt(head) === b.charCodeAt(head)) head++;
+  return b.endsWith(a.slice(head)) && (!rest || rest.test(a.slice(head)));
 }
 
 /** The base from `from` up to `to`, with `hunks` made to it. */

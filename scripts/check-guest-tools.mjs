@@ -12,7 +12,7 @@
 //
 // Every page here is served through a stand-in for production's front,
 // which sends the Content-Security-Policy production does
-// (deploy/nginx/ajar-headers.conf) — the relay alone sends none: a
+// (deploy/nginx/ajar-headers.conf), not the relay's own, which is wider: a
 // formatter's WebAssembly, a picture as a `data:` URL, the search's worker and
 // the suggestion model's are each something a policy can refuse, and a check
 // without it would pass while the site did not work.

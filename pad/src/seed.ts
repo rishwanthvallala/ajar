@@ -47,7 +47,7 @@ export function seedFiles(
   // Not what the pad never keeps — `.deps`, `.ajar`, `.git` — even where an
   // old pad, or a write from elsewhere, stored some: a `sitecustomize.py`
   // under `.deps` ran for the next visitor before anything on screen
-  // (18 October). The next command's save deletes them from the store.
+  // (18 October). The store keeps them, unseen.
   for (const [path, content] of known) if (!ignored(path)) files[path] = content;
   for (const [path, model] of models) {
     const text = docs.get(path)?.contents() ?? model.getValue();

@@ -110,6 +110,11 @@ export class PadWorkspace {
     pads.title = "Your pads";
     pads.setAttribute("aria-label", "Your pads");
     this.shell.el("workspace-actions").append(run, preview, share, pads);
+    // Again under the files on a phone, for the narrowest header drops it.
+    const again = pads.cloneNode(true) as HTMLAnchorElement;
+    again.removeAttribute("id");
+    again.className = "";
+    this.shell.addHelp("What a pad can do", again);
 
     const backToEditor = button("back-to-editor", "Back to editor", "", "Return to the editor");
     backToEditor.hidden = true;

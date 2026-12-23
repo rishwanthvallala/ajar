@@ -1,0 +1,1431 @@
+# The lines tools-check.py runs, and what they are held to is in its first
+# comment. `== name` begins a section; `@ line` sets a folder up for the lines
+# after it; `~out,err,files,status line` leaves those out for that line, for the
+# reason the comment above it gives, and `~linux line` the line where the bash,
+# sed, grep, gzip and tar beside the pad's are not Linux's. A line with `> ` or `? ` lines under it is
+# the pad's own, with no real tool to ask: those are what it says and its status.
+
+== cp
+@ mkdir -p src/sub; echo 1 > src/a; echo 2 > src/sub/b; ln -s a src/l; mkdir dst; echo x > f; echo y > g
+cp -r src/. dst
+cp -r src/. dst/
+cp -a src/. dst
+cp -r src dst
+cp -r src/ new
+cp -r src new
+mkdir ../out; cp -r . ../out; cd ../out; find . | sort
+cp -r src/sub/.. dst
+# GNU's copies some of it before it says so.
+~files cp -r src src/sub
+cp -r nosuch f dst
+cp -rn src/a f
+cp -fn f g; cat g
+cp -rfn f g; cat g
+cp -nr f g; cat g
+cp -n f g; echo $?; cat g
+cp --update=none f g; echo $?; cat g
+cp -v f g
+cp -i f g </dev/null; cat g
+echo y | cp -i f g 2>/dev/null; cat g
+echo n | cp -ri src/a f 2>/dev/null; cat f
+echo n | cp -fi f g 2>/dev/null; cat g
+mkdir a b; echo A > a/x; echo B > b/x; cp -r a/x b/x dst; echo $?; cat dst/x
+mkdir a b; echo A > a/x; echo B > b/x; cp -r a b dst; find dst | sort
+mkdir -p a/s b/s; echo A > a/s/x; echo B > b/s/x; echo C > b/s/y; cp -r a/s b/s dst; echo $?; cat dst/s/x dst/s/y
+cp -r src/l dst
+cp -rL src dst2
+cp -rv src dst2 | sort
+cp -rT src dst
+cp -p f dst
+cp -rp f src dst
+cp -a --parents src/sub/b dst
+cp --parents src/sub/b dst
+cp -r --parents src/sub/ dst
+cp --parents src/sub/b nosuch; echo $?
+cp -rl src dst3; [ src/a -ef dst3/a ]; echo $?
+cp -l f h; [ f -ef h ]; echo $?
+cp -rs "$PWD/src" dst3; readlink dst3/a | sed "s,$PWD,.,"; rm -r dst3
+cp -s f h
+cp -s src/a dst; echo $?
+cp -r --remove-destination f g; cat g
+ln -s f lk; cp --remove-destination g lk
+ln -s f lk; cp -r g lk; cat f
+cp -rb f g
+cp -b f g; cp -b f g
+cp --backup=numbered f g; cp --backup=numbered f g
+cp --backup=simple -S .old f g
+cp --backup=t f g; cp --backup f g
+cp -ru src dst
+echo old > o; touch -t 200101010000 o; cp -ru o g; cat g
+echo old > o; touch -t 200101010000 o; cp -ruf o g; cat g
+echo old > o; touch -t 200101010000 o; cp -u o g; cat g
+cp -r f g
+cp -r f f; echo $?
+cp -r src f; echo $?
+cp -r f g nosuch; echo $?
+cp -r f; echo $?
+cp -rt dst f g
+cp -r --target-directory=dst f g
+ln -s nosuch dang; cp -r dang dst
+ln -s nosuch dang; cp -r f dang; echo $?
+mkdir d2; ln -s ../src d2/up; cp -rL d2 d3; find d3 | sort
+# Where a loop is met differs by what of it was copied before.
+mkdir loop; ln -s . loop/self; echo k > loop/k; cp -rL loop l2 2>/dev/null; echo $?; cat l2/k; find l2 -name k | wc -l | tr -d ' '
+cp -r src{,_bak}
+cp -r 'src' 'a b'
+cp --no-preserve=mode -r src dst
+
+== mv
+@ mkdir -p src/sub; echo 1 > src/a; echo 2 > src/sub/b; ln -s a src/l; mkdir dst; echo x > f; echo y > g
+mkdir a b; echo A > a/x; echo B > b/x; mv a/x b/x dst; echo $?; cat dst/x
+mv f g; cat g
+mv -n f g; cat g; cat f
+mv -fn f g; cat g
+mv -nf f g; cat g
+mv -i f g </dev/null; cat g
+echo y | mv -i f g 2>/dev/null; cat g
+echo y | mv -ni f g 2>/dev/null; cat g
+mv src dst
+mv src/ dst
+mv src nosuchdir/
+mv f nosuchdir/
+mv f g src/sub/b
+mv -t dst f g
+mv -v f h
+mv f f
+mv src src/sub
+ln -s f lk; mv g lk; cat f
+mv 'src' 'a b'
+mv dst src
+mkdir -p dst/src/q; mv src dst
+mkdir -p dst/src; mv src dst
+mv
+mv f
+mv f g h
+mv nosuch dst; echo $?
+ln -s nosuch dang; mv dang dst
+mv -b f g
+mv --backup=numbered f g
+mv -T src dst
+mv -v f g
+mv --update=none f g; cat g
+echo old > o; touch -t 200101010000 o; mv -u o g; cat g
+mv t{,.old}; echo $?
+mv f{,.old}
+mv . dst; echo $?
+mkdir -p src/.ajar; echo n > src/.ajar/n; mv src dst; cat dst/src/.ajar/n
+
+== rm
+@ mkdir -p src/sub; echo 1 > src/a; echo 2 > src/sub/b; ln -s a src/l; mkdir dst; echo x > f; echo y > g
+rm -r src
+rm -rf src nosuch; echo $?
+rm -r nosuch
+rm -rv src | sort
+rm -d dst
+rm -d src; echo $?
+rm -r src/sub/..
+rm -rf .
+rm -rf ..; echo $?
+# Whether the folder it leads to goes too is the system's to say.
+~files ln -s src sl; rm -rf sl/
+ln -s src sl; rm -r sl
+printf 'n\nn\nn\nn\n' | rm -ri src 2>/dev/null; echo $?
+printf 'y\nn\nn\nn\nn\n' | rm -ri src 2>/dev/null; echo $?
+printf 'y\ny\ny\ny\ny\ny\ny\ny\n' | rm -ri src 2>/dev/null; echo $?
+printf 'y\n' | rm -ri dst 2>/dev/null; echo $?
+printf 'n\n' | rm -rI src 2>/dev/null; echo $?
+printf 'y\n' | rm -rI src 2>/dev/null; echo $?
+printf 'n\n' | rm -rfI src 2>/dev/null; echo $?
+printf 'n\n' | rm -rIf src 2>/dev/null; echo $?
+printf 'n\n' | rm -rif src 2>/dev/null; echo $?
+printf 'n\n' | rm -r --interactive=once src 2>/dev/null; echo $?
+rm -r --interactive=never src
+touch 1 2 3 4; printf 'n\n' | rm -I 1 2 3 4 2>/dev/null; echo $?
+touch 1 2 3; rm -I 1 2 3 </dev/null; echo $?
+rm -rf -- -x; echo $?
+rm -r --no-preserve-root src
+rm -rf
+rm -r; echo $?
+rm -r dst src f g
+mkdir -p big; for i in $(seq 300); do echo $i > big/$i; done; rm -r big
+
+== chmod
+@ printf 'a b\n' > f; mkdir -p d/e; touch d/e/g; printf '#!/bin/sh\necho hi\n' > s.sh
+# A file has no permissions here, so nothing says that they changed.
+~out chmod -Rfv 755 d; echo $?
+~out chmod -v 600 f
+~out chmod -c 600 f
+chmod -R 755 d; echo $?
+chmod -x s.sh; echo $?
+chmod -rwx s.sh; echo $?
+chmod -R -w d; chmod -R u+w d; echo $?
+chmod u+x,g-w,o= s.sh; echo $?
+chmod a=r s.sh; echo $?
+chmod 755 nosuch f; echo $?
+chmod -f 755 nosuch; echo $?
+chmod nonsense f; echo $?
+chmod 4755 f; echo $?
+chmod g=u f; echo $?
+chmod 755; echo $?
+chmod -- -x s.sh; echo $?
+chmod --reference=f s.sh; echo $?
+chmod --recursive 755 d; echo $?
+chown root f; echo $?
+chown -hR root d; echo $?
+chown -Rh root:root d; echo $?
+chown -R root d; echo $?
+chown root nosuch; echo $?
+chown -R 1000:1000 d; echo $?
+chown :root f; echo $?
+chgrp -R root d; echo $?
+
+== tar
+@ mkdir -p p/src/build p/build p/node_modules/x p/src/node_modules p/.git; echo 1 > p/a.txt; echo 2 > p/src/b.py; echo 3 > p/src/build/keep.js; echo 4 > p/build/out.js; echo 5 > p/node_modules/x/i.js; echo 6 > p/src/node_modules/z.js; echo l > p/debug.log; echo c > p/.git/config; echo i > p/.gitignore; ln -s a.txt p/lnk; ln p/a.txt p/hard; mkdir out; /usr/bin/tar cf ../ref.tar p; /usr/bin/tar czf ../ref.tgz p
+tar czf x.tgz p; tar tf x.tgz | sort; rm x.tgz
+cd p; tar czf ../x.tgz .; tar tf ../x.tgz | sort; rm ../x.tgz
+cd p; tar czf ../x.tgz --exclude=./build .; tar tf ../x.tgz | sort; rm ../x.tgz
+cd p; tar czf ../x.tgz --exclude='./build' --exclude=./node_modules .; tar tf ../x.tgz | sort; rm ../x.tgz
+cd p; tar czf ../x.tgz --exclude=build --exclude='*.log' .; tar tf ../x.tgz | sort; rm ../x.tgz
+tar czf x.tgz --exclude=p/build p; tar tf x.tgz | sort; rm x.tgz
+tar czf x.tgz --exclude=./p/build p; tar tf x.tgz | sort; rm x.tgz
+tar czf x.tgz --exclude='p/src/*' p; tar tf x.tgz | sort; rm x.tgz
+tar czf x.tgz --exclude='build/' p; tar tf x.tgz | sort; rm x.tgz
+tar czf x.tgz --exclude=src/build p; tar tf x.tgz | sort; rm x.tgz
+tar czf x.tgz --exclude-vcs p; tar tf x.tgz | sort; rm x.tgz
+tar czf x.tgz --exclude='*/node_modules/*' p; tar tf x.tgz | sort; rm x.tgz
+printf 'build\n*.log\n' > ex; tar cf x.tar --exclude-from=ex p; tar tf x.tar | sort; rm x.tar
+printf 'build\n*.log\n' > ex; tar cf x.tar -X ex p; tar tf x.tar | sort; rm x.tar
+tar --exclude='*.js' -zcf x.tgz p; tar tzf x.tgz | sort; rm x.tgz
+tar xzf ../ref.tgz --exclude=build -C out
+tar xf ../ref.tar -C out --strip-components=1
+tar xf ../ref.tar --strip-components 1 -C out
+tar -xf ../ref.tar -C out p/a.txt
+tar -xf ../ref.tar -C out p/src
+tar -xf ../ref.tar nosuch; echo $?
+tar tvf ../ref.tar | wc -l | tr -d ' '
+tar -tf ../ref.tar p/src | sort
+tar -tf ../ref.tar '*.js'; echo $?
+tar -tf ../ref.tar --wildcards '*.js' | sort
+~linux tar -xOf ../ref.tar p/a.txt
+tar -xOzf ../ref.tgz p/src/b.py
+tar cf - p | tar xf - -C out
+tar c p | tar x -C out
+tar -cvf x.tar p/a.txt p/src | sort; rm x.tar
+tar cvf x.tar p/a.txt 2>&1
+tar czf x.tgz p/a.txt nosuch; echo $?
+tar -C p -cf x.tar a.txt src
+tar cf x.tar -C p a.txt -C src b.py; tar tf x.tar
+tar cf x.tar p/a.txt; tar rf x.tar p/src/b.py; tar tf x.tar
+tar cf x.tar p/a.txt; tar uf x.tar p/src/b.py; tar tf x.tar
+tar cf x.tar p/a.txt; tar uf x.tar p/a.txt; tar tf x.tar
+touch -t 200101010000 p/a.txt; tar cf x.tar p/a.txt; touch p/a.txt; tar -uf x.tar p/a.txt; tar tf x.tar; touch -t 200101010000 p/a.txt
+tar cf x.tar p/a.txt; tar -Af x.tar ../ref.tar; tar tf x.tar | wc -l | tr -d ' '; rm x.tar
+tar cf x.tar p; tar --delete -f x.tar p/a.txt p/src; tar tf x.tar | sort; rm x.tar
+tar cf x.tar p; tar --delete -f x.tar nosuch; echo $?; rm x.tar
+cd p; tar cf ../x.tar ../p/a.txt; tar tf ../x.tar
+cd out; tar cf ../x.tar ../p/src; tar xf ../x.tar
+cd out; tar cf ../x.tar ..; tar tf ../x.tar | grep -c a.txt; rm ../x.tar
+echo mine > p/a.txt; tar xkf ../ref.tar 2>/dev/null; echo $?; cat p/a.txt
+rm -r p; mkdir p; echo mine > tgt; ln -s ../tgt p/a.txt; tar xf ../ref.tar; cat tgt
+rm -r p; mkdir real; ln -s real p; tar xf ../ref.tar
+printf 'p/a.txt\np/src/b.py\n' > list; tar czf x.tgz -T list; tar tf x.tgz
+printf 'p/a.txt\np/src/b.py\n' | tar czf x.tgz -T -; tar tf x.tgz
+printf 'p/a.txt\0p/src/b.py\0' | tar czf x.tgz --null -T -; tar tf x.tgz
+tar caf x.tar.gz p/a.txt
+tar caf x.tar.xz p/a.txt
+tar caf x.tar.bz2 p/a.txt
+tar czf x.tgz --transform 's,^p,q,' p/a.txt; tar tf x.tgz
+tar cf x.tar --transform='s,^,rel-1.0/,' p/a.txt p/src/b.py; tar tf x.tar
+tar cf x.tar --xform='s/\(.*\)\.txt/\1.md/' p/a.txt; tar tf x.tar
+tar cf x.tar --transform='s,.*/,,' p/a.txt p/src/b.py; tar tf x.tar
+~linux tar xf ../ref.tar --transform='s,^p/,out/,' p/a.txt
+tar xf ../ref.tar --one-top-level=zz p/a.txt
+cp ../ref.tar rel.tar; tar xf rel.tar --one-top-level p/a.txt; rm rel.tar
+tar xf ../ref.tar --one-top-level=p p/a.txt
+tar -xf nosuch.tar; echo $?
+echo notatar > bad.tar; tar xf bad.tar; echo $?
+~linux head -c 3000 ../ref.tar > cut.tar; tar xf cut.tar -C out; echo $?
+tar xvf ../ref.tar -C nosuchdir; echo $?
+tar --create --gzip --file=x.tgz --directory=p a.txt; tar --list --file x.tgz
+tar cfz x.tgz p/a.txt; tar tzf x.tgz
+tar chf x.tar p/lnk
+tar cf x.tar p/; tar tf x.tar | sort | head -n 3; rm x.tar
+tar cf x.tar ./p; tar tf x.tar | sort | head -n 3; tar xf x.tar -C out p/a.txt; echo $?; rm x.tar
+touch -- -x; tar cf x.tar -- -x; tar tf x.tar
+printf x > $'new\nline'; tar cf x.tar new*; tar tf x.tar
+printf x > 'é.txt'; tar cf x.tar é.txt; tar xf x.tar -C out
+tar cf x.tar p/hard p/a.txt; tar xf x.tar --strip-components=1 -C out; rm x.tar
+tar cf x.tar; echo $?
+tar cf x.tar --totals p/a.txt; echo $?
+seq 40000 > p/big; tar cf - p p p p | head -c 1 | wc -c | tr -d ' '
+tar -xf nosuch.tgz || echo failed
+rm -f p/hard p/a.txt; echo 1 > p/hard; ln p/hard p/a.txt; tar cf x.tar p/hard p/a.txt; tar xf x.tar --transform='s,^p/,o/,' p/a.txt; echo $?; cat o/a.txt
+> 0
+> 1
+tar caf x.tar.zst p/a.txt 2>&1; ls x.tar.zst 2>/dev/null; true
+> tar: x.tar.zst: no compressor for .zst here; .tar.gz, .tar.bz2 and .tar.xz are
+
+== zip
+@ mkdir -p a b e; echo 1 > a/x; echo 2 > b/x; echo 3 > top.txt; printf 'bin\0\1' > bin; ln -s top.txt ln
+zip -jq o.zip a/x b/x; echo $?
+zip -jq o.zip a/x ./a/x; echo $?
+zip -r o.zip a b; echo $?
+zip -qr o.zip . -x '*.txt'; echo $?
+zip -qr o.zip a nosuch; echo $?
+zip -q o.zip nosuch; echo $?
+zip -q9r o.zip a -x 'a/x'; echo $?
+zip -qry o.zip ln
+echo top.txt | zip -q o.zip -@; echo $?
+printf 'top.txt\na/x\n' | zip -q o.zip -@; echo $?
+zip -q o.zip a/x top.txt; zip -d o.zip top.txt; echo $?
+zip -q o.zip a/x top.txt; zip -dq o.zip '*.txt'; echo $?
+zip -q o.zip a/x top.txt; zip -dq o.zip nosuch; echo $?
+zip -q o.zip a/x top.txt; zip -q -d o.zip '*'; echo $?
+zip -q o.zip a/x; echo 9 > a/x; touch -t 200101010000 a/x; zip -qu o.zip a/x b/x; echo $?
+touch -t 200101010000 a/x; zip -q o.zip a/x; echo 9 > a/x; zip -qu o.zip a/x b/x; echo $?
+touch -t 200101010000 a/x; zip -q o.zip a/x; echo 9 > a/x; zip -qf o.zip; echo $?
+touch -t 200101010000 a/x; zip -q o.zip a/x; echo 9 > a/x; zip -qf o.zip a/x b/x; echo $?
+zip -q o.zip a/x; zip -qu o.zip a/x; echo $?
+zip -qm o.zip top.txt; echo $?
+zip -qrm o.zip a; echo $?
+zip -qr o a -i '*.x'; echo $?
+zip -qr o . -i '*.txt' 'a/*'; echo $?
+zip -qr0 o.zip a; echo $?
+echo junk > o.zip; zip -q o.zip top.txt; echo $?
+zip -r - a 2>/dev/null | wc -c | awk '{print ($1>100)}'
+zip -r o.zip a -q; unzip -q o.zip -d out
+zip -qr o.zip a b; unzip -t o.zip; echo $?
+zip -qr o.zip a b; unzip -tq o.zip; echo $?
+zip -qr o.zip a b; unzip -p o.zip a/x
+zip -qr o.zip a b; unzip -qq o.zip 'a/*' -d out
+zip -qr o.zip a b; unzip -q -o -j o.zip -d out; echo $?
+zip -qr o.zip a b; unzip -n o.zip; echo $?
+zip -qr o.zip a b; unzip -c o.zip a/x; echo $?
+zip -qr o.zip a b; unzip -Z1 o.zip; echo $?
+zip -qr o.zip a b; unzip -Z -1 o.zip 'a/*'; echo $?
+zip -qr o.zip a b; unzip -qo o.zip; echo $?
+zip -qr o.zip a; echo later > a/x; touch -t 203001010000 a/x; unzip -quo o.zip; cat a/x
+touch -t 200101010000 a/x; zip -qr o.zip a; echo 5 > a/x; touch -t 200001010000 a/x; unzip -quo o.zip; cat a/x
+zip -qr o.zip a; rm -r a; unzip -qu o.zip; cat a/x
+zip -qr o.zip a; echo 5 > a/x; touch -t 200001010000 a/x; unzip -qf o.zip; echo $?
+unzip nosuch; echo $?
+echo junk > j.zip; unzip j.zip; echo $?
+zip -q o.zip a/x top.txt; mkdir out; echo f > out/a; unzip -q o.zip -d out </dev/null; [ $? != 0 ]; echo $?
+zip -q o.zip a/x top.txt; mkdir -p out/top.txt; unzip -qo o.zip -d out </dev/null; [ $? != 0 ]; echo $?
+zip -q o.zip a/x top.txt; unzip -q o.zip -d x; echo $?
+printf x > 'sp ace'; zip -q o.zip 'sp ace'
+printf x > -d; zip -q o.zip -- -d; echo $?
+zip -q o.zip a/x; unzip -l o.zip nosuch >/dev/null; echo $?
+zip -q o.zip a/x; unzip o.zip nosuch; echo $?
+zip -qX o.zip a/x; echo $?
+zip -qr o.zip a b; rm -r b; zip -q -FS -r o.zip a; echo $?
+printf 'a/x\n' > list; zip -qr o.zip a -x@list; echo $?
+zip -qDr o.zip a; echo $?
+zip -qr o.zip a/ e/; echo $?
+zip -q o.zip a/x; zip -T o.zip; echo $?
+zip -qT o.zip a/x; echo $?
+zip -q o.zip b/x; zip -qg o.zip a/x; echo $?
+@ mkdir -p s; echo a > s/a; ln -s nope s/dang
+zip -qr l.zip s; echo $?
+zip -qry l.zip s; echo $?
+@ echo 3 > top.txt; echo 4 > new.txt; /usr/bin/python3 -c "import base64; open('enc.zip','wb').write(base64.b64decode('UEsDBAoACQAAAAAAIVy+Oe5sEAAAAAQAAAAHABwAdG9wLnR4dFVUCQADgPFTacDxU2l1eAsAAQT1AQAABAAAAAAxMjM0NTY3ODkwYWJjZGVmUEsHCL457mwQAAAABAAAAFBLAQIeAwoACQAAAAAAIVy+Oe5sEAAAAAQAAAAHABgAAAAAAAEAAACkgQAAAAB0b3AudHh0VVQFAAOA8VNpdXgLAAEE9QEAAAQAAAAAUEsFBgAAAAABAAEATQAAAGEAAAAAAA=='))"; /usr/bin/python3 -c "import zipfile;z=zipfile.ZipFile('slip.zip','w');z.writestr('../evil','w');z.writestr('/abs','w');z.close()"
+zip -q enc.zip new.txt; echo $?
+~out,err unzip -o slip.zip; echo $?
+@ mkdir -p d; echo 1 > d/é.txt; echo 3 > d/a.txt; echo 4 > d/ab.txt
+# `?` is one character, as it is to the shell; Info-ZIP's here is one byte.
+zip -qr o.zip d -x 'd/?.txt'; unzip -Z1 o.zip
+> d/
+> d/ab.txt
+zip -qr o.zip d; unzip -qq o.zip 'd/?.txt' -d out; cd out; find . -type f | sort
+> ./d/a.txt
+> ./d/é.txt
+
+== curl
+@ echo precious > data.csv; mkdir d; printf 'a=1&b=2\n' > body; printf 'line1\nline2\n' > l
+curl -fsSL -o data.csv $U/404/x; echo $?
+curl -f -o data.csv $U/404/x; echo $?
+curl -f -o new.csv $U/404/x; echo $?
+curl -sfO $U/404/data.csv; echo $?
+curl -s -o data.csv $U/404/x; echo $?
+curl -s --fail-with-body -o data.csv $U/404/x; echo $?
+curl -sf $U/404/x; echo $?
+curl -sLO $U/latest/foo.tar.gz
+curl -s -o a $U/1 -o b $U/2
+curl -s -O $U/1 -O $U/2
+curl -s -O $U/1 $U/2
+curl -s --remote-name-all $U/1 $U/2
+curl -s -o a -O $U/1 $U/2
+curl -s -o a $U/1 $U/2
+curl -s $U/1 $U/2
+curl -s "$U/f[1-3]"
+curl -s "$U/f[01-03].txt"
+curl -s "$U/f[a-c]"
+curl -s "$U/f[1-9:4]"
+curl -s "$U/{a,b}"
+curl -s "$U/{a,b}" -o '#1.out'
+curl -sSg "$U/x[1]"
+curl -s "$U/x[1" ; echo $?
+curl -s -d @body $U/echo
+curl -s -d a=1 -d b=2 $U/echo
+curl -s --data-binary @l $U/echo
+curl -s -d @l $U/echo
+curl -s --data-urlencode 'q=a b&c' $U/echo
+curl -s --data-urlencode '=a b=c' $U/echo
+curl -s --data-urlencode 'a b' $U/echo
+curl -s --data-urlencode 'n@l' $U/echo
+curl -s --data-urlencode '@l' $U/echo
+curl -s --data-urlencode 'é=é~-._' $U/echo
+curl -s -G -d q=1 --data-urlencode 's=x y' $U/echo
+curl -s -G -d q=1 "$U/echo?z=2"
+curl -s --json '{"a":1}' $U/echo
+curl -s -X POST -H 'Content-Type: application/json' -d '{"a":1}' $U/echo
+curl -s -T l $U/echo
+curl -s -d @nosuch $U/echo; [ $? != 0 ]; echo $?
+curl -s -F a=1 -F b=2 $U/echo
+curl -s -F 'a=<l' $U/echo
+curl -s -F 'a=@l;type=text/plain;filename=zz' $U/echo
+curl -s -F 'a=@l;type=image/png' $U/echo
+curl -s -F 'a=b;type=application/json' $U/echo
+curl -s --form-string 'a=@l;type=x' $U/echo
+curl -s -o /dev/null -w '%{http_code}\n' $U/x
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:1/x; echo $?
+curl -sf -o /dev/null -w '%{http_code}\n' $U/404/x; echo $?
+curl -sS http://127.0.0.1:1/x; echo $?
+curl -s -w '%{method} %{scheme} %{size_upload} %{size_download} %{num_redirects}\n' $U/x
+curl -s -w '%{nosuch}|%%{x}|\t|\n' $U/x
+curl -s -w '%{exitcode} %{urlnum} %{filename_effective} %{errormsg}\n' -O $U/x
+curl -sI $U/x | tr -d '\r' | grep -v -i '^date\|^server\|^content-length'
+curl -sI $U/x $U/y | tr -d '\r' | grep -c HTTP
+curl -si $U/x | tr -d '\r' | grep -v -i '^date\|^server\|^content-length'
+curl -s -D h $U/x; grep -c ^HTTP h; rm h
+curl -sf $U/404/x $U/y; echo $?
+curl -sf $U/y $U/404/x; echo $?
+curl -s --fail-early -f $U/404/x $U/y; echo $?
+curl -s -c jar $U/login; curl -s -b jar $U/echo; rm jar
+curl -s -b nosuch $U/echo
+curl -s --url-query 'a=x y' "$U/echo?z=1"
+curl -s -w '%{stderr}err%{stdout}out\n' $U/x
+curl -s -w '%header{x-one}\n' $U/x
+curl -s -a -o data.csv $U/x
+curl -s -D - -o /dev/null $U/x | grep -c X-One
+curl -s -m abc $U/x; echo $?
+curl -s --max-time 5 --connect-timeout 2 $U/x
+curl -sS --http1.1 $U/x
+curl -sSN $U/x
+curl -sS4 $U/x
+curl --proto '=http,https' --tlsv1.2 -sSf $U/x
+curl -sS --retry 3 --retry-all-errors --retry-delay 1 --retry-max-time 2 $U/x
+curl -sSOJL $U/named
+curl -sS --output-dir d -O $U/x
+curl -sS --output-dir nosuch --create-dirs -O $U/x
+curl -sSb 'a=1; b=2' $U/echo
+curl -sSH 'Cookie: a=1' $U/echo
+curl -sSZ $U/x
+curl -s --oauth2-bearer T $U/echo
+curl -s -u me:pw $U/echo
+curl -sS -r 0-3 $U/echo
+curl -sS -o nodir/x $U/x; echo $?
+curl -sS --create-dirs -o nodir/x $U/x; echo $?
+curl -sS -O $U/; echo $?
+curl -s --no-buffer --no-progress-meter --no-keepalive $U/x
+curl -s -XDELETE $U/echo
+curl -s -X PUT -d x $U/echo
+curl -s --url $U/x
+curl -s -H 'X-A: 1' -H 'Accept:' $U/echo
+printf 'X-A: from-file\n' > hdr; curl -s -H @hdr $U/echo
+curl; echo $?
+curl --nosuch $U/x; echo $?
+curl -s -o x --next; echo $?
+curl -s -d a=1 $U/echo --next $U/x
+curl -s ftp://127.0.0.1/x; [ $? != 0 ]; echo $?
+
+== wget
+@ echo precious > data.csv; mkdir d
+wget -q $U/404/data.csv; echo $?
+wget -q -O data.csv $U/404/data.csv; echo $?
+wget -q $U/new/data.csv; echo $?
+wget -q $U/new/data.csv; wget -q $U/new/data.csv
+wget -q $U/latest/foo.tar.gz
+wget -q $U/503/x; echo $?
+wget -q http://127.0.0.1:1/x; echo $?
+wget -qO- $U/x
+wget -qO - $U/x
+wget -O- -q $U/x
+wget -O - $U/x 2>/dev/null
+wget -qO q $U/x
+wget -qO q $U/x $U/y
+wget -q -P d $U/x
+wget -q -P new/deep $U/x
+wget -q --directory-prefix=d $U/x
+wget -nv $U/x
+wget -q -nc $U/data.csv; echo $?
+wget -q -nc $U/x $U/data.csv
+# There is no progress to show: the browser gives it all at once.
+~err wget -q --no-check-certificate --show-progress $U/x
+wget -q "$U/x?raw=true"
+wget -q $U/; echo $?
+wget -q $U/dir/; echo $?
+wget -q --header 'X-A: b' -O - $U/echo
+wget -q --header='X-A: b' -U me -O - $U/echo
+wget --quiet --output-document=q $U/x
+wget -q --post-data 'a=1' -O - $U/echo
+echo b=2 > pf; wget -q --post-file=pf -O - $U/echo
+wget -q --method=DELETE -O - $U/echo
+wget -q --user=me --password=pw --auth-no-challenge -O - $U/echo
+wget -q -t 1 -T 5 $U/x
+wget -q --tries=1 --timeout=5 $U/x
+wget; echo $?
+wget --nosuch $U/x; echo $?
+wget -q --content-disposition $U/named
+wget -q --trust-server-names $U/latest/foo.tar.gz
+wget --spider -q $U/x; echo $?
+wget --spider -q $U/404/x; echo $?
+printf '%s\n' "$U/a" "$U/b" > urls; wget -q -i urls
+wget -q -e robots=off -4 --no-verbose $U/x
+
+== sort
+@ printf '3\n1\n2\n' > n; printf 'b 2\na 10\nc 1\n' > k; printf 'x\r\ny\r\n' > cr; printf 'no newline' > nn; : > empty; printf '\351\n\303\251\n' > l1; seq 100 > hundred; echo dash > ./-dash
+sort n
+sort -n n -o n
+sort -k2 -n k
+sort -k2,2n k
+sort -t: -k3 -n /etc/passwd | head -n 3 | wc -l | tr -d ' '
+sort -rn hundred | head -n 3
+sort -u n n
+sort nosuch n; echo $?
+sort - < n
+sort -R hundred | wc -l | tr -d ' '
+sort --parallel=4 -S 50% n
+sort -c hundred; echo $?
+sort -c n; echo $?
+sort -- -dash
+sort -k 2 -g -r k
+printf 'a\0b\0' | sort -z -r | tr '\0' ' '
+seq 200000 | sort -rn | head -n 1
+printf '1K\n2M\n3\n' | sort -h
+printf 'v1.10\nv1.9\n' | sort -V
+printf 'name,age\nbob,3\nal,20\n' | sort -t, -k2 -n
+
+== tail
+@ printf '3\n1\n2\n' > n; printf 'b 2\na 10\nc 1\n' > k; printf 'no newline' > nn; mkdir dir; seq 100 > hundred
+tail -n 2 n
+tail -2 n
+tail -n +2 n
+tail -c 3 nn
+tail -c +3 nn
+tail n k
+tail -q n k
+tail -v n
+tail nosuch n; echo $?
+tail - < n
+seq 100000 | tail -1
+tail -n1 n k
+tail -n 0 n
+tail dir; echo $?
+tail --lines=1 n
+# What is written while it follows is printed, and it is ended by whoever began it.
+exec 2>/dev/null; tail -f n & sleep 1.5; echo more >> n; sleep 2; kill $!; wait
+exec 2>/dev/null; tail -n0 -f n & sleep 1.5; echo more >> n; sleep 2; kill $!; wait
+exec 2>/dev/null; tail -1f n & sleep 1.5; printf more >> n; sleep 2; kill $!; wait
+exec 2>/dev/null; tail -n1 -f n k & sleep 1.5; echo a >> n; sleep 1.5; echo b >> k; sleep 2; kill $!; wait
+exec 2>/dev/null; tail -n1 -f n & sleep 1.5; echo s > n; sleep 2; kill $!; wait
+exec 2>/dev/null; tail -F later & sleep 1.5; echo here > later; sleep 2.5; kill $!; wait
+# The real one looks for the name again when the disk says so, or after five looks; here it is at each.
+exec 2>/dev/null; tail -F -n1 n & sleep 1.5; rm n; echo a fresh one > n; sleep 2.5; kill $!; wait
+> 2
+> a fresh one
+exec 2>/dev/null; tail -n1 --follow=name --retry -s 0.5 n & sleep 1; mv n old; echo late >> old; sleep 1; echo longer than it was > n; sleep 2; kill $!; wait
+> 2
+> late
+> longer than it was
+exec 2>/dev/null; tail -n1 -f n & sleep 1.5; mv n old; echo late >> old; echo other > n; sleep 2; kill $!; wait
+exec 2>/dev/null; tail -vn1 -f n & sleep 1.5; echo more >> n; sleep 2; kill $!; wait
+tail -f nosuch; echo $?
+tail --follow=nosuch n; echo $?
+printf 'a\nb\n' | tail -n1 -f
+tail -n1 --retry n
+tail -n1 --pid=1 n
+
+== xargs
+@ printf '3\n1\n2\n' > n; printf 'b 2\na 10\nc 1\n' > k; : > empty; seq 100 > hundred
+xargs < n
+xargs -n1 < n
+xargs -n 2 echo x < n
+xargs -I{} echo a{}b < n
+xargs -d '\n' echo < k
+echo "a'b c'd \"e f\"" | xargs -n1
+echo "it's" | xargs; echo $?
+xargs false < n; echo $?
+xargs nosuch < n; echo $?
+xargs -r echo hi < empty
+xargs echo hi < empty
+xargs -P4 -n1 echo < n | sort
+xargs -t echo < n
+printf 'a\0b c\0' | xargs -0 -n1
+xargs -a n echo
+xargs -L1 echo < k
+seq 20000 | xargs echo | wc -l | tr -d ' '
+xargs sh -c 'exit 255' < n; echo $?
+seq 3 | xargs -I % sh -c 'echo $((% * 2))'
+
+== split
+@ seq 100 > hundred
+split -l 30 hundred
+split -b 100 hundred p_
+split -n 3 hundred
+split -n l/3 hundred
+split -d -l 50 hundred pre --additional-suffix=.txt
+split -a 1 -l 1 hundred; echo $?
+split -C 50 hundred
+split -l 30 --numeric-suffixes=5 hundred q
+split -l 30 --numeric-suffixes=98 hundred q; echo $?
+split -l 30 --numeric-suffixes hundred q
+split -l 30 --hex-suffixes=9 hundred q
+split -b 1K hundred
+split - < hundred
+split nosuch; echo $?
+split --filter='wc -l | tr -d " "' -l 50 hundred
+split --filter='cat > $FILE.out' -l 50 hundred
+split --filter='exit 3' -l 50 hundred; echo $?
+split -x -l 20 hundred
+
+== stat cmp rev sums
+@ printf '3\n1\n2\n' > n; printf 'b 2\na 10\nc 1\n' > k; printf 'no newline' > nn; : > empty; mkdir dir; printf 'x\r\ny\r\n' > cr; echo z > 'sp ace'; ln -s . dir/loop
+stat -c %s n
+stat -c '%n %s %F' n; stat -c '%n %F' dir
+stat nosuch; echo $?
+stat --printf='%s\n' n
+stat -L -c %F dir/loop
+stat -c '%5s|%-5s|%05s' n
+cmp n k; echo $?
+cmp n n; echo $?
+cmp -s n k; echo $?
+cmp -l n k
+cmp n nosuch; echo $?
+cmp nn empty; echo $?
+cmp -n 1 n k
+cmp - n < n; echo $?
+rev n k
+rev nosuch; echo $?
+printf 'añb' | rev
+sha256sum n k
+sha256sum < n
+md5sum nosuch n; echo $?
+sha1sum n > s; sha1sum -c s; echo $?
+sha256sum n k > s; echo x >> n; sha256sum -c s; echo $?
+sha256sum n > s; rm n; sha256sum -c s; echo $?
+sha256sum n > s; sha256sum -c --quiet s; echo $?
+md5sum --tag n
+md5sum dir; echo $?
+printf 'garbage\n' | md5sum -c; echo $?
+shasum n
+shasum -a 256 n k
+shasum -a256 n
+shasum -a 512 n
+shasum -a 384 n
+shasum -b n
+shasum -a 256 -b n
+shasum < n
+shasum nosuch n; echo $?
+shasum -a 256 n k > s; shasum -a 256 -c s; echo $?
+shasum -a 256 n k > s; shasum -c s; echo $?
+shasum -a 512 n > s; shasum -c < s; echo $?
+shasum -a 256 n k > s; echo x >> n; shasum -a 256 -c s; echo $?
+shasum -a 256 n > s; rm n; shasum -a 256 -c s 2>/dev/null; echo $?
+echo "$(shasum -a 256 n | cut -d' ' -f1)  n" | shasum -a 256 --check; echo $?
+echo "$(shasum -a 256 n | cut -d' ' -f1) *n" | shasum -a 256 -c -; echo $?
+shasum -a 256 n > s; shasum -s -c s; echo $?
+printf 'garbage\n' | shasum -c; echo $?
+which ls sh nosuch | wc -l | tr -d ' '
+which nosuch; echo $?
+
+== diff
+@ printf 'a\nb\nc\n' > x; printf 'a\nB\nc\nd\n' > y; mkdir -p p/s q/s; cp x p/f; cp y q/f; echo o > p/only; echo t > q/s/new; printf 'a\r\nb\r\nc\r\n' > cr; printf 'b\0\1' > bin1; printf 'b\0\2' > bin2; seq 3000 > s1; seq 3000 | sed 's/^15$/x/; 2000d' > s2; printf '1\n2\nthree\n4\n5\n6\n7\n' > z1; printf '1\n2\n3\n4\n5\n7\n8\n' > z2
+diff x y; echo $?
+diff -u x y | tail -n +3
+diff -r p q; echo $?
+diff -rq p q; echo $?
+diff -rN p q >/dev/null; echo $?
+diff --color=always x y
+diff --color=always -u z1 z2 | tail -n +3
+diff --color=always -c x y | tail -n +3
+diff --color=auto -u x y | tail -n +3
+diff -u --label a --label b x y
+diff --color=always -u --label a --label b x y
+diff -y x y
+diff -y -W 40 x y
+diff -w x cr; echo $?
+diff bin1 bin2; echo $?
+diff x nosuch; echo $?
+diff - x < x; echo $?
+diff -q x y; echo $?
+diff -s x x; echo $?
+diff -U0 x y | tail -n +3
+diff -U 1 s1 s2 | tail -n +3
+diff -c x y | tail -n +4
+diff -i x y
+diff -x f -r p q
+diff -n x y
+diff -e x y
+diff --changed-group-format='%>' --unchanged-group-format='' x y
+diff --changed-group-format='%<' --unchanged-group-format='' z1 z2
+diff --unchanged-group-format='%=' --changed-group-format=$'<<<\n%<===\n%>>>>\n' z1 z2
+diff --new-line-format='+%L' --old-line-format='-%L' --unchanged-line-format=' %L' x y
+diff --new-line-format='' --unchanged-line-format='' z1 z2
+diff --old-line-format='' --new-line-format='%dn:%L' --unchanged-line-format='' z1 z2
+diff --line-format='%l;' x y
+diff --color=always -y -W 40 x y
+diff --color=always -r p q
+printf a > n1; printf b > n2; diff --color=always n1 n2; diff --color=always -u n1 n2 | tail -n +3; diff --color=always -y n1 x
+printf 'int f()\n{\n1\n2\n3\n4\n5\n6\n}\n' > c1; sed s/5/x/ c1 > c2; diff --color=always -up c1 c2 | tail -n +3; diff --color=always -cp c1 c2 | tail -n +3
+diff --color=always -e x y; diff --color=always -n x y
+diff --color=sometimes x y; echo $?
+diff --unchanged-group-format= --changed-group-format=$'%df,%dl %5dn %xm %dE%dF%dL%dM%dN %%%c\'x\'%c\'\\012\'' x y
+diff --unchanged-group-format= --old-group-format='%(N=1?one:many) %(e=f?x:y);' --new-group-format='new' --changed-group-format='both;' z1 z2
+diff --line-format='%03dn %.2xn|%L' x y
+diff --old-group-format='-%<' --new-group-format='+%>' x y
+diff --changed-group-format='a' --changed-group-format='b' x y; echo $?
+printf a > n1; printf b > n2; diff --line-format=%L n1 n2; diff --line-format=%l n1 n2; diff -D X n1 n2
+diff -r -D FOO p q
+diff -B -D FOO x y; printf 'a\n\nb\nc\n' > b1; diff -B -D FOO x b1
+diff -D FOO x x; diff --line-format= x x; echo $?
+diff -D FOO -u x y; echo $?
+diff -D FOO x y
+diff -D FOO z1 z2
+diff --ifdef=FOO z1 z2
+diff --normal x y
+ln -s . p/loop; ln -s . q/loop; diff -r p q 2>/dev/null; echo $?
+awk 'BEGIN{for(i=0;i<6000;i++)print (i*7919)%50}' > r1; awk 'BEGIN{for(i=0;i<6000;i++)print (i*104729+i*i)%50}' > r2; timeout 5 diff r1 r2 > /dev/null; echo $?; rm r1 r2
+mkdir e; echo 1 > e/é.txt; mkdir f; echo 2 > f/é.txt; diff -r -x '?.txt' e f; echo $?
+# Two files with next to nothing in common: 47 seconds, until 23 December.
+${PY:-python3} -c 'for name, step in ("long1", 7919), ("long2", 104729): open(name, "w").writelines(f"{n * n * step % 1009 % 50}\n" for n in range(20000))'; diff long1 long2 >/dev/null; echo $?; rm long1 long2
+
+== patch
+@ printf 'a\nb\nc\n' > f.txt; printf 'a\nb\nc\n' > x; mkdir t; printf -- '--- a/f.txt\n+++ b/f.txt\n@@ -1,3 +1,4 @@\n a\n-b\n+B\n c\n+d\n' > g.patch; printf -- '--- ../out.txt\n+++ ../out.txt\n@@ -1,3 +1,4 @@\n a\n-b\n+B\n c\n+d\n' > evil.patch; cp x ../out.txt
+patch < g.patch; echo $?
+patch -p1 < g.patch
+patch -p1 --dry-run < g.patch
+patch -p1 -s < g.patch; patch -R -p1 < g.patch
+patch -p1 -i g.patch -b
+patch x g.patch
+patch -o out x g.patch
+patch -p0 -f < evil.patch >/dev/null 2>&1; echo $?; cat ../out.txt
+patch -p1 -f < evil.patch >/dev/null 2>&1; echo $?; cat ../out.txt
+# Named by the person and not by the patch, it may be anywhere.
+patch ../out.txt < evil.patch >/dev/null; echo $?; cat ../out.txt
+printf -- '--- /dev/null\n+++ ../new.txt\n@@ -0,0 +1 @@\n+hi\n' | patch -p0 -f >/dev/null 2>&1; echo $?; ls ../new.txt 2>/dev/null; true
+printf -- "--- /dev/null\n+++ ${PWD%/*}/new\n@@ -0,0 +1 @@\n+hi\n" | patch -p0 -f >/dev/null 2>&1; echo $?; ls ../new 2>/dev/null; true
+printf -- '--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+hi\n' | patch -p1
+printf -- '--- a/f.txt\n+++ /dev/null\n@@ -1,3 +0,0 @@\n-a\n-b\n-c\n' | patch -p1
+rm f.txt; ln -s x f.txt; patch -p1 -f < g.patch >/dev/null 2>&1; echo $?; cat x
+rm f.txt; ln -s x f.txt; patch -p1 --follow-symlinks < g.patch >/dev/null 2>&1; echo $?; cat x
+echo garbage | patch -p1; echo $?
+patch -f t g.patch; echo $?
+patch -f nosuch g.patch; echo $?
+mkdir -p r; cp f.txt r/f.txt; ln -s r l; sed s,/f.txt,/l/f.txt, g.patch | patch -p1; cat r/f.txt
+
+== du
+@ mkdir -p p/s q; printf 'a\nb\nc\n' > x; printf 'a\nB\nc\nd\n' > y; cp x p/f; echo o > p/only; echo t > p/s/new; seq 3000 > s1; seq 90000 > big
+du -sb x y
+du -sb big | cut -f1
+du -b x
+du -ab p | sort | awk '$2 ~ /p\/./ && $2 !~ /s$/'
+du -cb x y
+du nosuch; echo $?
+du -0 -b x | tr '\0' '!'
+# A folder's own size is counted by the real one, and not here: it has none.
+du --apparent-size -h big s1
+du --apparent-size --si big s1
+du --apparent-size -BM big
+du --apparent-size -BK big
+du --apparent-size -B1000 big
+du --apparent-size --block-size=1M big
+du -b --exclude=big big x
+du -b --exclude='s*' -a p/f p/s/new x
+du -b -t 100 x big
+du -b --threshold=-100 x big
+du -Lb x
+ln -s big lnk; du -Lb lnk
+ln -s big lnk; du -DHb lnk | head -n 1
+du -b --time x | awk '{print NF}'
+touch -t 200101010000 x; du -b --time x
+du --apparent-size -BKB big; du --apparent-size -BkiB big; du --apparent-size -B 2K big; du --apparent-size -B nosuch big; echo $?
+du --apparent-size -m big; du --apparent-size -k big
+du -bt 600000 big x; du -bt 1K big x; du -bt -1K big x; du -bt x big; echo $?
+printf 'big\n*1\n' > ex; du -b -X ex big s1 x
+du -ab --exclude=p/s/new --exclude=only p/f p/s/new p/only
+cp x x2; du -b x x x2; du -bl x x x2
+du -bs --max-depth=1 x; echo $?
+ln x h1; du -b x h1
+~err du --nosuch; echo $?
+du -b nosuch x; echo $?
+printf 'x\0y\0' > l0; du -b --files0-from=l0
+mkdir -p v/.ajar; echo n > v/.ajar/n; echo m > v/m; du -ab v | grep -c ajar
+> 0
+? 1
+
+== tree
+@ mkdir -p d/a d/.h; echo xy > d/a/f; ln -s a d/l; echo 1 > 'd/sp ace'; chmod +x d/a/f; ln -s ../d d/up; touch -t 200101010000 'd/sp ace' ; seq 2000 > d/big; echo 'a' > d/.gitignore; touch d/File2 d/file10
+tree d
+tree -a d
+tree -L 1 d
+tree -L1 d; [ $? = 0 ]
+tree -d d
+tree -f d
+tree -i d
+tree -fi d
+tree -I a d
+tree -I 'a|big' d
+tree -P 'f' d
+tree -P '*i*' --prune d
+# Of a folder the real one says its size on that disk.
+tree -s d/a | tail -n +2
+tree -h d/a | tail -n +2
+tree -h d | grep big
+tree --si d | grep big
+tree -p d/a
+tree -ps d/a | tail -n +2
+tree -D d | grep sp
+tree -shpD d | grep sp
+tree --du d/a | tail -n +2 | head -n 1
+tree --du -h d/a | tail -n 1 | sed 's/^ *[0-9]* //'
+tree -F d
+tree -n d
+tree -C d
+tree -J d
+tree -Ji d
+tree -J -L 1 d
+tree -J -d d
+tree -Jf d/a
+tree -J d d/a
+tree -JpD d | grep sp
+mkdir -p u/e; : > u/x.png; : > u/y.tar.gz; ln -s nosuch u/orphan; mkfifo u/ff; tree -C u; tree -F u; tree -J u
+mkdir -p u/e/f u/g; : > u/g/x; tree --prune u; tree -d --prune u
+tree -F d/; tree -f d/a/; tree -f d/a .
+printf '*.log\n!keep.log\n/top\nbuild/\ndocs/*.txt\n**/deep/x\n' > .gitignore; mkdir -p docs/in build top in/top in/deep; touch a.log keep.log build/x top/y in/top/y docs/a.txt docs/in/a.txt in/deep/x in/b.log; echo '!b.log' > in/.gitignore; tree --gitignore .
+tree --ignore-case -P 'F*' d
+tree -I 'a/|big/' d
+tree --filesfirst d
+tree --sort=size d
+~out tree --sort=nosuch d
+tree --dirsfirst d
+tree -r d
+mkdir u; touch -t 200301010000 u/a; touch -t 200101010000 u/b; touch -t 200201010000 u/c; tree -t u; tree -tr u
+tree -v d
+mkdir u; touch u/f1 u/f10 u/f2 u/f01 u/g; tree -v u; tree -rv u
+tree -U d >/dev/null; echo $?
+tree --noreport d
+tree -l d
+tree nosuch; echo $?
+tree d nosuch; echo $?
+tree -aI '.h' d
+tree -L 2 -a d
+tree --gitignore d
+tree d/a/f
+tree -o out d/a
+tree --charset ascii d
+tree --charset=utf-8 d/a
+tree -Q d
+tree -N d/a
+tree -L 0 d; echo $?
+tree -L x d; echo $?
+mkdir u; touch u/é.txt u/ab.txt; tree -I '?.txt' u
+mkdir -p v/.ajar; echo n > v/.ajar/n; echo m > v/m; tree -a v
+> v
+> └── m
+>
+> 1 directory, 1 file
+
+== find
+@ mkdir -p d/sub 'd/sp ace' d/.hid; echo a > d/a.txt; echo bb > d/sub/b.py; echo c > 'd/sp ace/c d.txt'; echo é > d/é.txt; echo x > d/日本.md; : > d/empty; ln -s ../a.txt d/sub/l; ln -s .. d/sub/up; ln -s nope d/dang; echo h > d/.hid/h; ${PY:-python3} -c 'import os, time; os.utime("d/a.txt", (time.time() - 3 * 86400,) * 2)'; chmod 755 d/sub/b.py; mkdir e
+find d -name '?.txt' | sort
+find d -name '??.md'
+find d -name '[é]*'
+find d -name '[!a-z]*' | sort
+find d -iname 'É.TXT'
+find d -iname 'A.TXT'
+find d -path 'd/?.txt' | sort
+find d -type f | sort
+find d -type f -size -2c | sort
+find d -empty | sort
+find d -mtime +1
+find d -mmin -5 -type f | sort
+find d -newer d/a.txt -type f | sort
+find d -newermt '2 days ago' -type f | sort
+find d -newermt '2 days ago' ! -type d -name 'a*'
+find d ! -newermt yesterday -type f | sort
+find d -newermt '2020-01-01' -type f | sort
+find d -newermt '2020-01-01 10:00' -type f | sort
+find d ! -newermt '1 hour ago' -type f | sort
+find d ! -newermt '-1 day' -type f | sort
+find d ! -newermt 'last week' -type f | sort
+find d ! -newermt '1 week ago' -type f | sort
+find d ! -newermt '10 minutes ago' -type f | sort
+find d -newermt now -type f | sort
+find d -newermt today -type f -name nosuch; echo $?
+find d -newermt nonsense; echo $?
+touch -t 202002290000 m; for t in '2020-03-29 1 month ago' '2020-03-01 yesterday' 'Feb 29, 2020' '29 feb 2020' 2/29/2020 '2020-02-28 1 day' '2019-12-29 2 months' '2020-02-29 00:00:01' '2020-03-07 1 week ago'; do find m ! -newermt "$t"; find m -newermt "$t 1 second ago"; done
+touch -t 202002290000 m; find m -newermt '2020-02-31'; echo $?; find m -newermt '2020-02-28 25:00'; echo $?; find m -newermt '2020-02-28 11:59pm'; find m -newermt '2020-02-20T10:00:05Z'
+find d -newermt '3 days' ; find d -type f -newermt 'yesterday' -name '*.md'; find d -type f ! -newermt 'last month'
+find d -maxdepth 1 | sort
+find d -name '*.txt' -exec echo {}.bak \; | sort
+find d -name '*.txt' -execdir echo {} \; | sort
+find d -name '*.txt' -print0 | sort -z | xargs -0 cat
+find d -name '*.txt' -delete
+find d -path d/sub -prune -o -type f -print | sort
+find d -regex '.*\.\(py\|md\)' | sort
+find d -regextype posix-extended -regex '.*\.(py|md)' | sort
+find d -printf '%f %y\n' | sort
+find d nosuch -name a.txt; echo $?
+find d -name a.txt -exec false {} + ; echo $?
+find d -foo; echo $?
+find e -maxdepth 0 -exec rm -rf {} \;
+
+== dump
+@ printf 'hello world\nfoo\n' > f; printf 'abcdefghijklmnopqrstuvwxyz0123456789' > g; : > e; seq 5000 > big
+xxd f
+xxd -p g
+xxd -r -p <<< 68656c6c6f
+xxd f | xxd -r
+xxd -s 3 -l 4 f
+xxd -l 16 -p /dev/zero
+xxd -l 4 -s 2 /dev/zero
+yes | xxd -l 16
+seq 100 | xxd -s 5 -l 8
+xxd -s -4 f
+xxd -c 8 f
+xxd -g 1 f
+xxd -b f
+xxd -u f
+xxd -i f
+xxd nosuch; echo $?
+hexdump f
+hexdump -C f
+hexdump -C -n 4 f
+hexdump -n 16 -C /dev/zero
+yes | hexdump -n 16 -C
+yes | hexdump -C -s 1 -n 4
+hexdump -C -n 20 f g
+hexdump -s 3 -C f
+hexdump -v -e '1/1 "%02x"' f
+hexdump -v -e '/1 "%02x"' f
+hexdump -ve '1/1 "%.2x"' f
+hexdump -v -e '16/1 "%02x " "\n"' f
+hexdump -e '16/1 "%02x " "\n"' f
+hexdump -v -e '4/1 "%02x" " "' f
+hexdump -v -e '1/4 "%08x\n"' g
+hexdump -v -e '1/2 "%u "' g
+hexdump -v -e '8/1 "%3d "' -e '"\n"' g
+hexdump -v -e '"%08.8_ax  " 8/1 "%02x " "  |" 8/1 "%_p" "|\n"' f
+hexdump -e '"%07.7_ax " 8/2 "%04x " "\n"' g
+hexdump -v -e '1/1 "%c"' g
+hexdump -v -e '"%_c"' f
+hexdump -v -e '"0x" 1/1 "%02X" ","' f
+hexdump -e '1/4 "%d " 2/1 "%u,"' -e '"\n"' g
+hexdump -e '"%_Ad\n"' -e '"%06.6_ao  " 3/4 "%012u   "' -e '"\n"' g
+hexdump -v -e '1/1 "%_u "' f; printf '\001\177\200' | hexdump -e '1/1 "%_u "'
+hexdump -v -e '1/1 "%5.3d|"' g; hexdump -e '/2 "%x%%"' g
+printf '\377\376\001\002' | hexdump -e '1/2 "%d %%" 1/2 "%i\n"'; printf '\377\376\001\002' | hexdump -e '1/1 "%d "'
+hexdump -v -e '4/1 "%_c" "\n"' f
+hexdump -e '1/4 "%4s" "|"' g; hexdump -e '"%.4s|"' g; hexdump -e '"%-6.4s|"' g
+yes | head -c 200 | hexdump -e '8/1 "%02x " "\n"'
+hexdump -e '1/4 "%02x %02x"' f; echo $?
+hexdump -e '%02x' f; echo $?
+hexdump -e '1/3 "%x"' f; echo $?
+hexdump -s 4 -n 9 -e '"%_ax: " 4/1 "%02X" "\n"' g
+hexdump -e '1/8 "%x\n"' g; hexdump -e '1/8 "%.3e\n"' g
+hexdump -C -e '"x\n"' f
+hexdump -e '3 "%_p"' -e '"\n"' f
+hexdump --format '4/1 "%02x"' f
+hexdump -c f
+hexdump -b f
+hexdump -x f
+hexdump -C nosuch; echo $?
+hexdump -C f g
+hexdump < f
+
+== text
+@ printf 'one two\nthree\n' > t; printf 'name,age\nbob,3\nal,20\n' > d.csv; printf 'a\r\nb\r\n' > crlf; printf '\211PNG\r\n\032\n\0\1\r\n' > i.png; printf 'a\nb\n' > lf; printf 'caf\351\n' > l1
+# A table's last column is padded by one release and not by the next.
+column -t t | sed 's/ *$//'
+column -s, -t < d.csv
+column -s, -t -o ' | ' d.csv
+column nosuch; echo $?
+column -t nosuch d.csv; echo $?
+printf 'a b\n\nc d\n' | column -t
+column -t -N x,y t | sed 's/ *$//'
+strings -n 3 t
+strings nosuch; echo $?
+strings -t d t
+printf '%s\n' '$HOMEX $(x) ${A}x \$A $NOPE. $1 $$' | A=1 envsubst
+printf '$A $B\n' | A=1 B=2 envsubst '$A'
+printf '${A:-def}\n' | envsubst
+envsubst -v '$A ${B} $A'
+less t
+less -p x t
+less -R -p two t
+less -N t >/dev/null; echo $?
+less nosuch 2>&1; echo $?
+> less: nosuch: No such file or directory
+> 1
+cat t | less
+dos2unix crlf; echo $?
+dos2unix *; echo $?
+dos2unix i.png; echo $?
+dos2unix -f i.png; echo $?
+dos2unix -n crlf out; echo $?
+dos2unix -k crlf; echo $?
+dos2unix -q crlf; echo $?
+dos2unix -i crlf lf; echo $?
+dos2unix -ic crlf lf; echo $?
+dos2unix nosuch; echo $?
+dos2unix < crlf
+dos2unix lf; echo $?
+printf '\357\273\277a\r\n' > bom; dos2unix -q bom
+printf 'a\r\rb\r' > cr; dos2unix -q cr
+unix2dos lf; echo $?
+unix2dos crlf; echo $?
+unix2dos -q i.png; echo $?
+unix2dos -n lf out; echo $?
+unix2dos < lf
+dos2unix --nosuch crlf 2>&1; echo $?
+> dos2unix: unsupported option '--nosuch'
+> 2
+iconv -f latin1 -t utf-8 l1
+iconv -f utf8 -t latin1 t
+printf '\303\251\n' | iconv -f utf-8 -t ascii; echo $?
+printf 'ab\303\251cd\n' | iconv -f utf-8 -t ascii; echo $?
+printf '\303\251x\n' | iconv -f utf-8 -t ascii -c; echo $?
+printf 'caf\303\251 na\303\257ve \342\200\234q\342\200\235 \342\202\2545\n' | iconv -f utf-8 -t ascii//TRANSLIT; echo $?
+printf 'don\342\200\231t \342\200\223 \342\200\224 \342\200\246 \302\253a\302\273 \302\251 \302\256 \342\204\242 \303\237 \303\246 \305\223 \303\270 \305\202 \303\206\n' | iconv -f utf-8 -t ascii//TRANSLIT
+printf '\303\234ber stra\303\237e \302\243 \302\245 \302\275 \303\227 \342\200\242 \302\240| \302\260\n' | iconv -t ascii//TRANSLIT
+printf '\346\227\245\n' | iconv -f utf-8 -t ascii//TRANSLIT; echo $?
+printf '\342\202\254\n' | iconv -f utf-8 -t latin1//TRANSLIT; echo $?
+printf 'a\351b\n' | iconv -f utf-8 -t latin1; echo $?
+iconv -f nosuch -t utf-8 t; echo $?
+iconv -f utf-8 -t utf-16le t | od -An -tx1 | tr -d ' \n'
+iconv -f utf-8 -t utf-8 -o out t
+iconv -f latin1 -t utf-8 l1 nosuch; echo $?
+file t
+file -b t
+file --mime-type -b t
+file -i t
+file --mime-encoding t
+file -i l1
+file -b crlf
+file nosuch; echo $?
+printf 'caf\303\251\n' > u; file u; file -i u
+seq 60000 | tr '\n' ' ' > w; printf 'é\n' >> w; awk 'BEGIN{for(i=0;i<40000;i++)printf "éé\n"}' > w8; file w8; rm w w8
+ln -s t s; file s; file -L s
+: > z; file z; file -b --mime-type z
+printf '\377\376a\0b\0\n\0' > u16; file -i u16
+printf '\0\1\2' > b; file b; file -i b
+id nosuch; echo $?
+id root
+id -un root
+id -u nosuch; echo $?
+tput bold | cat -v
+printf 'bold\nrev\n' | tput -S | cat -v
+printf 'setaf 1\ncup 1 2\n' | tput -S | cat -v
+tput nosuch; echo $?
+
+== timeout
+# It says what it stopped, since the runtime makes 124 a 79; and it stops it with KILL.
+~err timeout 0.3 sleep 5; echo $?
+timeout 5 sh -c 'exit 3'; echo $?
+~err timeout 0.3s sleep 5; echo $?
+~err timeout --preserve-status 0.3 sleep 5; echo $?
+~err timeout --preserve-status -s KILL 0.3 sleep 5; echo $?
+timeout --preserve-status 5 sh -c 'exit 4'; echo $?
+timeout; echo $?
+timeout 1; echo $?
+timeout abc sleep 1; echo $?
+timeout --nosuch 1 sleep 1; echo $?
+timeout 1 nosuch; echo $?
+timeout 1 /; echo $?
+timeout 5 sh -c 'kill -9 $$'; echo $?
+timeout 0 echo x
+timeout 1m echo x
+echo piped | timeout 2 cat
+exec 2>/dev/null; watch -n 0.2 -t echo hi > o & sleep 2; kill $!; wait; grep -c hi o >/dev/null && echo yes; rm o
+exec 2>/dev/null; watch --interval=0.2 -t echo hi > o & sleep 2; kill $!; wait; grep -c hi o >/dev/null && echo yes; rm o
+
+== compress
+@ seq 3000 > s1; printf 'a\nb\n' > x; mkdir dir
+xz -k s1; xz -d -c s1.xz | cmp - s1
+xz -T0 -k s1
+xz -T0 -9e -k s1
+xz -T 4 s1
+xz --threads=0 s1
+xz -kv s1 2>/dev/null
+xz -0 s1; unxz s1.xz
+xz -z -f s1
+xz -t s1; echo $?
+xz s1; xz -t s1.xz; echo $?
+xz -l s1; echo $?
+xz -T1 s1; xz -l s1.xz
+xz -T1 -k s1; cat s1.xz s1.xz > two.xz; xz -l two.xz
+xz s1; xz -l nosuch s1.xz | grep -c .; echo junk > j.xz; xz -l j.xz >/dev/null; echo $?
+xz -T1 -C sha256 x; xz -l x.xz
+xz -T x s1; echo $?
+bzip2 -kv s1 2>/dev/null
+xz < x | xz -d
+xz nosuch s1; echo $?
+xz dir; echo $?
+echo junk > j.xz; unxz j.xz; echo $?
+xz s1; echo x > s1; unxz s1.xz </dev/null; echo $?
+bzip2 -k s1; bzip2 -t s1.bz2; echo $?
+bzip2 s1; bunzip2 s1.bz2
+echo junk > j.bz2; bunzip2 j.bz2; echo $?
+bzip2 < x | bunzip2
+
+== sqlite3
+@ printf 'a,b\n1,"x, y"\n2,z\n' > t.csv; $PY -c "import sqlite3; d=sqlite3.connect('d.db'); d.execute('create table t(id integer primary key, name text, v real, b blob)'); d.executemany('insert into t values(?,?,?,?)', [(1,'a,b',0.1,b'\0\xff'),(2,'say \"hi\"',1.0,None),(3,'line\ntwo',1e21,b'A'),(4,'',12345678.123456789,'x')]); d.commit()"
+sqlite3 d.db 'select * from t where id<>1'
+sqlite3 d.db 'select b from t where id=1' | od -An -tx1 | tr -d ' \n'
+sqlite3 -csv d.db 'select id,name,v from t'
+sqlite3 -header -csv d.db 'select id,name from t'
+sqlite3 -csv -header d.db 'select id as "a b", name from t' > out.csv
+sqlite3 -header d.db 'select id,name,v from t'
+sqlite3 -separator , d.db 'select id,v from t'
+sqlite3 -json d.db 'select id,name,v from t'
+sqlite3 -json d.db 'select id from t where 0'
+sqlite3 -column -header d.db 'select id,name from t where id<3'
+sqlite3 -column d.db 'select id,name from t where id<3'
+sqlite3 -line d.db 'select id,name from t where id<3'
+sqlite3 -box d.db 'select id, name from t where id<3'
+sqlite3 -table d.db 'select id, name from t where id<3'
+sqlite3 -markdown d.db 'select 1 as a, 2 as bcd'
+sqlite3 -tabs d.db 'select 1,2'
+sqlite3 -list d.db 'select 1,2'
+sqlite3 -quote d.db "select 1 as a, 'x''y', null, 1.5, x'0a'"
+sqlite3 -html d.db 'select 1 as a'; [ $? != 9 ]
+sqlite3 -nullvalue NULL d.db 'select b from t where id=2'
+sqlite3 d.db .tables
+sqlite3 d.db 'create table a(x); create table bbbbbb(x); create view w as select 1' '.tables'
+sqlite3 d.db .schema
+sqlite3 d.db '.schema t'
+sqlite3 d.db .dump
+sqlite3 d.db '.dump nosuch'
+sqlite3 d.db 'create table u(a,b); insert into u values(1.5,null)' '.dump u'
+echo 'select count(*) from t;' | sqlite3 d.db
+printf '.mode csv\n.headers on\nselect id,name from t;\n' | sqlite3 d.db
+printf '.mode csv\n.import t.csv x\nselect * from x;\n' | sqlite3 d.db
+sqlite3 d.db '.import --csv t.csv x' 'select * from x'
+sqlite3 d.db '.mode csv' '.import --skip 1 t.csv y' 'select * from y'
+sqlite3 d.db 'create table x(a int, b text)' '.import --csv --skip 1 t.csv x' 'select a+1, b from x'
+sqlite3 d.db '.import --csv nosuch.csv x'; echo $?
+sqlite3 d.db 'select 1; select 2'
+sqlite3 d.db 'select nosuch'; echo $?
+printf 'select nosuch;\nselect 1;\n' | sqlite3 d.db; echo $?
+printf 'select nosuch;\nselect 1;\n' | sqlite3 -bail d.db; echo $?
+printf '.nosuch\nselect 1;\n' | sqlite3 d.db; echo $?
+sqlite3 d.db '.nosuch' 'select 1'; echo $?
+printf 'select 1' | sqlite3 d.db; echo $?
+printf 'select 1,\n -- c;\n 2;\nselect 3;' | sqlite3 d.db; echo $?
+sqlite3 new.db 'create table x(a); insert into x values(1); select * from x'
+sqlite3 -readonly d.db 'insert into t(id) values(9)'; echo $?
+sqlite3 :memory: 'select 1/3.0, 1e100, 100.0, 1.5e-7, 9007199254740993, 0.1+0.2, 1e15, 1e16, 1e21, -0.0, 123456789012345678'
+sqlite3 :memory: 'select 1e-5, 1e-4, 12345678.9, 1e14, 3.0e10, 0.5, -2.50, 1e300*10, 2.0/3'
+sqlite3 -cmd '.mode csv' :memory: "select 'a,b'"
+sqlite3 -batch -init /dev/null :memory: 'select 1'
+sqlite3 t.csv 'select * from sqlite_master'; echo $?
+sqlite3 d.db 'begin; insert into t(id) values(9); commit; select count(*) from t'
+sqlite3 -noheader d.db 'select 1'
+sqlite3 d.db '.mode json' 'select id from t'
+sqlite3 d.db '.headers on' 'select id from t'
+sqlite3 d.db '.mode column' 'select id from t'
+sqlite3 d.db '.separator ;' 'select id, v from t'
+sqlite3 d.db '.nullvalue -' 'select b from t where id=2'
+sqlite3 d.db 'create index ix on t(name)' .indexes '.indexes t'
+sqlite3 d.db 'pragma table_info(t)'
+sqlite3 d.db '.backup b.db'
+sqlite3 d.db '.save b.db'
+sqlite3 d.db '.output o.txt' 'select 1' '.output' 'select 2'
+printf '.once o.txt\nselect 1;\nselect 2;\n' | sqlite3 d.db
+echo 'select 7;' > q.sql; sqlite3 d.db '.read q.sql'
+echo 'select 7;' > q.sql; sqlite3 d.db < q.sql
+sqlite3 d.db '.print hi there'
+sqlite3 d.db '.quit'; echo $?
+sqlite3 d.db 'insert into t(id) values(1)'; echo $?
+{ echo 'create table big(a,b);'; echo 'insert into big values'; seq -f "(%g,'x')," 30000; echo "(0,'y');"; echo 'select count(*) from big;'; } | sqlite3 :memory:
+
+sqlite3 -json :memory: 'select 1/3.0, 2/3.0, 3.14159, 123456.789, 1e-7, 1e22, 5e-324, 0.3'
+sqlite3 d.db '.mode column' 'select id, name from t'; sqlite3 -box d.db 'select id, name from t'; sqlite3 -markdown d.db 'select id, name from t'
+sqlite3 -header d.db '.mode insert foo' 'select id, name, v from t'; sqlite3 d.db '.mode insert' 'select id, b from t'
+sqlite3 -html -header d.db 'select id, name from t'; sqlite3 -quote -header d.db 'select id, name from t'; sqlite3 -tabs -header d.db 'select id, name from t'
+sqlite3 -json :memory: "select null as a, 'é\"\\\t\x01' as b, x'41' as c"
+sqlite3 -csv :memory: "select 'é', 'a b', 'it''s', '', null, 'a|b', 'x-y_z.1'"
+sqlite3 -csv -nullvalue - :memory: "select null, ''"
+sqlite3 d.db -header -csv 'select id from t where id=1'; sqlite3 --csv d.db "select 'a b'"
+sqlite3 s.db 'create table "my t"(x integer primary key autoincrement, y); insert into "my t"(y) values(1.0),(null); create table b(c); create trigger tr after insert on b begin select 1; select 2; end; create view w as select c, 1 from b; create index i1 on b(c); insert into b values(5)' .dump .schema '.schema b' '.dump b' '.tables %b%'
+sqlite3 d.db .dump | sqlite3 e.db; sqlite3 e.db 'select id, name from t'; rm e.db
+sqlite3 d.db '.databases' | sed 's, /.*/, ,'
+sqlite3 d.db '.headers'; echo $?; sqlite3 d.db '.separator'; echo $?; sqlite3 d.db '.read nosuch' 'select 1'; echo $?; sqlite3 d.db '.mode foo' 'select 1'; echo $?
+sqlite3 d.db '.exit 3'; echo $?; printf 'select 1;\n.exit 3\nselect 2;\n' | sqlite3 d.db; echo $?
+sqlite3 d.db '.separator "\t"' 'select 1,2' ".print \"a\\tb\" c 'd e'"
+printf '1,2,3\n4\n5,6\n' > c.csv; sqlite3 s.db 'create table t(a, b)' '.import --csv c.csv t' 'select * from t' '.import --csv c.csv n' 'select * from n' '.schema n' 2>/dev/null
+printf 'a,a,b\n4\n5,6,7,8\n' > c.csv; sqlite3 s.db '.import --csv c.csv m' 'select * from m' '.schema m' 2>/dev/null
+printf 'a;b\n4;"5;"\n' > c.csv; sqlite3 s.db '.separator ;' '.import c.csv k' 'select * from k'
+printf 'select 1;;\n;\n--x\nselect 2; -- y\n/* ; */ select 3\n;' | sqlite3 d.db; printf "select ';', \"a;\n\" from (select 1 as \"a;\n\");select [b;] from (select 2 as [b;]);" | sqlite3 d.db
+printf '#c\nselect 1;\n' | sqlite3 d.db; sqlite3 d.db 'select 1' '' 'select 2'
+sqlite3 d.db '.backup b.db'; sqlite3 r.db '.restore b.db' 'select count(*) from t'
+sqlite3 d.db '.mode ascii' 'select 1' 2>&1; echo $?
+> sqlite3: .mode ascii is not here
+> 1
+sqlite3 -nosuch d.db; echo $?
+sqlite3 -version | grep -c '^3\.'
+== bc
+@ :
+echo '1+1' | bc
+echo '10/3' | bc
+echo 'scale=2; 10/3' | bc
+echo '10/3' | bc -l
+echo '-2^2' | bc
+echo '2^-2^2' | bc
+echo '2^3^2' | bc
+echo '3-2^2' | bc
+echo 'scale=2;-2^2+10' | bc
+echo 'x=3;-x^2' | bc
+echo '(-2)^2' | bc
+echo '-(2)^2' | bc
+echo '2*-3' | bc
+echo '2--3' | bc
+echo '1/3*3' | bc
+echo 'scale=5;1/3*3' | bc
+echo 'obase=2;5.25' | bc
+echo 'obase=2;10' | bc
+echo 'obase=2;-5' | bc
+echo 'obase=16;10.5' | bc
+echo 'obase=16;255' | bc
+echo 'obase=16;.1' | bc
+echo 'obase=8;scale=3;1/3' | bc
+echo 'obase=100;123456' | bc
+echo 'obase=20;-1234.5' | bc
+echo 'ibase=16;FF' | bc
+echo 'ibase=16;A.8' | bc
+echo 'ibase=2;1010.1' | bc
+echo 'ibase=2;obase=16;1111' | bc
+echo 'obase=16;ibase=2;1111' | bc
+echo 'ibase=2;F' | bc
+echo 'ibase=2;12' | bc
+echo 'ibase=16;obase=2;FF' | bc
+echo 'ibase=8;17;ibase=A;17' | bc
+echo 'scale=50;4*a(1)' | bc -l
+echo '4*a(1)' | bc -l
+echo 's(1);c(1);a(2);l(2);e(1)' | bc -l
+echo 'scale=30;s(10);c(-3);a(-0.5);e(-2);l(.5)' | bc -l
+echo 's(0);c(0);a(0);l(1);e(0)' | bc -l
+echo 'l(0);l(-1)' | bc -l
+echo 'j(0,1)' | bc -l
+echo '2^200' | bc
+echo '2^1000' | bc
+echo '10^100+1' | bc
+echo '(10^80+1)*(10^80+1)' | bc
+echo 'scale=100;1/3' | bc
+echo '2^2000%1000007' | bc
+echo '1.5%1;-7%3;7%-3;scale=2;7%3' | bc
+echo '10%0;5' | bc; echo $?
+echo '1/0' | bc; echo $?
+echo '0^0;0^5' | bc
+echo '2^0.5;2^1.5' | bc
+echo '1.23^3;scale=1;1.23^3' | bc
+echo '1.50*2;.5;-.5;0.0;1.10' | bc
+echo 'sqrt(2);scale=5;sqrt(2);sqrt(16);sqrt(0)' | bc
+echo 'sqrt(-1)' | bc
+echo 'length(1234.5);scale(1.234);length(0);length(.05)' | bc
+echo 'x=5;x++;x;++x;x--;x+=3;x' | bc
+echo '3>2;2>3;2==2;1!=1' | bc
+echo '3>2 && 1>2;1||0;!1' | bc
+printf '"hi"\n2+2\n' | bc
+echo '"a\tb"' | bc
+echo '1+' | bc; echo $?
+echo '(1+2' | bc; echo $?
+printf '1+1\nquit\n2+2\n' | bc
+printf '/* c */ 1+1 # x\n2+2\n' | bc
+echo 'a[1]=5;a[1]+1' | bc
+echo 'last=4;last+1;.' | bc
+echo '3;.+1' | bc
+echo 'scale=3;scale;ibase;obase' | bc
+echo '3.5+2' | bc
+bc <<< '2^10'
+bc -l <<< 'l(10)/l(2)'
+echo 1+2+3+4 | bc
+echo '1000000*1000000/7' | bc -l
+echo 'scale=2;100*1.18' | bc
+echo 'scale=0;7/2;-7/2' | bc
+echo '1+1' > f.bc; bc f.bc </dev/null
+echo '1+1' > f.bc; echo '3+3' | bc -q f.bc
+bc nosuch </dev/null; echo $?
+echo 'scale=20;e(100)' | bc -l
+echo 'scale=60;e(1.5);s(1)' | bc -l
+printf '2^3 ^2\n!5\n1&&0||1\na[0]=2;a[0]+a[1]\na[1]++;a[1]\nx=5;-x--;x\na=b=3;a+b\n!0+1\n!1==0\n1||0&&0\n-!1\n1<2<3\n2^x=3\n' | bc
+echo 'print 5,"x\n",6,"a\tb\q\n"' | bc
+echo 'ibase=2;101.1;15;ibase=1010;ibase=16;FF.FF;AB;A' | bc
+printf 'scale=5;2^-2;0^-1\n1.55^3\nscale=-1;scale;scale=1.7;scale\n5%%2.3\nscale=3;5%%2.3\nscale=2;-7%%3;-7/3\n' | bc
+echo 'length(100.00);length(.001);length(0.0);length(-5.5);sqrt(2.0000);sqrt(.25);sqrt(1.44);scale=3;sqrt(10)' | bc
+echo 's(.5);s(100);s(-1);c(.5);c(100);a(100);a(.1);l(100000);l(.00001);e(.1);e(10.5);e(-30);j(1,2);j(2,0.5);c(1.57)' | bc -l
+echo 'scale=0;s(1);l(3);e(1);a(1);c(1);scale=5;s(1);c(1);a(1);l(3);e(2);e(-2)' | bc -l
+printf '1\nquit 2\n' | bc; echo '1;quit;2' | bc; echo '1;halt;2' | bc
+printf '"a\nb"\n1 /* x\ny */ + 2\n1+\\\n2\n' | bc
+printf '1 2\n5/0;6\n7\n(1)(2)\n)\n8\n' | bc 2>/dev/null
+echo 'obase=2;2^70;.1;obase=16;2^300;.0001;-.5' | bc
+echo 'obase=17;300;2^300;obase=100;.25;1.05;obase=3;scale=10;1/3' | bc
+echo '-1/3;-.0;0.000;00012;1.;.;last=5;last;x+=2;x-=1;x*=5;x/=2;x%=2;x^=3;x' | bc
+echo '2^300' | BC_LINE_LENGTH=0 bc
+echo 'if (1) 5' | bc
+> bc: line 1: 'if' is not in this bc, which does expressions; python does the rest
+? 1
+
+== nano
+@ printf 'one two\ntwo\n' > t.txt
+t.txt :: A^Xy<enter>
+t.txt :: A^Xn
+t.txt :: <c-right>A^Xy<enter>
+t.txt :: <end><c-left>A^Xy<enter>
+t.txt :: <s-right>B^Xy<enter>
+t.txt :: IMPORTANT ^U^Xy<enter>
+t.txt :: <down>^U^X
+t.txt :: A^X<enter>^C^Xy<enter>
+t.txt :: A^Xq^Xn
+t.txt :: A^X^CB^Xy<enter>
+t.txt :: A^Xy^CB^Xn
+t.txt :: A^O<enter>B^Xy<enter>
+t.txt :: <right><right>^K<right>^U^Xy<enter>
+t.txt :: <right>^K^U^U^Xy<enter>
+t.txt :: ^K^K^K^U^Xy<enter>
+t.txt :: <c-right><c-right>A<c-left><c-left>B^Xy<enter>
+t.txt :: <down><down>A<del>B^Xy<enter>
+t.txt :: ^Wtwo<enter>A^Xy<enter>
+t.txt :: <down><end><del>A^Xy<enter>
+@ printf '1\n2\n3\n4\n' > t.txt
+t.txt :: ^K^K^K^U^Xy<enter>
+t.txt :: ^K^K<down>^U^Xy<enter>
+t.txt :: ^K<down>^K^U^U^Xy<enter>
+t.txt :: ^K^U^U^Xy<enter>
+@ printf 'a\r\nb\r\n' > t.txt
+t.txt :: A^Xy<enter>
+@ printf 'a\nb' > t.txt
+t.txt :: A^Xy<enter>
+@ : > t.txt
+t.txt :: ^O<enter>^X
+t.txt :: <tab>x^Xy<enter>
+t.txt :: éZ^Xy<enter>
+@ printf 'all:\n' > t.txt
+t.txt :: <down><tab>echo hi^Xy<enter>
+@ printf 'a\nb\nc\nd\n' > t.txt
++3 t.txt :: X^Xy<enter>
++3,2 t.txt :: X^Xy<enter>
+@ mkdir d
+d :: ^X
+@ printf 'caf\351\n' > t.txt
+t.txt :: A^Xy<enter>
+@ printf 'a\nb\r\nc\rd\n' > t.txt
+# The real one takes the CR off a line in the middle; here only what is typed changes.
+t.txt :: <down>A^Xy<enter>
+> {"t.txt": "a\nAb\r\nc\rd\n"}
+@ printf '\ta\tb\n' > t.txt
+t.txt :: <end>X<left><left>Y^Xy<enter>
+new.txt :: hi^Xy<enter>
+new.txt :: hi<enter><enter>x^O<enter>^X
+-w :: hi^Xynamed.txt<enter>
+@ printf 'one\n' > t.txt; printf 'two\n' > u.txt
+t.txt :: A^O<bs><bs><bs><bs><bs>u.txt<enter>n^C^Xn
+== --help
+for c in sort tail find diff patch cmp tree du stat split xargs zip unzip bzip2 bunzip2 xz unxz hexdump xxd cal rev which sha256sum sha1sum md5sum mv cp rm tar chmod chown chgrp whoami logname groups id hostname timeout watch less more file strings column envsubst shasum uuidgen iconv dos2unix unix2dos tput stty bc sqlite3; do $c --help </dev/null 2>/dev/null | head -1 | grep -q "^usage: " || echo "$c"; done; echo asked
+> asked
+sort --help | sed -n 1p; timeout 5 rev --help
+> usage: sort [options] [FILE]...
+> usage: rev [FILE]...
+> 
+> Each line backwards.
+== shell
+# With the functions every bash of the pad's has, and programs that take their
+# arguments as lines, as the sandbox's do (tools/lines.sh). M is an argument
+# with a line break in it.
+@ printf '%s\n' 'printf "<%s>" "$@"; echo; echo "$0 ${BASH_SOURCE[0]} $#"' > s.sh; printf 'b 1\na 2\n' > t; echo '{"a":1}' > j; printf '%s\n' 'console.log(JSON.stringify(process.argv.slice(2)), process.argv.length, process.execArgv.length)' > s.js; printf '%s\n' '<?php var_dump(array_slice($argv, 1), $argc);' > s.php; printf 'import sys\nprint(sys.argv[1:])\n' > s.py
+M=$'line one\nline "two" \'3\' $4 \\n 5%\n'; ./s.sh 2>/dev/null; bash ./s.sh "$M" b
+M=$'one\ntwo'; bash s.sh a "$M" '' | head -2
+M=$'one\ntwo'; bash -eu -o pipefail ./s.sh -x "$M"; bash -- ./s.sh "$M"; echo 'echo "$1$0"' > p.sh; sh ./p.sh "$M"
+M=$'one\ntwo'; bash -c 'echo "$1" "$0" $#' _ "$M"; bash -c 'echo "$0"; echo "$1"' name "$M"
+bash -c $'echo one\necho "$1" "$2" $#' _ 'a b' $'c\nd'; bash -c $'echo "$0"\necho $#'; bash -c $'exit 3\n'; echo $?
+~linux bash -c $'false\necho "$?" $LINENO'; bash -ec $'false\necho no'; echo $?; bash -c $'if\n' 2>/dev/null; echo $?; bash -euo pipefail -c $'x=$(false | true)\necho no'; echo $?
+bash -c $'read x\necho "<$x>"' <<< in; echo in | sh -c $'cat\necho $1' _ out
+bash -c $'cat <<E\n$1\nE\n# c' _ x; bash nosuch.sh $'a\nb'; echo $?
+bash -c $'awk "{\n print \\$1\n}" t\nbash -c "echo a\necho b"'; sh -c $'awk "{\n print \\$1\n}" t'
+printf 'awk "{\n  print \\$2\n}" t\n' > a.sh; sh a.sh; bash a.sh
+M=$'one\ntwo'; jq -nc --arg body "$M" '{text:$body}'; jq -nc '{text:$body, a:$ARGS.named}' --arg body "$M" --arg c d; M+=$'\n'; jq -n --arg b "$M" '$b|length'
+jq -c --argjson v $'{"a":\n[1,\n2]}' '. + $v' j; jq -c $'.a\n| . + 1' j; jq -c $'# c\n.a' < j; jq -r --arg x 1 $'.a,\n$x' j
+jq -n --argjson v $'{"a":\n' '$v' 2>/dev/null; echo $?
+jq -cn --args $'[\n$ARGS.positional[]]' a b; jq -cr --indent 2 $'.\n' j; jq -nf <(echo '1+1')
+M=$'one\ntwo'; awk '{print v} END{print length(v)}' v="$M" t; awk -v v="$M" 'BEGIN{print v}'; awk -vv="$M" 'BEGIN{print v}'
+awk $'{\n  print $2\n}' t; awk -F $'\n' -v RS= '{print $2}' t; awk -F' ' $'\n{ print $1 }\n' t t; awk -- $'{\nprint $1\n}' t; echo 'END{print NR}' > p.awk; awk -f p.awk v=$'a\nb' t
+awk $'BEGIN {\n  exit 4\n}'; echo $?; printf 'x\ny\n' | awk $'{ n++ }\nEND { print n }'
+sed -n $'1{\np\n}' t; sed -e $'s/b/c/\ns/1/2/' -e 's/a/z/' t; sed -ne $'1p\n2p' t; sed --expression=$'1d\n' t; sed $'1i\\\nhead' t; sed -E -e 's/(a)/<\1>/' -e $'1a\\\nx' t; sed 's/a/\
+/' t
+~linux sed -i $'s/b/B/\ns/a/A/' t; cat t; sed -i.bak $'1d\n' t; cat t t.bak
+~linux grep $'b\na' t; grep -c $'b\nx' t; grep -e $'x\ny' -e a t; grep -rFn $'b\na' t; grep -A 1 $'b\nq' t; egrep $'b|q\nr' t; fgrep -v $'b\n1' t; grep -m1 -- $'1\n2' t; grep --regexp=$'a\nb' t; grep $'x\ny' t; echo $?
+tr $'\n' ' ' < t; tr -d $'\n' < t; paste -sd $'\n' t; tr $'a\n' 'b:' < t
+M=$'one\ntwo'; node s.js "$M" b; node s.js -- "$M"; node -e 'console.log(process.argv.slice(1))' "$M"; node -p $'const a = 1;\na + 1'; node -e $'console.log(process.argv.slice(1),\nprocess.execArgv.length)' "$M" x
+echo 'console.log(process.argv.length)' > n.js; node - $'a\nb' < n.js; node -pe $'[1,\n2].length'; node -e $'process.exit(\n5)'; echo $?
+M=$'one\ntwo'; php s.php "$M" b; php -r 'var_dump($argv[1], $argc);' "$M"; php -r $'echo "a",\n"b", $argc;' -- x "$M"; php -r $'echo 1,\n2;'; php s.php b
+M=$'one\ntwo'; python3 s.py "$M" b ''; python3 -c 'import sys; print(sys.argv)' "$M"; python3 -c $'import sys\nprint(sys.argv)' "$M"; python3 - "$M" <<< 'import sys; print(sys.argv)'
+env A=1 bash -c $'echo $A\necho b'; env A=1 B='x y' python3 -c $'import os\nprint(os.environ["B"])'
+printf 'a\nb\n' | xargs -I{} bash -c $'echo 1 {}\necho 2 {}'; printf 'a\nb\n' | xargs -d $'\n' echo; find . -name t -exec bash -c $'echo 1 $1\necho 2' _ {} \;; timeout 5 bash -c $'echo a\nexit 3'; echo $?
+python3 -c $'import subprocess, os, sys\nsubprocess.run("echo a\\necho b", shell=True)\nprint(subprocess.run(["bash", "-c", "echo c\\nexit 5"]).returncode)\nprint(subprocess.check_output([sys.executable, "-c", "import sys\\nprint(sys.argv[1:])", "x\\ny"]))\nsys.stdout.flush()\nprint(os.system("echo d\\nexit 2"))\nsubprocess.run(["echo", "e\\nf"])\nprint(subprocess.run("cat\\ncat s.py", shell=True, input=b"in", capture_output=True, executable="/bin/bash").stdout)'
+set -u; IFS=$'\n'; bash s.sh a b; set -e; bash -c 'echo $1' _ $'a\nb'; bash -c $'\nexit 3'; echo no
+(bash -c $'sleep 0.1\necho late' & wait); bash -c $'echo a\necho b' | cat; x=$(bash -c $'echo a\necho b'); echo "$x"
+# Refused, each with the reason, and not run.
+bash -s $'a\nb' <<< 'echo ran' 2>/dev/null; cut -d $'\n' -f1 t 2>/dev/null; python3 -I -c $'print(1)\n' 2>/dev/null; awk '{print}' $'t\nt' 2>/dev/null; jq . $'j\nj' 2>/dev/null; sed p $'t\nt' 2>/dev/null; env -i bash -c $'echo a\n' 2>/dev/null; timeout 5 ls $'a\nb' 2>/dev/null; bash -c $'echo a\n' $'x\ny' 2>/dev/null; echo done $?
+> done 126
+cut -d $'\n' -f1 t
+> cut: an argument here has a line break in it, which cannot be handed over in this shell; it was not run. Put the text in a file, or give it on stdin
+? 126
+sudo bash -c $'echo a\necho b'; sudo A=1 bash -c 'echo $A'; sudo -E -u root -- bash -c 'echo c'; echo 'echo d' | sudo -E bash -; sudo -n true; echo $?; echo 'echo e' | sudo -s; sudo -s echo f; sudo -iu root echo g; sudo -uroot echo h; sudo -v; echo $?; sudo; echo $?
+> a
+> b
+> 1
+> c
+> d
+> 0
+> e
+> f
+> g
+> h
+> 0
+> 1
+> usage: sudo COMMAND
+echo 'echo $# $1; (false; echo on)' > i.sh; bash < i.sh; bash - < i.sh; bash -s a b < i.sh; bash -es a < i.sh; bash -x < i.sh 2>&1; cat i.sh | bash -s -- a; bash -o pipefail < i.sh; cat i.sh | sh; bash i.sh z; bash -c 'echo $1' _ c < i.sh; bash -eu i.sh y
+~linux gzip -c t | gunzip; gzip -c t | zcat; gzip < t | gzip -d; gzip < t | gzip -t; echo $?; (gzip < t; gzip < j) | zcat; gzip -c t > t.gz; gunzip < t.gz; gzip -dc t.gz; zcat t.gz
+~linux echo x | gunzip; echo $?; echo x | gzip -t; echo $?; : | gunzip; echo $?; gzip < t | head -c 20 | zcat; echo $?; (gzip < t; echo junk) | zcat; echo $?; (gzip < t; head -c 100 /dev/zero) | zcat; echo $?; echo x | zcat -f; echo $?
+(gzip < t | head -c 25; echo aaaaaaaaaaaaaaaaaaa) | gunzip 2>/dev/null; echo $?; seq 100000 | gzip | gunzip | tail -1
+== python
+# What sitecustomize.py says after a program that ends for want of a package.
+@ export NONE='import sys; sys.path = [p for p in sys.path if "-packages" not in p]'; for i in 'import numpy' 'from PIL import Image' 'import sklearn.linear_model' 'import yaml' 'import flask_cors, no' 'import tkinterx' 'import _tkinter_' 'import mine' 'import google.cloud' 'import numpy.linalg as n'; do set -- $i; printf '%s\n%s\n' "$NONE" "$i" > "p-$2.py"; done; mkdir -p lib; echo 'x = 1' > lib/mine.py; printf '%s\ntry:\n    import numpy\nexcept ImportError as e:\n    print("without")\n' "$NONE" > p-caught.py; printf '%s\ntry:\n    import numpy\nexcept ImportError as e:\n    raise SystemExit("needs numpy")\n' "$NONE" > p-told.py
+for i in numpy PIL sklearn.linear_model yaml flask_cors, tkinterx numpy.linalg; do PYTHONPATH=$SITE $PY p-$i.py 2>&1 | tail -n 1; done; PYTHONPATH=$SITE $PY p-numpy.py 2>&1 | grep -c Traceback; PYTHONPATH=$SITE $PY p-numpy.py 2>/dev/null; echo $?
+> numpy is not in this pad. In the terminal: pip install numpy
+> PIL is not in this pad. In the terminal: pip install pillow
+> sklearn is not in this pad. In the terminal: pip install scikit-learn
+> yaml is not in this pad. In the terminal: pip install pyyaml
+> flask_cors is not in this pad. In the terminal: pip install flask-cors
+> tkinterx is not in this pad. In the terminal: pip install tkinterx
+> numpy is not in this pad. In the terminal: pip install numpy
+> 1
+> 1
+for i in _tkinter_ mine google.cloud caught told; do PYTHONPATH=$SITE $PY p-$i.py 2>&1 | grep -v '^  \|^Trace\|^$'; done; PYTHONPATH=$SITE $PY -c 'import json.nosuch' 2>&1 | tail -n 1; PYTHONPATH=$SITE $PY -c '1/0' 2>&1 | tail -n 1
+> ModuleNotFoundError: No module named '_tkinter_'
+> ModuleNotFoundError: No module named 'mine'
+> ModuleNotFoundError: No module named 'google'
+> without
+> needs numpy
+> ModuleNotFoundError: No module named 'json.nosuch'
+> ZeroDivisionError: division by zero
+== c++
+# With a compiler that says what it was asked for.
+@ mkdir p; printf '%s\n' '#!/bin/sh' 'case " $* " in *" -### "*) printf " \"clang\"" >&2; for a; do [ "$a" = "-###" ] || printf " \"%s\"" "$a"; done >&2; echo >&2 ;; *) echo "$*" | sed "s/.* a.cpp//; s/ -lunwind.*//; s/ -###//; s, [^ ]*uncaught.o.*main_void,," ;; esac' > p/cxx-llvm; chmod +x p/cxx-llvm; echo > a.cpp
+~err export PATH=$PWD/p:$PATH; for o in '-omain' '-o main' '-o sub/m' '' '-c -oa.o'; do g++ a.cpp $o | sed "s,$PWD,W,"; done
+>  -oW/main
+>  -o W/main
+>  -o W/sub/m
+>  -o W/a.out
+>  -c -oW/a.o

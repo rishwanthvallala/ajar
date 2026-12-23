@@ -27,7 +27,7 @@ export function loadEditor(): ReturnType<typeof load> {
 }
 
 /** Addresses that are the site's own pages rather than pads — bootstrap.ts routes them. */
-const SITE_PAGES = new Set(["dashboard", "login", "signup", "account", "settings", "admin", "help"]);
+const SITE_PAGES = new Set(["dashboard", "login", "signup", "account", "settings", "admin", "help", "pricing"]);
 
 /** Whether `pathname` is a pad's address, as bootstrap.ts will open it: the editor is worth starting for. */
 export function opensAPad(pathname: string): boolean {

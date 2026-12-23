@@ -132,7 +132,7 @@ async function main() {
         assert.equal(await page.locator("#sidebar").getAttribute("aria-modal"), "true");
         await page.locator(".side-head .search-toggle").focus();
         await page.keyboard.press("Shift+Tab");
-        assert(await page.evaluate(() => document.activeElement?.classList.contains("row")), "Pad drawer wraps focus");
+        assert(await page.evaluate(() => document.activeElement?.closest(".side-links") && document.activeElement.textContent === "Help"), "Pad drawer wraps focus, to Help under the files");
         await page.keyboard.press("Tab");
         assert(await page.locator(".side-head .search-toggle").evaluate((node) => node === document.activeElement), "Pad drawer wraps back to the search icon");
         await page.keyboard.press("Escape");

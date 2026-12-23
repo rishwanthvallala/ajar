@@ -229,7 +229,7 @@ try {
   // Landing on the bare site puts you in a folder without asking.
   await page.waitForFunction(() => location.pathname.length > 1, null, { timeout: 15_000 });
   const name = await page.evaluate(() => location.pathname.slice(1));
-  is(/^[a-z]+-[a-z]+-\d{4}$/.test(name), true, `a bare visit mints a name (${name})`);
+  is(/^[a-z]+-[a-z]+-[2-9a-z]{6}$/.test(name), true, `a bare visit mints a name (${name})`);
 
   // The editor is usable before any runtime exists.
   await page.waitForSelector(".monaco-editor", { timeout: 30_000 });
@@ -608,9 +608,9 @@ try {
   const gone = (tab, timeout) => tab
     .waitForFunction(() => ![...document.querySelectorAll("#files .file")].some((b) => b.textContent === "out.csv"), null, { timeout })
     .then(() => true, () => false);
-  page.once("dialog", (d) => d.accept());
   await page.hover('#files .file-row:has(> .row.file > .name:text-is("out.csv"))');
   await page.click('#files .file-row:has(> .row.file > .name:text-is("out.csv")) .delete');
+  await page.locator("dialog.modal-confirm").getByRole("button", { name: "Delete", exact: true }).click();
   const [goneThere, goneWhileLoading] = await Promise.all([gone(third, 20_000), gone(loading, 15_000)]);
   is(goneThere, true, "a file deleted in one browser leaves the other's tree");
   is(goneWhileLoading, true, "and the tree of one whose runtime is still downloading");
@@ -773,7 +773,6 @@ try {
   is(await onServer(["kept-empty/prune-me/.keep"], ["prune-me/.keep"], 3000), true, "and this page's next command does not publish the old one back");
 
   // Deleting a folder, from its row: for everyone, and from the sandbox.
-  page.once("dialog", (d) => d.accept());
   await page.hover('#files .dir-row:has(.row.dir[data-path="shell-empty"])');
   await page.locator('#files button[aria-label="Delete shell-empty"]').click();
   await page.locator("dialog.modal-confirm").getByRole("button", { name: "Delete" }).click();
@@ -878,6 +877,9 @@ try {
   );
 
   await page.keyboard.press("Control+o");
+  await page.waitForTimeout(1000);
+  // It asks for the name, with this one in it, as nano does.
+  await page.keyboard.press("Enter");
   await page.waitForTimeout(3000);
   is(
     /Wrote \d+ line/.test(await page.evaluate(() => document.querySelector(".xterm-screen")?.innerText ?? "")),

@@ -9,7 +9,7 @@
  */
 import GUIDE from "../../docs/use/pad.md?raw";
 import { footer, shell, topbar } from "./dashboard";
-import { renderMarkdown, slug } from "@ajar/workspace-ui/markdown";
+import { headingId, renderMarkdown } from "@ajar/workspace-ui/markdown";
 import { el } from "./ui";
 
 /** Where the guide's links to the rest of the documentation go. */
@@ -24,7 +24,7 @@ export async function startHelp(root: HTMLElement): Promise<void> {
   for (const a of body.querySelectorAll<HTMLAnchorElement>("a[href]")) {
     const href = a.getAttribute("href") ?? "";
     // Within the page: to the heading's id, which renderMarkdown prefixes.
-    if (href.startsWith("#")) a.setAttribute("href", `#md-${slug(decodeURIComponent(href.slice(1)))}`);
+    if (href.startsWith("#")) a.setAttribute("href", `#${headingId(href.slice(1))}`);
     // Elsewhere in the documentation: where it is published.
     else if (!/^[a-z][a-z0-9+.-]*:/i.test(href)) {
       a.setAttribute("href", new URL(href, DOCS).href);
@@ -32,5 +32,5 @@ export async function startHelp(root: HTMLElement): Promise<void> {
       a.rel = "noopener noreferrer";
     }
   }
-  if (location.hash) document.getElementById(`md-${slug(decodeURIComponent(location.hash.slice(1)))}`)?.scrollIntoView();
+  if (location.hash) document.getElementById(headingId(location.hash.slice(1)))?.scrollIntoView();
 }

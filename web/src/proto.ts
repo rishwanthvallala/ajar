@@ -157,6 +157,8 @@ export type Control =
   | { t: "lock"; locked: boolean }
   | { t: "locked"; locked: boolean }
   | { t: "closed"; reason: string }
+  /** The relay is still there: `Pulse`, in workspace-ui, listens for these. */
+  | { t: "beat" }
   | { t: "error"; code: string; message: string };
 
 export interface Entry {

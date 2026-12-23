@@ -1,10 +1,11 @@
 import type * as monaco from "monaco-editor";
 import * as Y from "yjs";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate, removeAwarenessStates } from "y-protocols/awareness";
-import { asEditorHolds, eolOf, withEol } from "@ajar/workspace-ui/eol";
+import { asEditorHolds, eolOf, onlyEol, withEol } from "@ajar/workspace-ui/eol";
+import { editFromOutside, SharedUndo } from "@ajar/workspace-ui/undo";
 import { wholeCharacters } from "./carry";
 
-export { asEditorHolds, eolOf, withEol };
+export { asEditorHolds, eolOf, onlyEol, withEol };
 
 /**
  * Collaborative editing bound to Monaco.
@@ -142,6 +143,9 @@ export class DocSession {
   readonly ydoc = new Y.Doc();
   readonly ytext: Y.Text;
   readonly awareness: Awareness;
+  /** This person's own changes, step by step: "mine", and the bound model's (`SharedUndo`). */
+  private readonly steps: Y.UndoManager;
+  private undo: SharedUndo | null = null;
   private binding: (() => void) | null = null;
   private applyingRemote = false;
   /** Seeded from a stored copy that was empty: nothing to insert, and still the truth. */
@@ -161,6 +165,7 @@ export class DocSession {
     private send: (kind: "update" | "awareness", bytes: Uint8Array) => void,
   ) {
     this.ytext = this.ydoc.getText("content");
+    this.steps = new Y.UndoManager(this.ytext, { trackedOrigins: new Set(["mine"]), captureTimeout: Infinity });
     this.awareness = new Awareness(this.ydoc);
     this.awareness.setLocalStateField("user", { id: me.id, name: me.name });
 
@@ -227,13 +232,49 @@ export class DocSession {
     }, "local");
   }
 
-  /** Several literal replacements, as one local transaction. Descending offsets stay valid. */
+  /**
+   * Several literal replacements, as one local transaction. Descending
+   * offsets stay valid. This person's own, for all that no editor made them:
+   * one undo takes them out once the file is open.
+   */
   editMany(edits: readonly { at: number; remove: number; insert: string }[]): void {
     const eol = eolOf(this.ytext.toString()) ?? "\n";
+    this.steps.stopCapturing();
     this.ydoc.transact(() => {
       for (const edit of [...edits].sort((a, b) => b.at - a.at)) {
         if (edit.remove) this.ytext.delete(edit.at, edit.remove);
         if (edit.insert) this.ytext.insert(edit.at, withEol(edit.insert, eol));
+      }
+    }, "mine");
+    this.steps.stopCapturing();
+  }
+
+  /**
+   * Every line ending as `eol`: for a command that converted the file, the
+   * one change `edit` and `replace` would take back by converting it again.
+   * Until 23 December they did, and a script saved with CRLF could not be
+   * put right from the terminal while anybody had it open.
+   *
+   * A change to each line takes longer the more there are — 0.3 s for 20,000,
+   * 15 s for 100,000 — so past that many the text goes in whole, at the cost
+   * of where everybody's cursor was. Not where `others` may be doing the same
+   * at once, since theirs would go in as well.
+   */
+  convert(eol: "\n" | "\r\n", others = false) {
+    const text = this.ytext.toString();
+    this.ydoc.transact(() => {
+      if (!others && text.split("\n", 20_001).length > 20_000) {
+        this.ytext.delete(0, text.length);
+        this.ytext.insert(0, withEol(text, eol));
+        return;
+      }
+      // From the end, so the places before are still where they were.
+      for (let i = text.length - 1; i >= 0; i--) {
+        const c = text.charCodeAt(i);
+        if (c === 13 && eol === "\n") {
+          this.ytext.delete(i, 1);
+          if (text.charCodeAt(i + 1) !== 10) this.ytext.insert(i, "\n");
+        } else if (c === 10 && eol === "\r\n" && text.charCodeAt(i - 1) !== 13) this.ytext.insert(i, "\r");
       }
     }, "local");
   }
@@ -269,11 +310,6 @@ export class DocSession {
       if (clock > Y.getState(this.ydoc.store, client)) return true;
     }
     return false;
-  }
-
-  /** How much text there is, without materialising it. */
-  get length(): number {
-    return this.ytext.length;
   }
 
   /**
@@ -381,11 +417,6 @@ export class DocSession {
   }
 
   /**
-   * Who this browser is now. The relay issues a new id on every reconnect,
-   * and the id is the colour: without this a document opened before a
-   * reconnect went on showing everyone else the old one.
-   */
-  /**
    * Holding updates it cannot place, because what they build on never
    * arrived. Briefly, while traffic is in flight, that is normal; for long,
    * this document has a history the room's no longer shares.
@@ -394,6 +425,11 @@ export class DocSession {
     return this.ydoc.store.pendingStructs !== null;
   }
 
+  /**
+   * Who this browser is now. The relay issues a new id on every reconnect,
+   * and the id is the colour: without this a document opened before a
+   * reconnect went on showing everyone else the old one.
+   */
   setUser(user: { id: number; name: string }) {
     this.awareness.setLocalStateField("user", user);
   }
@@ -446,30 +482,42 @@ export class DocSession {
     // into what the editor can hold before anything is typed against it.
     if (model.getValue() !== text) this.mend(api, model);
 
+    const undo = new SharedUndo(model, this.steps, {
+      // To the character on its left, which undoing what came after it leaves be.
+      mark: (offset) => Y.createRelativePositionFromTypeIndex(this.ytext, offset, -1),
+      find: (mark) => Y.createAbsolutePositionFromRelativePosition(mark as Y.RelativePosition, this.ydoc)?.index ?? null,
+    });
+    this.undo = undo;
+    this.steps.addTrackedOrigin(model);
+
     const onRemote = (event: Y.YTextEvent, tr: Y.Transaction) => {
       if (tr.origin === model) return;
       this.applyingRemote = true;
       try {
+        if (this.sameButEol(api, model, event)) return undo.changed(0);
         // Applied one operation at a time against the live model, with the
         // index tracking the resulting text. Batching them would mean every
         // offset after the first was computed against the wrong document.
         let index = 0;
+        let ended = 0;
         for (const op of event.delta) {
           if (op.retain != null) {
             index += op.retain;
           } else if (op.insert != null) {
             const text = op.insert as string;
             const at = model.getPositionAt(index);
-            model.applyEdits([
+            editFromOutside(model, [
               { range: api.Range.fromPositions(at, at), text, forceMoveMarkers: true },
             ]);
             index += text.length;
           } else if (op.delete != null) {
             const from = model.getPositionAt(index);
             const to = model.getPositionAt(index + op.delete);
-            model.applyEdits([{ range: api.Range.fromPositions(from, to), text: "" }]);
+            editFromOutside(model, [{ range: api.Range.fromPositions(from, to), text: "" }]);
           }
+          if (op.retain == null) ended = index;
         }
+        undo.changed(ended);
       } finally {
         this.applyingRemote = false;
       }
@@ -482,6 +530,7 @@ export class DocSession {
 
     const onLocal = model.onDidChangeContent((event) => {
       if (this.applyingRemote) return;
+      undo.typing();
       this.ydoc.transact(() => {
         // Monaco reports changes in descending offset order, which is exactly
         // what keeps earlier offsets valid as we apply them.
@@ -502,6 +551,8 @@ export class DocSession {
       this.boundModel = null;
       this.ytext.unobserve(onRemote);
       onLocal.dispose();
+      this.steps.removeTrackedOrigin(model);
+      undo.dispose();
       for (const view of [...this.views.values()]) view.dispose();
     };
     this.binding = binding;
@@ -522,8 +573,10 @@ export class DocSession {
       this.awareness.setLocalStateField("cursor", { index: start, length: end - start });
     });
     const onAwareness = () => this.drawCursors(model);
+    const hide = this.undo?.show(editor);
     const dispose = () => {
       if (this.views.get(editor)?.dispose !== dispose) return;
+      hide?.();
       this.views.get(editor)?.decorations.clear();
       this.views.delete(editor);
       onCursor.dispose();
@@ -549,22 +602,31 @@ export class DocSession {
   private mend(api: typeof monaco, model: monaco.editor.ITextModel) {
     if (model.isDisposed()) return;
     const text = this.ytext.toString();
-    if (text.includes("\r")) {
-      this.ydoc.transact(() => {
-        for (let i = text.length - 1; i >= 0; i--) {
-          if (text.charCodeAt(i) !== 13) continue;
-          this.ytext.delete(i, 1);
-          if (text.charCodeAt(i + 1) !== 10) this.ytext.insert(i, "\n");
-        }
-      }, "local");
-    }
+    // CRLF throughout is what somebody's command made of it (`convert`).
+    const eol = onlyEol(text) ?? "\n";
+    if (eol === "\n" && text.includes("\r")) this.convert(eol, true);
     this.applyingRemote = true;
     try {
-      model.setEOL(api.editor.EndOfLineSequence.LF);
+      model.setEOL(eol === "\r\n" ? api.editor.EndOfLineSequence.CRLF : api.editor.EndOfLineSequence.LF);
       replaceText(api, model, this.ytext.toString());
     } finally {
       this.applyingRemote = false;
     }
+  }
+
+  /**
+   * Whether all that has changed is the line ending, in which case the model
+   * has been given it: put in line by line, it held the page for as long as
+   * the file was long.
+   */
+  private sameButEol(api: typeof monaco, model: monaco.editor.ITextModel, event: Y.YTextEvent): boolean {
+    // Looked at only where it can be so: this reads the whole text.
+    if (!event.delta.some((op) => (typeof op.insert === "string" && op.insert.includes("\r")) || (op.delete !== undefined && model.getEOL() === "\r\n"))) return false;
+    const text = this.ytext.toString();
+    const eol = onlyEol(text);
+    if (!eol || eol === model.getEOL() || withEol(text, eol === "\n" ? "\r\n" : "\n") !== model.getValue()) return false;
+    model.setEOL(eol === "\r\n" ? api.editor.EndOfLineSequence.CRLF : api.editor.EndOfLineSequence.LF);
+    return true;
   }
 
   /** Everyone else's cursor and selection, as editor decorations. */
@@ -625,6 +687,7 @@ export class DocSession {
 
   destroy() {
     this.binding?.();
+    this.steps.destroy();
     removeAwarenessStates(this.awareness, [this.awareness.clientID], "local");
     this.awareness.destroy();
     this.ydoc.destroy();
@@ -650,5 +713,5 @@ export function replaceText(api: typeof monaco, model: monaco.editor.ITextModel,
   [start, end] = wholeCharacters(old, start, end);
   [start, end] = wholeCharacters(text, start, end);
   const range = api.Range.fromPositions(model.getPositionAt(start), model.getPositionAt(old.length - end));
-  model.applyEdits([{ range, text: text.slice(start, text.length - end) }]);
+  editFromOutside(model, [{ range, text: text.slice(start, text.length - end) }]);
 }

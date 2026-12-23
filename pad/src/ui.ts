@@ -88,6 +88,8 @@ export function nameDialog(opts: {
   /** Named places left, and of how many. */
   left: number;
   limit: number;
+  /** Whether the paid plan has more of them to offer. */
+  more?: boolean;
   check: (name: string) => Promise<{ free: boolean; why: string | null }>;
 }): Promise<string | null> {
   return new Promise((resolve) => {
@@ -108,8 +110,11 @@ export function nameDialog(opts: {
     said.setAttribute("aria-live", "polite");
     const places = el("p", { className: "name-dialog-places" }, opts.left > 0
       ? `${opts.left} of ${opts.limit} names of your own left. Lowercase letters, digits and dashes; a name is yours for as long as the pad is, and not given out again after.`
-      : `You have named ${opts.limit} pads yourself, as many as an account can, so this one gets three words.`);
-    if (opts.left <= 0) input.disabled = true;
+      : `Names of your own used: ${opts.limit} of ${opts.limit}, so this pad gets three words. To choose a name again, delete a pad you named`);
+    if (opts.left <= 0) {
+      input.disabled = true;
+      places.append(...(opts.more ? [", or see the ", el("a", { href: "/pricing" }, "paid plan"), ", which has more of them."] : ["."]));
+    }
     const yes = button(opts.confirm, { className: "btn-primary", onClick: () => { answer = input.value.trim(); dialog.close(); } });
     const no = button("Cancel", { onClick: () => dialog.close() });
     // What the server says of what is in the field now; an older answer, for
@@ -118,8 +123,15 @@ export function nameDialog(opts: {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const judge = () => {
       // As typed, as a name can be: spaces become dashes, capitals small.
-      const tidy = input.value.toLowerCase().replace(/\s+/g, "-");
-      if (tidy !== input.value) input.value = tidy;
+      const tidied = (text: string) => text.toLowerCase().replace(/\s+/g, "-");
+      const tidy = tidied(input.value);
+      if (tidy !== input.value) {
+        // The cursor where it was: writing the value sends it to the end, and
+        // the rest of a word typed at the start went there.
+        const at = tidied(input.value.slice(0, input.selectionStart ?? input.value.length)).length;
+        input.value = tidy;
+        input.setSelectionRange(at, at);
+      }
       const name = input.value.trim();
       clearTimeout(timer);
       // Whatever is asked now, an answer for what was there before is old —
@@ -145,8 +157,11 @@ export function nameDialog(opts: {
           },
           (e: Error) => {
             if (mine !== asked) return;
-            said.textContent = e.message;
-            said.className = "name-dialog-said taken";
+            // Not known to be taken, only not asked: the server says when the
+            // pad is made. The button stayed off, with nothing to press.
+            said.textContent = `${e.message} — it could not be checked now, and is when the pad is made`;
+            said.className = "name-dialog-said";
+            yes.disabled = false;
           },
         );
       }, 300);

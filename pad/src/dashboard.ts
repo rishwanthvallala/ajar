@@ -31,6 +31,10 @@ function signInProblem(code: string): string {
       return "Google or GitHub did not complete that sign-in. Try again in a moment.";
     case "unavailable":
       return "Signing in with that service is not set up here.";
+    case "busy":
+      return "Too many people were signing in at that moment. Try again in a minute.";
+    case "store":
+      return "The server could not finish signing you in. Try again in a moment.";
     default:
       return "Signing in did not finish. Try again.";
   }
@@ -52,6 +56,8 @@ export function footer(): HTMLElement {
   return el(
     "footer",
     { className: "page-foot" },
+    el("a", { href: "/dashboard" }, "Your pads"),
+    el("span", { className: "dot-sep", ariaHidden: "true" } as Partial<HTMLSpanElement>, "·"),
     el("a", { href: "/help" }, "Help"),
     el("span", { className: "dot-sep", ariaHidden: "true" } as Partial<HTMLSpanElement>, "·"),
     el("a", { href: "/pricing" }, "Plans"),
@@ -102,6 +108,7 @@ export function accountMenu(me: Me, onSignOut: () => void): HTMLElement {
       avatar(user.name),
       el("div", {}, el("strong", {}, user.name), el("span", {}, user.email ? `${user.email} · ${provider}` : `Signed in with ${provider}`)),
     ),
+    el("a", { className: "menu-item", href: "/dashboard" }, icon("pads"), "Your pads"),
     el("a", { className: "menu-item", href: "/pricing" }, icon("receipt"), "Plan and payments"),
     me.admin ? el("a", { className: "menu-item", href: "/admin" }, icon("chart"), "Admin") : null,
     el("a", { className: "menu-item", href: "/privacy" }, icon("shield"), "Privacy"),
@@ -313,7 +320,7 @@ export async function startDashboard(root: HTMLElement): Promise<void> {
           el(
             "div",
             { className: "empty-actions" },
-            button("Make your first pad", { icon: "plus", className: "btn-primary", onClick: () => void makePad(create) }),
+            button("Make your first pad", { icon: "plus", className: "btn-primary", onClick: (e) => void makePad(e.currentTarget as HTMLElement) }),
             button("Start from a zip", { icon: "upload", onClick: (e) => void makeFromZip(e.currentTarget as HTMLElement) }),
             button("Copy a pad", { icon: "copy", onClick: () => copyFromLink() }),
           ),
@@ -449,7 +456,7 @@ export async function startDashboard(root: HTMLElement): Promise<void> {
   const askName = (title: string, body: string, confirm: string): Promise<string | null> => {
     const limit = limits?.named ?? 0;
     if (!limit) return Promise.resolve("");
-    return nameDialog({ title, body, confirm, limit, left: limit - pads.filter((p) => p.chosen).length, check: (name) => account.nameFree(name) });
+    return nameDialog({ title, body, confirm, limit, left: limit - pads.filter((p) => p.chosen).length, more: me.billing && me.plan !== "paid", check: (name) => account.nameFree(name) });
   };
 
   const makePad = async (from: HTMLElement) => {
@@ -499,7 +506,7 @@ export async function startDashboard(root: HTMLElement): Promise<void> {
         const why = leftOut(prepared);
         throw new Error(`nothing in ${zip.name} a pad can hold${why ? ` — ${why}` : ""}`);
       }
-      const chosen = await askName("Name the pad", `A new pad of yours, with the ${prepared.files.length} files from ${zip.name}.`, "Make it");
+      const chosen = await askName("Name the pad", `A new pad of yours, with the ${prepared.files.length} ${prepared.files.length === 1 ? "file" : "files"} from ${zip.name}.`, "Make it");
       if (chosen === null) return setBusy(from, false);
       const now = await account.me();
       if (now.user?.id !== me.user?.id) return location.reload();
@@ -510,7 +517,7 @@ export async function startDashboard(root: HTMLElement): Promise<void> {
         await account.remove(pad.name).catch(() => {});
         throw e;
       }
-      location.assign(`/${pad.name}?imported=${prepared.files.length}&skipped=${prepared.unsafe.length}`);
+      location.assign(`/${pad.name}?imported=${prepared.files.length}&skipped=${prepared.left.length}`);
     } catch (e) {
       staleSession(e);
       toast((e as Error).message, "error");
@@ -593,7 +600,12 @@ export async function startDashboard(root: HTMLElement): Promise<void> {
         input.readOnly = true;
         try {
           const files = await readForCopy(link);
-          const chosen = await askName("Name your copy", `A new pad of yours, with ${link.name}'s ${files.length} files.`, "Make the copy");
+          // Cancelled while any of this was waited for: nothing is made, or
+          // what was made goes. It carried on, and took the page to a copy
+          // that had been called off.
+          if (!dialog.open) return;
+          const chosen = await askName("Name your copy", `A new pad of yours, with ${link.name}'s ${files.length} ${files.length === 1 ? "file" : "files"}.`, "Make the copy");
+          if (!dialog.open) return;
           if (chosen === null) {
             setBusy(go, false);
             input.readOnly = false;
@@ -601,16 +613,19 @@ export async function startDashboard(root: HTMLElement): Promise<void> {
           }
           const now = await account.me();
           if (now.user?.id !== me.user?.id) return location.reload();
+          if (!dialog.open) return;
           const pad = await account.create(chosen || undefined);
           try {
-            await new Store("", () => null).write(pad.name, files);
+            if (dialog.open) await new Store("", () => null).write(pad.name, files);
           } catch (e) {
             await account.remove(pad.name).catch(() => {});
             throw e;
           }
+          if (!dialog.open) return void (await account.remove(pad.name));
           location.assign(`/${pad.name}?from=${encodeURIComponent(link.name)}&files=${files.length}`);
         } catch (e) {
           staleSession(e);
+          if (!dialog.open) return toast((e as Error).message, "error");
           say((e as Error).message);
           setBusy(go, false);
           input.readOnly = false;
@@ -748,8 +763,12 @@ export async function showPrivate(
   toastRegions();
   const me = await account.me().catch((): Me => ({ user: null, providers: [] }));
   const signOut = async () => {
-    await account.signOut().catch(() => {});
-    location.reload();
+    try {
+      await account.signOut();
+      location.reload();
+    } catch (e) {
+      toast((e as Error).message, "error");
+    }
   };
   if (why === "invalid") {
     const card = el(

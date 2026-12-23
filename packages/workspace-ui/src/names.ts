@@ -53,7 +53,10 @@ export function nameProblem(path: string, taken: Taken, from: { path: string; fo
   if (!path) return "a name is needed";
   const parts = path.split("/");
   if (parts.some((p) => !p || p === "." || p === ".." || p !== p.trim() || /[\u0000-\u001f\\]/.test(p))) return `${path} is not a path ${holder} can hold`;
-  if (new TextEncoder().encode(path).length > 512) return `that path is too long for ${holder}`;
+  const bytes = (text: string) => new TextEncoder().encode(text).length;
+  if (bytes(path) > 512) return `that path is too long for ${holder}`;
+  // No disk holds one: a host could not make it, nor anybody unpack a zip of the pad.
+  if (parts.some((p) => bytes(p) > 255)) return "that name is too long";
   if (from && path === from.path) return null;
   if (from?.folder && path.startsWith(`${from.path}/`)) return "a folder cannot go inside itself";
   for (let i = 1; i < parts.length; i++) {

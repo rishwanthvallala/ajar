@@ -154,6 +154,9 @@ try {
   await prints("no colour codes in a file", "python -c '1/0' 2> e; cat -v e | grep -c '\\^\\['; echo '{\"a\":1}' | jq . | cat -v | head -1", "0\n{");
   await prints("a program on stdin is run, not talked to", "echo 'print(6*7)' | python; echo 'echo in $1' | bash -s x", "42\nin x");
   await prints("gzip and tar take a pipe", "gzip < three | zcat | wc -l; tar czf - three | tar tzf -", "3\nthree");
+  await prints("what is not gzip's is refused from a pipe", "echo x | gunzip; echo $?; echo x | gzip -t; echo $?; gzip < three | gzip -t; echo $?", /^gzip: stdin: not in gzip format\n1\ngzip: stdin: not in gzip format\n1\n0$/);
+  await prints("bash given a script on stdin with options, and by sudo, runs it too", "echo 'case $- in *i*) echo at a prompt ;; *) echo ran $1 ;; esac' > i.sh; bash - < i.sh; bash -e < i.sh; cat i.sh | sudo -E bash - ; cat i.sh | bash -s -- it; echo 'echo $A' | sudo A=5 bash; sudo -s echo 6; rm i.sh", "ran\nran\nran\nran it\n5\n6");
+  await prints("a device with no end is read as far as it is asked", "xxd -l 4 /dev/zero; hexdump -n 16 /dev/urandom | wc -l", /^00000000: 0000 0000 +\.\.\.\.\n2$/);
   await prints("a folder is copied and removed whole", "mkdir -p d/e; for i in {1..60}; do echo $i > d/e/$i; done; cp -r d f; ls f/e | wc -l; rm -rf d f; ls -d d f 2>&1 | wc -l", "60\n2");
 
   await prints("~ is every terminal's, and in no copy or archive of the folder",
@@ -164,6 +167,10 @@ try {
   await prints("a loop, pasted", "for i in 1 2; do\n  echo $i\ndone", "1\n2");
   await prints("a program in quotes, over several lines", "python -c '\nfor i in range(2):\n    print(i)\n'; awk '{\n  print $2\n}' <<< 'a b'; bash -c 'echo one\necho $1' z two", "0\n1\nb\none\ntwo");
   await prints("a line break in an argument stays one argument", "python -c 'import sys; print(sys.argv[1:])' $'a\\nb' c", "['a\\nb', 'c']");
+  await prints("…and is not taken for the program", "M=$'one\\ntwo'; echo 'echo \"<$1>\" $#' > m.sh; bash m.sh \"$M\" x; bash -c 'echo \"<$1>\"' _ \"$M\"; jq -nc --arg b \"$M\" '{b:$b}' | cat; awk '{print v}' v=\"$M\" <<< x; sudo bash -c $'echo 3\\necho 4'", '<one\ntwo> 2\n<one\ntwo>\n{"b":"one\\ntwo"}\none\ntwo\n3\n4');
+  await prints("…nor split by what starts a program", "timeout 9 bash -c $'echo 1\\necho 2'; echo x | xargs -I{} bash -c $'echo {}\\necho 3'; echo 'import subprocess; subprocess.run(\"echo 4\\necho 5\", shell=True)' > p.py; python p.py", "1\n2\nx\n3\n4\n5");
+  await prints("…and is refused where it cannot be given", "cut -d $'\\n' -f1 three; echo $?; ls /tmp/.pad | grep -c program", /^cut: an argument here has a line break in it.*\n[1-9]\d*\n0$/);
+  await prints("a pipe between two programs of several lines", "for i in 1 2 3 4 5; do awk $'{\\nprint $1\\n}' three | awk $'{\\nprint \"x\" $1\\n}' | tr $'\\n' ' '; done", "xb xa xc ".repeat(5).trim());
   await prints("a line of 30,000 characters", `echo ${"x".repeat(30_000)} | wc -c`, "30001");
   await page.keyboard.type("for i in 5 6; do");
   await press("Enter"); await settle(500);
@@ -187,6 +194,17 @@ try {
   await prints("an exported function is there in a script", "echo 'greet you' > g.sh; bash g.sh; ls three", "hello you\nthree");
   await prints("set -e ends the shell at a failure, and not before", "set -e; true", "");
   await prints("…with set +e to go back", "set +e; false; echo on", "on");
+
+  // ---- what goes on until it is told ----
+  await prints("tail -f follows what a command in the background writes", "echo 1 > log; { (sleep 2; echo 2 >> log; sleep 2; mv log old; echo 3 > log) & } 2>/dev/null; timeout 8 tail -F log 2>/dev/null; wait", /^(\d+\n)?1\n2\n3$/);
+  await paste("bc"); await press("Enter"); await settle(2500);
+  await page.keyboard.type("2^70"); await press("Enter"); await settle(800);
+  const answer = await lastLine();
+  await page.keyboard.type("last-1"); await press("Enter"); await settle(500);
+  const next = await lastLine();
+  await press("Control+d"); await idle(10_000);
+  expect("bc answers each line as it is typed", answer === "1180591620717411303424" && next === "1180591620717411303423", `${JSON.stringify(answer)}, then ${JSON.stringify(next)}`);
+  await prints("a program that lacks a package is told of pip", "python -c 'import yaml' 2>&1 | tail -1", "yaml is not in this pad. In the terminal: pip install pyyaml");
 
   // ---- ctrl-c, ctrl-d, ctrl-z ----
   await run("N=7; export M=8; hey() { echo hey; }; alias yo='echo yo'");

@@ -1,4 +1,5 @@
-import { Channel, decode, encode, Frame, jsonFrame, Role, TARGET_ALL } from "./proto";
+import { Pulse, spread } from "@ajar/workspace-ui/socket";
+import { Channel, decode, encode, Frame, jsonFrame, parseJson, Role, STREAM_CONTROL, TARGET_ALL, type Store } from "./proto";
 import { isEncrypted, SealDirection, Sealer } from "./sealed";
 
 export type ConnState = "connecting" | "open" | "reconnecting" | "closed";
@@ -6,8 +7,8 @@ export type ConnState = "connecting" | "open" | "reconnecting" | "closed";
 export interface ConnOptions {
   session: string;
   name: string;
-  /** Seals content channels. Absent for a link that carries no key. */
-  sealer?: Sealer | null;
+  /** Seals content channels. */
+  sealer: Sealer;
   role?: Role;
   /**
    * This tab's secret for the session. The relay lets back into a locked
@@ -75,6 +76,10 @@ export class Connection {
   /** Sealed frames that would not open, while none ever has. */
   private unreadable = 0;
   private readable = false;
+  /** Whether the relay is still there, of a socket that says it is open. */
+  private readonly pulse = new Pulse(() => {
+    if (this.ws && this.isOpen()) this.gone(this.ws);
+  });
 
   constructor(private opts: ConnOptions) {
     this.open();
@@ -86,6 +91,7 @@ export class Connection {
     const ws = new WebSocket(relayUrl());
     ws.binaryType = "arraybuffer";
     this.ws = ws;
+    this.pulse.begin();
 
     ws.onopen = () => {
       // Not where the backoff resets: a relay that takes the socket and then
@@ -106,7 +112,9 @@ export class Connection {
     };
 
     ws.onmessage = (ev) => {
-      if (this.ws !== ws || !(ev.data instanceof ArrayBuffer)) return;
+      if (this.ws !== ws) return;
+      this.pulse.heard();
+      if (!(ev.data instanceof ArrayBuffer)) return;
       let frame: Frame;
       try {
         frame = decode(ev.data);
@@ -115,10 +123,6 @@ export class Connection {
         return;
       }
       const sealer = this.opts.sealer;
-      if (!sealer) {
-        this.deliver(frame);
-        return;
-      }
       // The `catch` is load-bearing, not defensive dressing: these chains
       // gate every later frame, so one rejection stops the client receiving
       // anything ever again — silently, with the socket still open. A frame
@@ -140,28 +144,37 @@ export class Connection {
         .catch((e) => console.warn("dropping a frame that could not be handled", e));
     };
 
-    ws.onclose = () => {
-      // A close from a socket we have already replaced says nothing about the
-      // one we are on now; acting on it would clear a live identity and
-      // schedule a second reconnect loop alongside the first.
-      if (this.ws !== ws) return;
-      this.ws = null;
-      // The identity belonged to the socket that just went away. Clearing it
-      // sends content frames back to waiting instead of out the new socket
-      // stamped with a participant the relay has already forgotten — which
-      // it drops, silently, and the typing that caused them disappears.
-      this.participantId = null;
-      if (this.closedByUs) {
-        this.opts.onState("closed");
-        return;
-      }
-      const delay = retryDelay(this.attempt);
-      this.attempt += 1;
-      this.opts.onState("reconnecting", `retrying in ${Math.round(delay / 100) / 10}s`);
-      this.retry = setTimeout(() => this.open(), delay);
-    };
+    ws.onclose = () => this.gone(ws);
 
     ws.onerror = () => ws.close();
+  }
+
+  /**
+   * The socket is done with, closed or found silent, and another is dialled
+   * after a wait. A silent one is not waited for: its close may be minutes
+   * coming, and a guest typed into a dead terminal under "connected" for as
+   * long.
+   */
+  private gone(ws: WebSocket) {
+    // A close from a socket we have already replaced says nothing about the
+    // one we are on now; acting on it would clear a live identity and
+    // schedule a second reconnect loop alongside the first.
+    if (this.ws !== ws) return;
+    this.ws = null;
+    if (ws.readyState !== WebSocket.CLOSED) ws.close();
+    // The identity belonged to the socket that just went away. Clearing it
+    // sends content frames back to waiting instead of out the new socket
+    // stamped with a participant the relay has already forgotten — which
+    // it drops, silently, and the typing that caused them disappears.
+    this.participantId = null;
+    if (this.closedByUs) {
+      this.opts.onState("closed");
+      return;
+    }
+    const delay = spread(retryDelay(this.attempt));
+    this.attempt += 1;
+    this.opts.onState("reconnecting", `retrying in ${Math.round(delay / 100) / 10}s`);
+    this.retry = setTimeout(() => this.open(), delay);
   }
 
   send(f: Frame) {
@@ -180,10 +193,7 @@ export class Connection {
       return;
     }
     const routed = content ? { ...f, target: this.participantId! } : f;
-    const sealer = this.opts.sealer;
-    const outgoing = sealer
-      ? await sealer.seal(routed, SealDirection.GuestToHost)
-      : routed;
+    const outgoing = await this.opts.sealer.seal(routed, SealDirection.GuestToHost);
     // Sealing is asynchronous, so the socket may have gone in the meantime.
     // Park the *unsealed* frame, never the one stamped for the old identity.
     if (!this.isOpen()) {
@@ -218,10 +228,14 @@ export class Connection {
           // delta after this welcome.
           this.pending = this.pending.filter((queued) => queued.channel !== Channel.Doc);
           welcomed = true;
-        }
+        } else if (msg.t === "beat") this.pulse.beat();
       } catch {
         // The application owns malformed control-message handling.
       }
+    } else if (f.channel === Channel.Store && f.streamId === STREAM_CONTROL) {
+      // The copy itself is the next frame, and may be all of 25 MB.
+      const msg = parseJson<Store>(f);
+      if (msg.t === "snapshot") this.pulse.expect(msg.bytes);
     }
     this.opts.onFrame(f);
     if (welcomed) this.flush();
@@ -267,6 +281,7 @@ export class Connection {
 
   close() {
     this.closedByUs = true;
+    this.pulse.stop();
     if (this.retry) clearTimeout(this.retry);
     this.retry = null;
     this.ws?.close();

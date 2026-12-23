@@ -12,7 +12,8 @@
  * are checked against the pad's limits before anything is inflated — and
  * again while inflating, since a hostile zip can say anything.
  */
-import { ignored, MARKER, textOf, toBase64 } from "./sync";
+import { ignored, litter, MARKER, textOf, toBase64, unkept, unstorable } from "./sync";
+import { leftOutOf, NOT_KEPT, storedAsBase64 } from "./upload";
 
 export interface ZipEntry {
   path: string;
@@ -20,9 +21,6 @@ export interface ZipEntry {
 }
 
 export class ZipError extends Error {}
-
-/** A pad's own limits, which an import is held to before anything is sent. */
-/** What the relay's store takes in one pad (`pad::MAX_BYTES`, `MAX_FILES`). */
 
 /** Ask for a zip from this computer. Null when the person thinks better of it. */
 export function pickZip(): Promise<File | null> {
@@ -37,9 +35,8 @@ export function pickZip(): Promise<File | null> {
 }
 
 /** What an import left out, in words — empty when it left nothing out. */
-export function leftOut(p: { unsafe: string[] }): string {
-  if (!p.unsafe.length) return "";
-  return `left out ${p.unsafe.length} with ${p.unsafe.length === 1 ? "a path" : "paths"} outside the folder`;
+export function leftOut(p: { left: Prepared["left"] }): string {
+  return leftOutOf(p.left);
 }
 
 // ------------------------------------------------------------------ crc
@@ -168,10 +165,11 @@ export async function makeZip(entries: ZipEntry[], when = new Date()): Promise<B
 
 // ----------------------------------------------------------------- read
 
+/** A pad's own limits, which a zip is held to before anything is sent. */
 export interface ReadLimits {
   /** Entries that are files, not counting directories. */
   maxFiles: number;
-  /** Bytes once inflated, all entries together. */
+  /** Bytes as the pad would keep them, all entries together. */
   maxBytes: number;
 }
 
@@ -184,6 +182,24 @@ function cp437(bytes: Uint8Array): string {
   return s;
 }
 
+/**
+ * An entry's name. The flag says UTF-8, and macOS and Info-ZIP's `zip` write
+ * UTF-8 without it, so what reads as UTF-8 is: the old code page's accents
+ * almost never do. Until 23 December every one of theirs came in as
+ * `caf├⌐.txt`, for everyone on the pad.
+ */
+function nameOf(raw: Uint8Array, flagged: boolean): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: !flagged }).decode(raw);
+  } catch {
+    return cp437(raw);
+  }
+}
+
+/**
+ * What is in a zip. An entry an import drops whatever is in it — `junk` — is
+ * neither counted nor opened, and comes back with nothing in it.
+ */
 export async function readZip(blob: Blob, limits: ReadLimits): Promise<ZipEntry[]> {
   const buf = new Uint8Array(await blob.arrayBuffer());
   const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
@@ -200,9 +216,9 @@ export async function readZip(blob: Blob, limits: ReadLimits): Promise<ZipEntry[
   let at = view.getUint32(end + 16, true);
   if (count === 0xffff || at === 0xffffffff) throw new ZipError("that zip is too big for a pad (ZIP64)");
 
-  const utf8 = new TextDecoder();
   const found: { path: string; method: number; packed: number; size: number; crc: number; local: number }[] = [];
   const dirs: string[] = [];
+  const dropped: string[] = [];
   let declared = 0;
   for (let i = 0; i < count; i++) {
     if (at + 46 > buf.length || view.getUint32(at, true) !== 0x02014b50) throw new ZipError("that zip is damaged");
@@ -216,11 +232,17 @@ export async function readZip(blob: Blob, limits: ReadLimits): Promise<ZipEntry[
     const commentLen = view.getUint16(at + 32, true);
     const local = view.getUint32(at + 42, true);
     const raw = buf.subarray(at + 46, at + 46 + nameLen);
-    const path = flags & 0x0800 ? utf8.decode(raw) : cp437(raw);
+    const path = nameOf(raw, (flags & 0x0800) !== 0);
     at += 46 + nameLen + extraLen + commentLen;
     // A directory: returned as itself, empty, so an empty one is not lost.
     if (path.endsWith("/")) {
       dirs.push(path);
+      continue;
+    }
+    // Before the limits: a Mac puts a `__MACOSX/._name` beside every file, and
+    // counted, 300 files were refused as 600.
+    if (junk(path.replace(/\\/g, "/"))) {
+      dropped.push(path);
       continue;
     }
     if (flags & 0x0001) throw new ZipError("that zip is password-protected");
@@ -234,8 +256,9 @@ export async function readZip(blob: Blob, limits: ReadLimits): Promise<ZipEntry[
 
   const out: ZipEntry[] = [];
   let total = 0;
+  let kept = 0;
   for (const f of found) {
-    if (view.getUint32(f.local, true) !== 0x04034b50) throw new ZipError("that zip is damaged");
+    if (f.local + 30 > buf.length || view.getUint32(f.local, true) !== 0x04034b50) throw new ZipError("that zip is damaged");
     const start = f.local + 30 + view.getUint16(f.local + 26, true) + view.getUint16(f.local + 28, true);
     const body = buf.subarray(start, start + f.packed);
     if (body.length !== f.packed) throw new ZipError("that zip is cut short");
@@ -245,8 +268,12 @@ export async function readZip(blob: Blob, limits: ReadLimits): Promise<ZipEntry[
     if (data.length !== f.size || total > limits.maxBytes) throw new ZipError("that zip's sizes do not add up");
     if (crc32(data) !== f.crc) throw new ZipError(`that zip is damaged (${f.path})`);
     out.push({ path: f.path, data });
+    kept += textOf(data) === null ? storedAsBase64(data.length) : data.length;
   }
-  for (const path of dirs) out.push({ path, data: new Uint8Array() });
+  if (kept > limits.maxBytes) {
+    throw new ZipError(`that zip would take ${Math.round(kept / 1048576)} MB in a pad, where what is not text takes a third more; a pad holds at most ${Math.round(limits.maxBytes / 1048576)} MB`);
+  }
+  for (const path of [...dirs, ...dropped]) out.push({ path, data: new Uint8Array() });
   return out;
 }
 
@@ -257,28 +284,15 @@ export interface Prepared {
   files: { path: string; content: string; encoding: "utf8" | "base64" }[];
   /** Which of them are not text — they go in the tree, not the editor. */
   binary: string[];
-  /** Paths that cannot be a pad's — `..`, absolute — left out. */
-  unsafe: string[];
+  /** What does not go in, but for a system's litter, and why. */
+  left: { path: string; why: string }[];
   /** The folder every entry was inside, taken off. */
   root: string | null;
-}
-
-/** What a system leaves in every folder it shows: nobody's file, and nothing anybody meant to bring. */
-export function litter(path: string): boolean {
-  const parts = path.split("/");
-  return parts[0] === "__MACOSX" || parts.some((p) => p === ".DS_Store" || p === "Thumbs.db" || p === "desktop.ini" || p.startsWith("._"));
 }
 
 /** What zips carry that nobody wants in a pad. */
 function junk(path: string): boolean {
   return litter(path) || ignored(path);
-}
-
-/** The store's own rule for a path, so nothing is sent that it would refuse. */
-function safe(path: string): boolean {
-  // 512 bytes, as the relay counts, not characters.
-  if (!path || new TextEncoder().encode(path).length > 512 || path.startsWith("/")) return false;
-  return path.split("/").every((p) => p !== "" && p !== "." && p !== ".." && !/[\u0000-\u001f\\]/.test(p));
 }
 
 /**
@@ -287,11 +301,17 @@ function safe(path: string): boolean {
  * apart from binary.
  */
 export function prepareImport(entries: ZipEntry[]): Prepared {
-  const kept = entries.map((e) => ({ ...e, path: e.path.replace(/\\/g, "/") })).filter((e) => !junk(e.path));
+  const all = entries.map((e) => ({ ...e, path: e.path.replace(/\\/g, "/") })).filter((e) => !litter(e.path));
+  const kept = all.filter((e) => !ignored(e.path));
   const tops = new Set(kept.map((e) => e.path.split("/")[0]));
   const wrapped = tops.size === 1 && kept.length > 0 && kept.every((e) => e.path.includes("/"));
   const root = wrapped ? [...tops][0]! : null;
-  const result: Prepared = { files: [], binary: [], unsafe: [], root };
+  const result: Prepared = {
+    files: [],
+    binary: [],
+    left: all.filter((e) => ignored(e.path) && !e.path.endsWith("/")).map((e) => ({ path: e.path, why: NOT_KEPT })),
+    root,
+  };
   const dirs: string[] = [];
   for (const e of kept) {
     const path = root ? e.path.slice(root.length + 1) : e.path;
@@ -299,8 +319,11 @@ export function prepareImport(entries: ZipEntry[]): Prepared {
       if (path) dirs.push(path.slice(0, -1));
       continue;
     }
-    if (!safe(path)) {
-      result.unsafe.push(e.path);
+    // Again without that folder: `.deps` inside it is at the top now, and the
+    // store refuses a whole import for one file there.
+    const why = unstorable(path) ?? (ignored(path) ? NOT_KEPT : null);
+    if (why) {
+      result.left.push({ path: e.path, why });
       continue;
     }
     // The same rule a command's files are sorted by. Binary files used to be
@@ -317,7 +340,7 @@ export function prepareImport(entries: ZipEntry[]): Prepared {
   for (const dir of dirs) {
     const marker = `${dir}/${MARKER}`;
     // Anything under it — a file, or a deeper empty folder's marker — implies it.
-    if (!safe(marker) || result.files.some((f) => f.path.startsWith(`${dir}/`)) || dirs.some((d) => d.startsWith(`${dir}/`))) continue;
+    if (unkept(marker) || result.files.some((f) => f.path.startsWith(`${dir}/`)) || dirs.some((d) => d.startsWith(`${dir}/`))) continue;
     result.files.push({ path: marker, content: "", encoding: "utf8" });
   }
   return result;

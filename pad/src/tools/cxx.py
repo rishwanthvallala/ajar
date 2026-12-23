@@ -31,10 +31,10 @@ FLAGS = [
 ]
 # Lines that stop before linking, which then takes no -lunwind.
 NOT_LINKING = {"-c", "-S", "-E", "-fsyntax-only", "-M", "-MM", "--version", "-dumpversion", "-print-search-dirs"}
-# Options whose value is a path, given as the next argument; -I and -L may
+# Options whose value is a path, given as the next argument; -I, -L and -o may
 # also have it joined.
 PATH_OPTIONS = ("-o", "-I", "-L", "-isystem", "-iquote", "-include", "-MF")
-JOINED = ("-I", "-L")
+JOINED = ("-I", "-L", "-o")
 
 
 def absolute(path, here):
@@ -129,7 +129,7 @@ NO_MAIN = {"-nostdlib", "-nostartfiles", "-shared", "-Wl,--no-entry", "-mexec-mo
 
 def build(args, here):
     linking = not any(a in NOT_LINKING for a in args) and any(not a.startswith("-") for a in args)
-    if linking and not any(a == "-o" for a in args):
+    if linking and not any(a.startswith("-o") for a in args):
         # The default, where a compiler run from here would leave it.
         args = [*args, "-o", os.path.join(here, "a.out")]
     line = [LLVM, "clang++", *FLAGS, "-working-directory", here, *args, *(["-lunwind"] if linking else [])]

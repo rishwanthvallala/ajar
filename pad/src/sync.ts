@@ -9,9 +9,10 @@
  * is ordinary (a counter, a date, a reordered column), so equal size proves
  * nothing and every candidate has to be read to be ruled out.
  *
- * That is affordable only because a pad is capped at 500 files and 60 MB. It
- * would not be at any size where the caps stopped mattering, and if those caps
- * ever rise this is the first thing that breaks.
+ * That is affordable only because a pad is capped, at 2,000 files and 200 MB
+ * on the paid plan and less on the free one (deploy/limits.env). It would not
+ * be at any size where the caps stopped mattering, and if they rise much
+ * further this is the first thing that breaks.
  *
  * ## When
  *
@@ -144,8 +145,7 @@ const IGNORED = [
   // is in .ajar since): `~` was not expanded, so what a tool kept
   // under it landed in the folder as a directory called `~`. pip kept its
   // whole download cache there — fifty files for one `pip install flask` —
-  // until 16 October, saved in the pad for everyone. Already stored, it is
-  // deleted at the next command, as any ignored file is.
+  // until 16 October, saved in the pad for everyone.
   /^~\//,
   // What pip installs. numpy alone is 1,336 files and 32 MB, pandas with it
   // 4,332 — past the 500 files a pad holds, and a batch the store refused
@@ -160,19 +160,38 @@ export function ignored(path: string): boolean {
   return IGNORED.some((re) => re.test(path));
 }
 
+/** What a system leaves in every folder it shows: nobody's file, and nothing anybody meant to bring. */
+export function litter(path: string): boolean {
+  const parts = path.split("/");
+  return parts[0] === "__MACOSX" || parts.some((p) => p === ".DS_Store" || p === "Thumbs.db" || p === "desktop.ini" || p.startsWith("._"));
+}
+
 /**
- * Why the store will not keep a file at `path` — its `check_path`, and the
- * control characters it also refuses — or null when it will. Asked before a
- * save, so that one such file is left out and named rather than sent with
- * the rest, which the store would then refuse whole.
+ * Why the store will not keep a file at `path` — its `check_path` and its
+ * `check_storable`, but for the folders `ignored` leaves out — or null when it
+ * will. Asked before a save, so that one such file is left out and named
+ * rather than sent with the rest, which the store would then refuse whole.
  */
 export function unstorable(path: string): string | null {
   if (!path) return "it has no name";
   if (new TextEncoder().encode(path).length > 512) return "its path is longer than a pad keeps";
   if (path.includes("\\")) return "its name has a backslash, which a pad cannot keep — use / between folders";
-  if (/[\u0000-\u001f\u007f]/.test(path)) return "its name has a tab, a line break or another control character";
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(path)) return "its name has a tab, a line break or another control character";
+  if (/[\u202a-\u202e\u2066-\u2069]/.test(path)) return "its name has a character in it that shows the rest of it backwards";
+  if (path === ".ajar" || path === ".deps") return "the page keeps a folder of that name for itself";
   if (path.startsWith("/") || path.split("/").some((p) => !p || p === "." || p === "..")) return "its path has an empty or relative part";
   return null;
+}
+
+/**
+ * Why a file or folder made here would not stay in the pad, or null when it
+ * will: what the store refuses, and what the page leaves out of it. Until 23
+ * December such a name was taken. A file under `.git/` was refused by the
+ * store with everything saved beside it, for as long as the page was open;
+ * one under `~/` was saved, and deleted for everyone by the next command.
+ */
+export function unkept(path: string, folder = false): string | null {
+  return unstorable(path) ?? (ignored(folder ? `${path}/${MARKER}` : path) ? "a pad leaves out node_modules, .git, __pycache__ and the like, so that would not be kept" : null);
 }
 
 export interface Diff {
@@ -232,9 +251,15 @@ export async function diff(rt: Runtime, known: Known, binaries: Binaries = new M
     }
   }
 
-  // Gone, as text or as binary — a file that only changed kind is not.
-  for (const path of [...known.keys(), ...binaries.keys()]) {
-    if (!next.has(path) && !nextBinaries.has(path)) changes.push({ path, content: null });
+  // Gone, as text or as binary — a file that only changed kind is not. Nor
+  // is one the listing above passed over: a program puts files into a pad
+  // through its API (docs/use/pad-api.md), and those under `node_modules/`
+  // went for everyone at the first command anybody ran (23 December).
+  for (const [held, into] of [[known, next], [binaries, nextBinaries]] as const) {
+    for (const [path, content] of held) {
+      if (ignored(path)) into.set(path, content);
+      else if (!next.has(path) && !nextBinaries.has(path)) changes.push({ path, content: null });
+    }
   }
 
   return { changes, next, nextBinaries };

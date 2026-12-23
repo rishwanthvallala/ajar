@@ -87,15 +87,11 @@
 /* The workspace's name in the code face, as a pad's is. */
 .shell #workspace { font-family: var(--mono); }
 
-/* One row on a phone: the folder's name gives way, cut short, rather than
-   the theme button dropping to a row of its own under the rest. */
-@media (max-width: 47.999rem) {
-  .shell .workspace-head { flex-wrap: nowrap; gap: 0.45rem; padding-inline: 0.65rem; }
-  .shell .workspace-head #workspace { flex: 0 1 auto; max-width: none; }
-  .shell .workspace-head .connection-status { flex: 0 1 auto; min-width: 0; }
-  .shell .status { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .shell .status-detail { display: none; }
-}
+/* On a phone the dots of a full session, and its badges, leave the name some
+   room rather than taking it all. */
+.shell.narrow .workspace-head { grid-template-columns: auto auto minmax(min(5rem, 18vw), 1fr); }
+.shell.narrow .workspace-head > .badge { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 47.999rem) { .shell .status-detail { display: none; } }
 
 /* ----------------------------------------------------------- the terminals */
 

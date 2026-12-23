@@ -216,7 +216,8 @@ try {
   await owner.waitForSelector("text=Pads you control");
   is(await owner.locator("a.provider", { hasText: "Continue with GitHub" }).count(), 1, "signed out, the dashboard offers GitHub");
   await owner.click("text=Continue with GitHub");
-  await owner.waitForSelector("text=Your pads", { timeout: 15_000 });
+  // The heading: the account menu's own link says the same, and is hidden.
+  await owner.waitForSelector('h1:text-is("Your pads")', { timeout: 15_000 });
   is(new URL(owner.url()).pathname, "/dashboard", "signing in comes back to the dashboard");
   ownerCookie = (await owner.context().cookies()).map((c) => `${c.name}=${c.value}`).join("; ");
   is((await owner.context().cookies()).find((c) => c.name === "ajar")?.httpOnly, true, "the session cookie is HttpOnly");
@@ -432,7 +433,7 @@ try {
   // cached page, so it lets the page settle first.
   await tab.waitForLoadState("networkidle", { timeout: 30_000 }).catch(() => {});
   await tab.click("#your-pads");
-  await tab.waitForSelector("text=Your pads", { timeout: 15_000 });
+  await tab.waitForSelector('h1:text-is("Your pads")', { timeout: 15_000 });
   const fromCacheA = await backFromCache(tab, "Back to the pad");
   await tab.waitForSelector(".monaco-editor .view-lines", { timeout: 30_000 }).catch(() => {});
   const editorBack = await tab.evaluate(() => !!window.monaco?.editor.getEditors()[0]?.getModel() && !!document.querySelector(".monaco-editor .view-lines"));
@@ -592,7 +593,7 @@ try {
   await viewer.locator("dialog.modal-confirm").getByRole("button", { name: "Make an open pad" }).click();
   await viewer.waitForURL((u) => !u.pathname.endsWith(name), { timeout: 15_000 });
   const copy = new URL(viewer.url()).pathname.slice(1);
-  is(/^[a-z]+-[a-z]+-\d{4}$/.test(copy), true, `Save as my copy makes an open pad (${copy})`);
+  is(/^[a-z]+-[a-z]+-[2-9a-z]{6}$/.test(copy), true, `Save as my copy makes an open pad (${copy})`);
   await viewer.waitForSelector(".monaco-editor", { timeout: 30_000 });
   await until(viewer, () => window.__pad?.role() === "editor");
   const copied = await (await fetch(`${ORIGIN}/api/pad/${copy}`)).json();
@@ -983,7 +984,7 @@ with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
   is((await owner.locator(".page-usage").textContent()).includes("3 of 3 named"), true, "the dashboard counts named pads against the three");
   await owner.locator("#new-pad").click();
   await asking.waitFor();
-  is((await asking.locator("input").isDisabled()) && /as many as an account can/.test(await asking.locator(".name-dialog-places").textContent()), true, "with none left, the name field is off and says why");
+  is((await asking.locator("input").isDisabled()) && /^Names of your own used: 3 of 3/.test(await asking.locator(".name-dialog-places").textContent()), true, "with none left, the name field is off and says why");
   await owner.keyboard.press("Escape");
   for (const n of [mine, `copy-${stamp}`, `third-${stamp}`]) await api(`/api/my/pads/${n}`, { method: "DELETE" });
   is((await (await api(`/api/my/names/${mine}`)).json()).free, false, "a deleted pad's name is not given out again");
@@ -1111,7 +1112,7 @@ with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
 
   // ---- deleting the account ----
   await owner.click("text=Continue with GitHub");
-  await owner.waitForSelector("text=Your pads", { timeout: 15_000 });
+  await owner.waitForSelector('h1:text-is("Your pads")', { timeout: 15_000 });
   const doomed = (await (await fetch(`${ORIGIN}/api/my/pads`, { method: "POST", headers: { cookie: (await owner.context().cookies()).map((c) => `${c.name}=${c.value}`).join("; "), "x-ajar": "1" } })).json()).name;
   const lastCookie = (await owner.context().cookies()).map((c) => `${c.name}=${c.value}`).join("; ");
   await stillTab.goto(`${ORIGIN}/${doomed}`);

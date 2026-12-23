@@ -16,10 +16,10 @@ function load(file) {
   const mod = { exports: {} };
   cache.set(file, mod);
   const dependencies = name => {
-    if (name === '@ajar/workspace-ui/eol' || name === '@ajar/workspace-ui/images') return load(`packages/workspace-ui/src/${name.split('/').pop()}.ts`);
+    if (name === '@ajar/workspace-ui/eol' || name === '@ajar/workspace-ui/images' || name === '@ajar/workspace-ui/undo') return load(`packages/workspace-ui/src/${name.split('/').pop()}.ts`);
     if (name === 'yjs' || name === 'y-protocols/awareness') return padRequire(name);
     // './limits' as itself: what a command's files are counted against (App.unsavable).
-    if (['./carry', './sync', './texts', './editing', './limits'].includes(name)) return load(`pad/src/${name.slice(2)}.ts`);
+    if (['./carry', './sync', './texts', './editing', './limits', './store'].includes(name)) return load(`pad/src/${name.slice(2)}.ts`);
     if (name === './editor-layout') return load('packages/workspace-ui/src/editor-layout.ts');
     if (name === './proto') return load('web/src/proto.ts');
     // Other UI/services aren't used by the methods under test.
@@ -41,7 +41,7 @@ const { DocSession } = load('pad/src/editing.ts');
 const { EditorLayoutModel } = load('packages/workspace-ui/src/editor-layout.ts');
 const { EditorGroups } = load('packages/workspace-ui/src/editor-groups.ts');
 const { SessionDocuments } = load('web/src/documents.ts');
-const { parseJson, DocKind, untag } = load('web/src/proto.ts');
+const { parseJson, jsonFrame, Channel, DocKind, untag } = load('web/src/proto.ts');
 
 class Range {
   constructor(startLineNumber, startColumn, endLineNumber, endColumn) {
@@ -65,6 +65,8 @@ function model(text) {
       for (const fn of listeners) fn({ changes });
     },
     pushEditOperations(_, edits) { this.applyEdits(edits); },
+    getOffsetAt: position => position.column - 1,
+    pushStackElement() {}, popStackElement() {},
     dispose() { disposed = true; },
   };
 }
@@ -76,6 +78,7 @@ function view(m) {
       updateOptions() {},
       saveViewState: () => null,
       hasTextFocus: () => false,
+      getSelection: () => null,
       onDidChangeCursorSelection: () => ({ dispose() {} }),
       createDecorationsCollection: () => ({ set() {}, clear() {} }),
     },
@@ -84,13 +87,17 @@ function view(m) {
 function runtime(files) {
   return {
     files: new Map(Object.entries(files)),
-    async list() { return [...this.files.keys()].map(path => ({ path })); },
+    async list(dir = '') {
+      const inside = [...this.files.keys()].filter(path => !dir || path.startsWith(`${dir}/`));
+      if (dir && !inside.length) throw new Error(`${dir} is not a folder`);
+      return inside.map(path => ({ path }));
+    },
     async readBytes(path) {
       const value = this.files.get(path);
       return typeof value === 'string' ? new TextEncoder().encode(value) : value;
     },
     async write(path, text) { this.files.set(path, text); },
-    async settled() {}, takeVersions: () => new Map(), saw() {},
+    async settled() {}, takeVersions: () => new Map(), saw() {}, wrote: () => undefined,
   };
 }
 function fixture(store = {}) {
@@ -104,6 +111,7 @@ function fixture(store = {}) {
     renamedTo: new Map(), mergedAway: new Set(),
     shownUnbound: new Map(), seeds: new Map(), byStream: new Map(),
     awaiting: new Map(), unanswered: new Map(), stuck: new Map(), atDrop: new Map(),
+    outOfSandbox: new Set(), sending: new Set(), writing: 0, retryIn: 0, failedAt: 0, owed: null,
     sessions: [], storeSeq: 1, writeChain: Promise.resolve(),
     el: { status: {}, markdownPane: { hidden: true } },
     renderFiles() {}, adopt() {}, journal() {}, paintOrphan() {},
@@ -308,6 +316,26 @@ test('closed-tab journals recover deleted files without taking a live tab\'s jou
     if (storageDescriptor) Object.defineProperty(globalThis, 'localStorage', storageDescriptor); else delete globalThis.localStorage;
     if (locksDescriptor) Object.defineProperty(navigator, 'locks', locksDescriptor); else delete navigator.locks;
   }
+});
+
+test('a file the host closes is called unsaved only when something was typed in it here', () => {
+  const said = [];
+  const editor = {
+    path: 'a.ts', models: new Map(), viewers: new Map(), groups: { visiblePaths: new Set(), views: new Map(), paths: new Set() },
+    stranded(path, why, unsaved = true) { said.push([path, why, unsaved]); }, setReadOnly() {}, problem() {},
+  };
+  const manager = new SessionDocuments(editor, {
+    send() {}, online: () => true, away: () => false, readOnly: () => false,
+    copy: () => null, user: () => ({ id: 1, name: 'test' }), unsent() {},
+  });
+  manager.hold = () => {}; manager.sync = () => {};
+  for (const [id, path, typed, waiting] of [[1, 'read.ts', false, false], [2, 'typed.ts', true, false], [3, 'typing.ts', true, true]]) {
+    const file = manager.file(path);
+    file.doc = { docId: id, typed, waiting, sent: () => ({ confirmed: new Uint8Array(), unconfirmed: [], client: 1 }), ytext: { toString: () => 'x' }, destroy() {} };
+    manager.streams.set(id, file);
+    manager.frame(jsonFrame(Channel.Doc, 0, { t: 'closed', doc_id: id, reason: 'deleted' }));
+  }
+  assert.deepEqual(said, [['read.ts', 'deleted', false], ['typed.ts', 'deleted', true], ['typing.ts', 'deleted', true]]);
 });
 
 test('host return requests visible files and retained edits without reopening clean history', () => {

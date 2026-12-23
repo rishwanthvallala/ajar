@@ -60,6 +60,10 @@ const KEPT = 300;
 /** Bodies are the bulk of what is kept, so only the latest requests keep theirs. */
 const KEPT_BODIES = 60;
 const LINES = 500;
+/** Pages Back can go to. A page can add one with every history.pushState it makes, and one that did so in a loop had no end. */
+const PAGES = 200;
+/** The longest path one of them is taken with: past it no server would answer. */
+const LONGEST_PATH = 8_000;
 const LOCAL_ADDRESS = /^(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::(\d+))?(\/.*)?$/i;
 
 export class PreviewBrowser {
@@ -84,6 +88,11 @@ export class PreviewBrowser {
   private readonly lines: ConsoleLine[] = [];
   private panel: Panel | null = null;
   private expanded: PreviewRequest | null = null;
+  /** What it shows, opened up. */
+  private detail: HTMLElement | null = null;
+  /** What the panel's rows show now, and the row drawn for each line and request. */
+  private painted: Panel | null = null;
+  private readonly drawn = new WeakMap<object, HTMLElement>();
   private frame: HTMLIFrameElement | null = null;
   private lostAt = 0;
   /** When each port's route was last made again, so a worker that keeps losing it cannot set this spinning. */
@@ -366,10 +375,13 @@ export class PreviewBrowser {
 
   /** A new page: into the history, then loaded. */
   private show(entry: Entry): void {
-    this.history = this.history.slice(0, this.at + 1);
-    this.history.push(entry);
-    this.at = this.history.length - 1;
+    this.push(entry);
     this.load(entry);
+  }
+
+  private push(entry: Entry): void {
+    this.history = [...this.history.slice(0, this.at + 1), entry].slice(-PAGES);
+    this.at = this.history.length - 1;
   }
 
   private reload(): void {
@@ -469,10 +481,9 @@ export class PreviewBrowser {
     } else if (fromPage && message.type === "pad-page:location" && this.front !== null) {
       // history.pushState and the like: the same document, somewhere else in it.
       const entry = { guest: this.front, path: String(message.path) };
+      if (entry.path.length > LONGEST_PATH) return;
       if (message.how === "push") {
-        this.history = this.history.slice(0, this.at + 1);
-        this.history.push(entry);
-        this.at = this.history.length - 1;
+        this.push(entry);
       } else if (this.current) {
         this.history[this.at] = entry;
       }
@@ -498,9 +509,7 @@ export class PreviewBrowser {
     if (current && (this.expecting || (current.guest === guest && current.path === path))) {
       this.history[this.at] = entry;
     } else {
-      this.history = this.history.slice(0, this.at + 1);
-      this.history.push(entry);
-      this.at = this.history.length - 1;
+      this.push(entry);
     }
     this.expecting = false;
     this.front = guest;
@@ -586,7 +595,12 @@ export class PreviewBrowser {
       notice.textContent = `The server on port ${this.front} stopped. Start it again and this page reloads.`;
       notice.hidden = false;
     } else if (this.front === null) {
-      notice.textContent = "Nothing in the folder is listening yet. Start a server in the terminal and it shows here.";
+      // Making the way to a server takes a moment, and seconds on a busy
+      // machine, all of which said that nothing listened.
+      const opening = this.current?.guest ?? this.ports.at(-1);
+      notice.textContent = opening !== undefined
+        ? `Opening the server on port ${opening}…`
+        : "Nothing in the folder is listening yet. Start a server in the terminal and it shows here.";
       notice.hidden = false;
     } else {
       notice.hidden = true;
@@ -615,52 +629,85 @@ export class PreviewBrowser {
     panel.hidden = this.panel === null;
     if (this.panel === null) return;
     title.textContent = this.panel === "requests" ? "Requests, newest first" : "Console";
+    // Followed to its end, unless somebody has scrolled back to read.
+    const following = this.painted !== this.panel || rows.scrollHeight - rows.scrollTop - rows.clientHeight < 8;
+    this.painted = this.panel;
     if (this.panel === "console") {
-      rows.replaceChildren(...this.lines.map((line) => {
-        const row = document.createElement("div");
-        row.className = `preview-console-line ${line.level}`;
-        row.textContent = line.level === "page" ? `── ${line.text}` : line.text;
-        return row;
-      }));
-      if (!this.lines.some((l) => l.level !== "page")) rows.replaceChildren(empty("Nothing logged yet. What the page writes with console.log shows here, with its errors."));
-      rows.scrollTop = rows.scrollHeight;
+      setRows(rows, this.lines.some((l) => l.level !== "page")
+        ? this.lines.map((line) => this.row(line, () => {
+          const row = document.createElement("div");
+          row.className = `preview-console-line ${line.level}`;
+          row.textContent = line.level === "page" ? `── ${line.text}` : line.text;
+          return row;
+        }))
+        : [empty("Nothing logged yet. What the page writes with console.log shows here, with its errors.")]);
+      if (following) rows.scrollTop = rows.scrollHeight;
       return;
     }
     if (!this.requests.length) {
       rows.replaceChildren(empty("No requests yet. Each one the page makes shows here: what it sent, and what the server sent back."));
       return;
     }
-    rows.replaceChildren(...this.requests.flatMap((r) => {
-      const row = document.createElement("button");
-      row.type = "button";
-      const band = r.blocked || r.status === 0 ? "bad" : r.status >= 500 ? "bad" : r.status >= 400 ? "warn" : r.status >= 300 ? "move" : "ok";
-      row.className = `preview-log-row ${band}${r === this.expanded ? " open" : ""}`;
+    setRows(rows, this.requests.flatMap((r) => {
+      const row = this.row(r, () => this.requestRow(r));
+      row.classList.toggle("open", r === this.expanded);
       row.setAttribute("aria-expanded", String(r === this.expanded));
-      const cell = (text: string, cls: string, cellTitle = "") => {
-        const span = document.createElement("span");
-        span.className = cls;
-        span.textContent = text;
-        if (cellTitle) span.title = cellTitle;
-        return span;
-      };
       // A terminal's request names its server whichever is in front: it did not come from the page.
       const where = r.guest === this.front && r.kind !== "terminal" ? r.path : `localhost:${r.guest}${r.path}`;
-      const status = r.blocked ? "CORS" : r.status === 0 ? "failed" : String(r.status);
-      row.append(
-        cell(r.method, "m"),
-        cell(where, "p", where),
-        cell(status, "s", r.error ?? ""),
-        cell(r.kind, "k"),
-        cell(`${r.ms} ms`, "t"),
-        cell(size(r.size), "z"),
-      );
-      row.onclick = () => {
-        this.expanded = this.expanded === r ? null : r;
-        this.paintPanel();
-      };
-      return r === this.expanded ? [row, details(r)] : [row];
+      const at = row.querySelector<HTMLElement>(".p")!;
+      if (at.title !== where) at.textContent = at.title = where;
+      return r === this.expanded && this.detail ? [row, this.detail] : [row];
     }));
   }
+
+  /** The row drawn for this line or request, or one drawn now. */
+  private row(of: object, draw: () => HTMLElement): HTMLElement {
+    let row = this.drawn.get(of);
+    if (!row) this.drawn.set(of, (row = draw()));
+    return row;
+  }
+
+  private requestRow(r: PreviewRequest): HTMLElement {
+    const row = document.createElement("button");
+    row.type = "button";
+    const band = r.blocked || r.status === 0 ? "bad" : r.status >= 500 ? "bad" : r.status >= 400 ? "warn" : r.status >= 300 ? "move" : "ok";
+    row.className = `preview-log-row ${band}`;
+    const cell = (text: string, cls: string, cellTitle = "") => {
+      const span = document.createElement("span");
+      span.className = cls;
+      span.textContent = text;
+      if (cellTitle) span.title = cellTitle;
+      return span;
+    };
+    const status = r.blocked ? "CORS" : r.status === 0 ? "failed" : String(r.status);
+    row.append(
+      cell(r.method, "m"),
+      cell("", "p"),
+      cell(status, "s", r.error ?? ""),
+      cell(r.kind, "k"),
+      cell(`${r.ms} ms`, "t"),
+      cell(size(r.size), "z"),
+    );
+    row.onclick = () => {
+      this.expanded = this.expanded === r ? null : r;
+      this.detail = this.expanded && details(r);
+      this.paintPanel();
+    };
+    return row;
+  }
+}
+
+/**
+ * These rows and no others, in this order, each one that is there already left
+ * where it is: made again, or taken out and put back, a row loses the
+ * keyboard's focus, and what somebody had selected in it.
+ */
+function setRows(rows: HTMLElement, wanted: HTMLElement[]): void {
+  const kept = new Set<Node>(wanted);
+  for (const row of [...rows.childNodes]) if (!kept.has(row)) row.remove();
+  wanted.forEach((row, i) => {
+    if (rows.childNodes[i] !== row) rows.insertBefore(row, rows.childNodes[i] ?? null);
+  });
 }
 
 function empty(text: string): HTMLElement {

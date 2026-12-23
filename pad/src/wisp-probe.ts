@@ -83,9 +83,8 @@ async function main() {
     // A plain `pip install` reports success and then the package is not
     // importable: python's site-packages lives under a read-only /nix/store
     // path, and the write lands in a layer that does not outlive the process.
-    // `--target` puts it somewhere real, which also makes an installed package
-    // part of the folder — it syncs, it survives a reload, and whoever opens
-    // the link gets it too.
+    // `--target` puts it somewhere real. It is not saved with the pad since 18
+    // October: `requirements.txt` is, and it is installed again from that.
     const install = await rt.run("python", ["-m", "pip", "install", "--no-input", "--target", "/workspace/.deps", "six"]);
     say("pip install six", `${install.stdout}${install.stderr}`.trim().split("\n").slice(-4).join(" | "));
     say("where six went", (await rt.run("python", ["-m", "pip", "show", "-f", "six"])).stdout.split("\n").filter((l) => /^(Location|Name)/.test(l)).join(" | "));

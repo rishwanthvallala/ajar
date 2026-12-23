@@ -9,21 +9,22 @@ import { interpreterFor, mirrorPackages, Runtime, SPARE_MBPS, spareConnection } 
 import { DelimitedState, tokenizeLine } from "@ajar/workspace-ui/delimited-tokens";
 import { applied, carryOver, merge, putBack } from "./carry";
 import type * as Monaco from "monaco-editor";
-import { asEditorHolds, cssString, DocSession, eolOf, participantId, seedId, utf8Of } from "./editing";
+import { asEditorHolds, cssString, DocSession, eolOf, onlyEol, participantId, replaceText, seedId, utf8Of } from "./editing";
 import { LIB } from "./commands";
 import { RuntimeNotices, Shell } from "./shell";
-import { jsonBytes, mintName, type Pad, pieces, plan, Store, StoreError, storedHash } from "./store";
+import { jsonBytes, mintName, type Pad, pick, pieces, plan, Store, StoreError, storedHash } from "./store";
 import { DOC_AWARENESS, DOC_NONE, DOC_UPDATE, DOC_WANT, docPayload, MAX_DOC_MESSAGE, Peers, readDoc, streamFor } from "./peers";
-import { commandsIn, neededBy, runnerFor, TOOLCHAINS } from "./toolchains";
+import { commandsIn, neededBy, runnerFor, scriptsIn, TOOLCHAINS } from "./toolchains";
+import { JavacBridge } from "./javac/bridge";
 import { decodeAnswer, decodeRequest, encodeAnswer, encodeRequest } from "./javac/protocol";
 import { seedFiles } from "./seed";
 import { Texts } from "./texts";
 import { nameProblem, pathFor } from "./files";
 import { formatterFor, formatText, problemOf, usesTabs } from "@ajar/workspace-ui/format";
 import { starterFor } from "@ajar/workspace-ui/starters";
-import { answer, decodeRequest as decodeFetch, encodeAnswer as encodeFetched, headersFor, type LocalFetch, vet } from "./fetch-bridge";
-import { diff, fromBase64, ignored, knownFrom, textOf, toBase64, unstorable } from "./sync";
-import { crc32, makeZip, prepareImport, readZip, ZipError } from "./zip";
+import { answer, decodeRequest as decodeFetch, encodeAnswer as encodeFetched, headersFor, isLocal, type LocalFetch, vet } from "./fetch-bridge";
+import { diff, fromBase64, ignored, knownFrom, textOf, toBase64, unkept, unstorable } from "./sync";
+import { crc32, leftOut, makeZip, prepareImport, readZip, ZipError } from "./zip";
 import { bytesOfBase64, foldersOf, leftOutOf, sortUpload } from "./upload";
 import { DEFAULT_LIMITS, limitsFrom, loadLimits, padLimits } from "./limits";
 import { placesIn, problemsIn } from "@ajar/workspace-ui/problems";
@@ -218,6 +219,11 @@ async function main() {
       [unstorable("ok/file.txt"), unstorable("out\\file.txt"), unstorable("a\tb.txt"), unstorable("line\nbreak"), unstorable("a//b"), unstorable("../x"), unstorable("x".repeat(513))].map((w) => (w === null ? "ok" : "no")).join(" "),
       "ok no no no no no no",
       "a file the store will not keep is known before it is sent: a backslash, a control character, an empty or relative part, a path too long",
+    );
+    is(
+      [unstorable("a\u009bb.txt"), unstorable("invoice\u202efdp.py"), unstorable("a\u2066b"), unstorable(".ajar"), unstorable(".deps"), unstorable("sub/.deps"), unstorable("vendor/.git"), unstorable("naïve ☕ 日本.txt")].map((w) => (w === null ? "ok" : "no")).join(" "),
+      "no no no no no ok ok ok",
+      "nor a control character past the first 32, one that turns a name around, or a file in the place of the page's own folders; other scripts and signs are kept",
     );
     is(ignored(".deps/numpy/__init__.py") && ignored(".ajar/fetch/x") && ignored("copy/.ajar/home/.aws/credentials") && !ignored("requirements.txt") && !ignored("deps/x.py"), true, "installed packages and the pad's own shims are not the pad's files");
     const seeded = seedFiles(new Map([[".deps/sitecustomize.py", "import os"], ["main.py", "print(1)"]]), new Map(), new Map());
@@ -607,6 +613,187 @@ async function main() {
       is(a.contents(), "one\r\ntwo\r\nthree\r\n", "a command's output goes in with the document's line ending");
     }
 
+    // A command that changes nothing else: `dos2unix`, or a `sed` of the same.
+    // Taken as any other change it was converted straight back (23 December).
+    for (const lines of [3, 40_000]) {
+      places = [];
+      const a = place(8);
+      const b = place(9);
+      const lf = Array.from({ length: lines }, (_, i) => `line ${i}\n`).join("");
+      const crlf = lf.replaceAll("\n", "\r\n");
+      is(onlyEol(crlf) === "\r\n" && onlyEol(lf) === "\n" && onlyEol(sheet) === null, true, "a line ending is told from two of them");
+      a.seed(crlf);
+      b.seed(crlf);
+      const ma = show(a);
+      const mb = show(b);
+      const reading = editors.at(-1)!;
+      reading.setPosition({ lineNumber: 3, column: 4 });
+      const all = (text: string) => [a.contents(), b.contents(), ma.getValue(), mb.getValue()].every((t) => t === text);
+      const from = performance.now();
+      a.convert("\n");
+      await settle();
+      const left = all(lf);
+      a.convert("\r\n");
+      await settle();
+      is(left && all(crlf), true, `${lines} lines lose their carriage returns, and get them back, in both places`);
+      is(reading.getPosition()?.lineNumber === 3 && reading.getPosition()?.column === 4, true, "with the cursor where it was in the other");
+      paste(mb, 2, 6, 7, "ONE");
+      await settle();
+      is(all(crlf.replace("line 1\r", "line ONE\r")), true, "and what is typed after lands where it was typed");
+      if (lines > 1000) is(performance.now() - from < 3000, true, `and it takes no time to speak of (${Math.round(performance.now() - from)} ms)`);
+    }
+
+    // Undo, with somebody else in the file. Monaco's own put back what it
+    // remembered at the places it remembered, which other people's text had
+    // moved: a teammate's words went, for everyone (23 December 2026).
+    {
+      const START = "alpha = 1\nbeta = 2\ngamma = 3\n";
+      const pair = (text: string) => {
+        places = [];
+        const a = place(9);
+        const b = place(10);
+        a.seed(text);
+        b.seed(text);
+        const ma = show(a);
+        const mb = show(b);
+        return { a, b, ma, mb, ea: editors.at(-2)!, eb: editors.at(-1)! };
+      };
+      const at = (editor: Monaco.editor.ICodeEditor, line: number, column: number) => {
+        editor.focus();
+        editor.setPosition({ lineNumber: line, column });
+      };
+      const type = (editor: Monaco.editor.ICodeEditor, text: string) => {
+        editor.focus();
+        for (const ch of text) editor.trigger("keyboard", "type", { text: ch });
+      };
+      // The key's command, which goes to whichever editor has the keyboard.
+      const press = (command: "undo" | "redo") => (editor: Monaco.editor.ICodeEditor) => {
+        editor.focus();
+        editor.trigger("keyboard", command, null);
+      };
+      const undo = press("undo");
+      const redo = press("redo");
+
+      const one = pair(START);
+      at(one.ea, 4, 1);
+      type(one.ea, "hello");
+      await settle();
+      at(one.eb, 1, 1);
+      type(one.eb, "import os, sys\n");
+      await settle();
+      undo(one.ea);
+      await settle();
+      is(one.a.contents(), `import os, sys\n${START}`, "undo takes out this page's typing, wherever a teammate's line above has moved it");
+      is([one.b.contents(), one.ma.getValue(), one.mb.getValue()].every((t) => t === one.a.contents()), true, "the same in both documents and both editors");
+      is(JSON.stringify(one.ea.getPosition()), JSON.stringify({ lineNumber: 5, column: 1 }), "with the cursor where the typing was");
+      undo(one.ea);
+      await settle();
+      is(one.a.contents(), `import os, sys\n${START}`, "and once more takes out nothing of the teammate's");
+      redo(one.ea);
+      await settle();
+      is(one.b.contents(), `import os, sys\n${START}hello`, "redo puts it back");
+      is(JSON.stringify(one.ea.getPosition()), JSON.stringify({ lineNumber: 5, column: 6 }), "and the cursor after it");
+
+      // On one line, theirs in the middle of ours.
+      const two = pair("x = 1\n");
+      at(two.ea, 1, 6);
+      type(two.ea, "234");
+      await settle();
+      at(two.eb, 1, 7);
+      type(two.eb, "AB");
+      await settle();
+      is(two.a.contents(), "x = 12AB34\n", "two people typing in one word");
+      undo(two.ea);
+      await settle();
+      is(two.b.contents(), "x = 1AB\n", "undo leaves the other's letters standing");
+
+      // A command's change to the file, and the page's own to requirements.txt.
+      const three = pair(START);
+      at(three.ea, 4, 1);
+      type(three.ea, "hello");
+      await settle();
+      three.a.edit(0, 0, "import sys\n");
+      await settle();
+      undo(three.ea);
+      await settle();
+      is(three.b.contents(), `import sys\n${START}`, "a command's change is neither undone nor in the way");
+
+      // Steps, as Monaco cuts them.
+      const steps = pair("");
+      at(steps.ea, 1, 1);
+      type(steps.ea, "one two");
+      steps.ea.trigger("keyboard", "type", { text: "\n" });
+      type(steps.ea, "three");
+      const plain = monaco.editor.createModel("", "plaintext");
+      const host = document.createElement("div");
+      host.style.cssText = "width: 400px; height: 120px";
+      document.body.append(host);
+      const alone = monaco.editor.create(host, { model: plain });
+      editors.push(alone);
+      at(alone, 1, 1);
+      type(alone, "one two");
+      alone.trigger("keyboard", "type", { text: "\n" });
+      type(alone, "three");
+      const back = (editor: Monaco.editor.ICodeEditor) => {
+        const seen: string[] = [];
+        for (let i = 0; i < 8 && editor.getModel()!.canUndo(); i++) {
+          undo(editor);
+          seen.push(editor.getValue());
+        }
+        return JSON.stringify(seen);
+      };
+      const own = back(alone);
+      is(own.length > 8 && own !== '[""]', true, `an editor on its own undoes typing in pieces — ${own}`);
+      is(back(steps.ea), own, "and one in a shared file in the same pieces");
+
+      // What a button puts in: a starter over an empty file, a format, Replace all.
+      const whole = pair("a  =  1\nb  =  1\n");
+      at(whole.ea, 2, 3);
+      whole.ea.pushUndoStop();
+      whole.ea.executeEdits("pad.format", [{ range: new monaco.Range(1, 1, 2, 8), text: "a = 1\nb = 1" }]);
+      whole.ea.pushUndoStop();
+      await settle();
+      at(whole.eb, 3, 1);
+      type(whole.eb, "c = 1");
+      await settle();
+      undo(whole.ea);
+      await settle();
+      is(whole.b.contents(), "a  =  1\nb  =  1\nc = 1", "one undo takes a format back, and nothing of what somebody typed since");
+      is(JSON.stringify(whole.ea.getPosition()), JSON.stringify({ lineNumber: 2, column: 3 }), "with the cursor back where it was before it");
+      whole.ma.pushStackElement();
+      whole.ma.pushEditOperations([], [new monaco.Range(1, 1, 1, 2), new monaco.Range(2, 1, 2, 2)].map((range) => ({ range, text: "name" })), () => null);
+      whole.ma.pushStackElement();
+      undo(whole.ea);
+      await settle();
+      is(whole.b.contents(), "a  =  1\nb  =  1\nc = 1", "and one undo a Replace in several places");
+
+      // Replace in a file nobody here had on screen, which is opened after.
+      places = [];
+      const unseen = place(11);
+      unseen.seed("cat\ncat\n");
+      unseen.editMany([{ at: 0, remove: 3, insert: "dog" }, { at: 4, remove: 3, insert: "dog" }]);
+      show(unseen);
+      undo(editors.at(-1)!);
+      is(unseen.contents(), "cat\ncat\n", "a Replace in a file not open is one undo once it is");
+
+      // No document: Monaco's own, and never at places that have moved.
+      at(alone, 1, 1);
+      type(alone, "mine");
+      undo(alone);
+      is(plain.getValue(), "", "with no document bound, undo is the editor's own");
+      type(alone, "mine");
+      replaceText(monaco, plain, "theirs\nmine");
+      undo(alone);
+      is(plain.getValue(), "theirs\nmine", "and a text put in from outside is not taken apart by it");
+      // Bound, then let go: a page that lost the room keeps its typing's undo.
+      const left = pair(START);
+      at(left.ea, 4, 1);
+      left.a.destroy();
+      type(left.ea, "local");
+      undo(left.ea);
+      is(left.ma.getValue(), START, "and works again once the document is let go");
+    }
+
     for (const editor of editors) {
       editor.getModel()?.dispose();
       editor.dispose();
@@ -718,7 +905,7 @@ async function main() {
     is(prepared.binary.join(","), "logo.png", "a binary file is named as one");
     const logo = prepared.files.find((f) => f.path === "logo.png");
     is(logo?.encoding === "base64" && [...fromBase64(logo.content).subarray(0, 4)].join() === "137,80,78,71", true, "and kept as its bytes, in base64");
-    is(prepared.unsafe.join(","), "proj-main/../evil.txt", "a path that climbs out of the folder is refused");
+    is(prepared.left.map((l) => l.path).join(","), "proj-main/../evil.txt", "a path that climbs out of the folder is refused, and only that is spoken of");
     // Directory entries: most zips list every folder, and only an empty one
     // needs keeping — as its marker, an empty `.keep`.
     const dirsIn = prepareImport([
@@ -731,7 +918,47 @@ async function main() {
     is(dirsIn.files.map((f) => `${f.path}=${JSON.stringify(f.content)}`).sort().join(" "), 'a/b/c.txt="c" empty/inner/.keep=""', "a zip's empty folders come in kept by a marker, and full ones need none");
     // 200 characters, 600 bytes: the relay counts bytes.
     const long = prepareImport([{ path: `${"字".repeat(200)}.txt`, data: bytes("x") }, { path: "ok.txt", data: bytes("y") }]);
-    is(long.unsafe.length === 1 && long.files.map((f) => f.path).join() === "ok.txt", true, "a path over the relay's 512 bytes is refused, however few characters");
+    is(long.left.length === 1 && long.files.map((f) => f.path).join() === "ok.txt", true, "a path over the relay's 512 bytes is refused, however few characters");
+
+    // What a pad leaves out, inside a wrapping folder and at the top once it
+    // is off, and a name the store refuses: one such file had the whole import
+    // refused.
+    const project = prepareImport([
+      { path: "app/main.py", data: bytes("x") },
+      { path: "app/node_modules/dep/i.js", data: bytes("y") },
+      { path: "app/.deps/numpy/a.py", data: bytes("z") },
+      { path: "app/del\u007f.txt", data: bytes("z") },
+      { path: "app/.DS_Store", data: bytes("z") },
+    ]);
+    is(project.files.map((f) => f.path).join(), "main.py", "what a pad leaves out stays out of an import, wherever the folder it came in put it");
+    is(
+      leftOut(project),
+      "left out app/node_modules/dep/i.js and app/.deps/numpy/a.py (not kept in a pad); app/del\u007f.txt (its name has a tab, a line break or another control character)",
+      "and is named, with why",
+    );
+    // As macOS writes one: a leftover beside every file, and names in UTF-8
+    // with nothing to say so.
+    const mac = new Uint8Array(await (await makeZip([
+      { path: "café/naïve.txt", data: bytes("1") },
+      { path: "café/b.txt", data: bytes("2") },
+      { path: "__MACOSX/café/._naïve.txt", data: bytes("leftover") },
+      { path: "__MACOSX/café/._b.txt", data: bytes("leftover") },
+      { path: "café/node_modules/big.js", data: bytes("left out ".repeat(200)) },
+    ])).arrayBuffer());
+    const macView = new DataView(mac.buffer);
+    for (let i = 0; i + 4 < mac.length; i++) if (macView.getUint32(i, true) === 0x02014b50) macView.setUint16(i + 8, macView.getUint16(i + 8, true) & ~0x0800, true);
+    const fromMac = prepareImport(await readZip(new Blob([mac]), { maxFiles: 2, maxBytes: 1000 }).catch(() => []));
+    is(fromMac.files.map((f) => f.path).join(), "naïve.txt,b.txt", "a Mac's zip is held to the limits by its own files alone, and its names read as they were written");
+    // The old code page still is, where the bytes are not UTF-8: é as 0x82.
+    const old = new Uint8Array(await (await makeZip([{ path: "caf?.txt", data: bytes("1") }])).arrayBuffer());
+    for (let i = 0; i < old.length; i++) if (old[i] === 0x3f) old[i] = 0x82;
+    const oldView = new DataView(old.buffer);
+    for (let i = 0; i + 4 < old.length; i++) if (oldView.getUint32(i, true) === 0x02014b50) oldView.setUint16(i + 8, 0, true);
+    is((await readZip(new Blob([old]), limits)).map((e) => e.path).join(), "café.txt", "and one from the old code page as it always was");
+    // Not text is kept as base64, a third bigger, and the limit is on that.
+    const third = await makeZip([{ path: "a.bin", data: new Uint8Array(9000) }]);
+    is(await readZip(third, { maxFiles: 5, maxBytes: 11_000 }).then(() => "read", (e) => e instanceof ZipError), true, "a zip of what is not text is held to what it takes in a pad");
+    is(await readZip(third, { maxFiles: 5, maxBytes: 12_000 }).then((e) => e.length, () => "refused"), 1, "which is a third more, and no more than that");
 
     // ---- files uploaded as they are: which a pad takes, and where ----------
     // By where each would have to go, never by what it is (upload.ts).
@@ -1054,8 +1281,11 @@ async function main() {
   is(ignored("notes/~draft.txt") || ignored("a/~/b"), false, "only a `~` folder at the top is, not a name with a ~ in it");
   const stored = new Map(known);
   stored.set("~/.cache/pip/http-v2/old.body", "stored before the rule");
-  const cleared = await diff(rt, stored, bins);
-  is(cleared.changes.some((c) => c.path === "~/.cache/pip/http-v2/old.body" && c.content === null), true, "and what a pad stored there before is taken out at the next command");
+  stored.set("node_modules/dep/index.js", "put there through the pad's API");
+  const heldBins = new Map(bins).set("node_modules/dep/icon.png", "iVBORw==");
+  const cleared = await diff(rt, stored, heldBins);
+  is(cleared.changes.length, 0, "and a file the pad already holds at such a path is not deleted by a command that never touched it");
+  is([cleared.next.has("node_modules/dep/index.js"), cleared.nextBinaries.has("node_modules/dep/icon.png")].join(), "true,true", "it is still known, so the next command does not either");
 
   // ---- languages on first use ----
   // What a line runs decides what is fetched before it does.
@@ -1064,8 +1294,14 @@ async function main() {
     is(commandsIn("echo $(php -v) `clang --version`").join(","), "echo,php,clang", "including inside $( ) and backticks");
     is(commandsIn("echo 'hello; go run main.go' \"and; node app.js\" # go run x").join(","), "echo", "but not what is quoted, or a comment (audit R5)");
     is(commandsIn('"node" app.js; env -i FOO=1 go run m.go; e\\cho hi').join(","), "node,go,echo", "and a quoted command, a prefix with its options, an escaped one");
+    is(commandsIn('echo "$(node --version) and `php -v` and $(echo ")" "$(go version)")"').join(","), "echo,node,php,echo,go", "and inside $( ) and backticks in double quotes");
+    is(commandsIn("bash -c 'node a.js && php b.php'").join(","), "bash,node,php", "and what sh -c is given");
+    is(scriptsIn("python ./a.py; cat ./README.md; wc -l ./game.py /workspace/x.sh; echo ./no.sh # ./nor.sh").join(","), "", "a path a command reads is not a script it runs");
+    is(scriptsIn("cd x && ./build; FOO=1 time ./b.sh a; bash -eo pipefail c.sh; . d.env; source 'e f.sh'; $(./g.sh)").join(","), "./build,./b.sh,c.sh,d.env,e f.sh,./g.sh", "what it runs is, as a command or a shell's file");
+    is(scriptsIn("sh -c './h.sh now' arg; bash < i.sh").join(","), "./h.sh,i.sh", "and inside sh -c, or read from its input");
     const none = new Set<string>();
     is(neededBy("go run m.go | node x.js && go vet", none).map((t) => t.name).join(","), "Go,Node.js", "a line needs each language it names, once, in order");
+    is(neededBy("timeout -k 1 5 node a.js; xargs -n 1 php < f; nice -n 10 go run m.go; { clang a.c; }", none).map((t) => t.name).join(","), "Node.js,PHP,Go,C (clang)", "past the words that take a value before it, too");
     is(neededBy("ls -la; python x.py && clangs", none).length, 0, "and none for commands already here, or ones only like a language's");
     const go = TOOLCHAINS.find((t) => t.name === "Go")!;
     is(neededBy("go version", new Set([go.pkg])).length, 0, "nor one already fetched");
@@ -1088,6 +1324,48 @@ async function main() {
     is(decodeAnswer(encodeAnswer({ exit: -1, stdout: "", stderr: "", written: [] })).exit, -1, "including the one that says to compile it in the sandbox");
   }
 
+  // ---- a fast javac that dies ----
+  // What it had been given was never answered, and `javac` waited for good.
+  {
+    const files = new Map<string, Uint8Array>([["1.req", new Uint8Array(1)]]);
+    const name = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+    const box = { fs: {
+      mkdir: async () => {},
+      readDir: async () => [...files.keys()].map((n) => ({ name: n })),
+      readFile: async (path: string) => files.get(name(path)),
+      writeFile: async (path: string, data: Uint8Array) => void files.set(name(path), data),
+      rename: async (from: string, to: string) => void files.set(name(to), files.get(name(from))!),
+    } };
+    let made = 0;
+    class Dies {
+      onmessage?: (e: unknown) => void;
+      onerror?: (e: unknown) => void;
+      constructor() { made++; }
+      terminate() {}
+      postMessage(m: { kind: string }) {
+        setTimeout(() => (m.kind === "load" ? this.onmessage?.({ data: { kind: "ready" } }) : this.onerror?.({ message: "out of memory", preventDefault() {} })));
+      }
+    }
+    const real = { Worker: window.Worker, fetch: window.fetch };
+    window.Worker = Dies as unknown as typeof Worker;
+    window.fetch = async () => new Response('{"javac":{}}');
+    try {
+      const said: string[] = [];
+      const bridge = new JavacBridge(async () => box as never, (line) => said.push(line));
+      await bridge.load();
+      bridge.busy(true);
+      for (let i = 0; i < 100 && !files.has("1.ans"); i++) await new Promise((r) => setTimeout(r, 20));
+      const answered = files.get("1.ans");
+      is(answered && decodeAnswer(answered).exit, -1, "a fast javac that dies tells the javac waiting for it to compile it itself");
+      bridge.busy(false);
+      bridge.busy(true);
+      is(`${made} ${said.length}`, "2 1", "and is started again at the next command, having said so once");
+      bridge.busy(false);
+    } finally {
+      Object.assign(window, real);
+    }
+  }
+
   // ---- a name typed into the tree ----
   {
     const taken = { files: new Set(["main.py", "src/util.py"]), folders: new Set(["src", "docs"]) };
@@ -1102,6 +1380,10 @@ async function main() {
     is(nameProblem("src/util.py", taken, { path: "src/util.py", folder: false }), null, "renamed to itself, it is no change rather than a clash");
     is(nameProblem("src/deep", taken, { path: "src", folder: true }), "a folder cannot go inside itself", "a folder cannot be renamed into itself");
     is(nameProblem("café/naïve 1.txt", taken), null, "any other name will do");
+    is([nameProblem("n".repeat(255), taken), nameProblem(`src/${"é".repeat(128)}`, taken)].join("|"), "|that name is too long", "one longer than a disk holds is said to be, by its bytes");
+    // And for the pad: what would not stay in it.
+    is([".git/config", "node_modules/a.js", ".deps/x.py", ".ajar/x", "~/notes.txt", "del\u007f.txt"].filter((p) => unkept(p) === null).join(), "", "nor will one the pad would refuse to keep, or leave out");
+    is([unkept(".git", true) === null, unkept("node_modules", true) === null, unkept(".gitignore"), unkept("src/deps", true)].join(), "false,false,,", "nor a folder of that kind; one that only looks like it will do");
   }
 
   // ---- what an empty file can start as ----
@@ -1142,10 +1424,19 @@ async function main() {
     is(refusal("http://127.0.0.1:5299/x", new URL("http://127.0.0.1:5199/")), 0, "but it is from a page that is itself http, as the checks are");
     is(refusal("https://code.example/api/pads"), 7, "the pad's own site is never fetched from inside a pad");
     is(refusal("https://preview.example/"), 7, "nor the preview's");
+    is([refusal("https://code.example./api/pads"), refusal("https://preview.example./"), refusal("https://ajar.rishwanth.dev/api/pads"), refusal("https://user@AJAR.rishwanth.dev./")].join(), "7,7,7,7", "with a dot after the name, or by the relay's other name, it is the same site");
+    is(["localhost", "app.localhost", "localhost.", "127.0.0.2", "0.0.0.0", "[::1]", "[::]", "[::ffff:127.0.0.1]", "2130706433"].filter((h) => !isLocal(new URL(`http://${h}/`).hostname)).join(), "", "every name for this machine is one");
+    is(["localhost.example", "notlocalhost", "128.0.0.1", "127.example", "[::2]", "[::ffff:10.0.0.1]"].filter((h) => isLocal(new URL(`http://${h}/`).hostname)).join(), "", "and a name that only looks like one is not");
     is(refusal("ftp://files.example/a"), 1, "nor anything that is not http");
     is(refusal("not a url"), 3, "and a URL that is not one says so");
     const vetted = vet("https://ada:s3cret@api.example/x", https, ours);
     is("url" in vetted && vetted.url.href === "https://api.example/x" && vetted.authorization === `Basic ${btoa("ada:s3cret")}`, true, "user:pass in a URL goes as a header, which fetch takes where it refuses the URL");
+    const awkward = vet("https://ad%C3%A9:100%@api.example/x", https, ours);
+    is("url" in awkward && awkward.authorization, `Basic ${btoa("ad\u00c3\u00a9:100%")}`, "in UTF-8, and with a % that escapes nothing");
+    const stopped = new AbortController();
+    const waiting = answer({ url: "https://api.example/", method: "GET", headers: [], body: null, timeout: null, follow: true }, https, ours, null, stopped);
+    stopped.abort();
+    is(JSON.parse(new TextDecoder().decode(await waiting).split("\n")[0]!).code, 42, "one that is stopped says so, rather than leaving a program to wait");
     const { headers, dropped } = headersFor([["Accept", "*/*"], ["X-Token", "t"], ["Host", "elsewhere"], ["Cookie", "a=b"], ["User-Agent", "curl"], ["Sec-Fetch-Mode", "x"]]);
     is(headers.get("x-token") === "t" && headers.get("accept") === "*/*" && !headers.has("host"), true, "a page's own headers go");
     is(JSON.stringify(dropped), JSON.stringify(["Host", "Cookie", "User-Agent", "Sec-Fetch-Mode"]), "and the browser's are named rather than dropped without a word");
@@ -1223,6 +1514,18 @@ async function main() {
     is(syntax, "SyntaxError: Unexpected token (2:8)\r\nNode.js v24.13.2\r\n", "a Node syntax error is said at its own line, without the parser's fields");
     const marked = problemsIn("SyntaxError: Unexpected token (2:8)\nNode.js v24.13.2\n", (p) => p, "app.js").map((p) => `${p.path}:${p.line}:${p.column} ${p.message}`).join(" | ");
     is(marked, "app.js:2:9 SyntaxError: Unexpected token", "and marked there, in the file node ran");
+    // Only the runtime's: a tool that says one of its own has the right line,
+    // and what follows it is its own too (review of 22 December).
+    n.end();
+    const babel = "SyntaxError: Unexpected token (12:4)\r\n    at Parser._raise (/workspace/node_modules/@babel/parser/lib/index.js:1:2)\r\n  12 | let b = ;\r\n}\r\n";
+    is(n.push(babel), babel, "a syntax error a program prints itself keeps its line, and what is under it");
+    is(n.push("SyntaxError: Unexpected token (12:4)\r\n") + n.flush(), "SyntaxError: Unexpected token (12:4)\r\n", "and one with nothing under it is shown, as it is");
+    n.end();
+    n.push(`SyntaxError: Unexpected token (3:8) {\r\n${parserAt}\r\n  pos: 69,\r\n`);
+    n.end();
+    is(n.push("}\r\n"), "}\r\n", "one cut off by ctrl-c takes nothing from the next command");
+    const java = "Exception in thread \"main\" java.lang.RuntimeException\r\n\tat Module.run(Module.java:3)\r\n\tat Main.main(Main.java:5)\r\n";
+    is(n.push(java), java, "a Java class called Module keeps its frames");
   }
 
   // ---- a document message too big for the relay ----
@@ -1239,8 +1542,20 @@ async function main() {
   }
 
   // ---- names ----
-  is(/^[a-z]+-[a-z]+-\d{4}$/.test(mintName()), true, "a minted name fits the server's rule");
+  is(/^[a-z]+-[a-z]+-[2-9a-hjkmnp-tv-z]{6}$/.test(mintName()), true, "a minted name fits the server's rule, and has none of the characters misread for another");
   is(mintName() !== mintName(), true, "two minted names differ");
+  {
+    // What keeps a pad nobody owns is that its name cannot be guessed. Every
+    // character is among those drawn, at every place: 30^6, about 39 bits with
+    // the words. In 2,000 names, one missing from a place by chance is one in
+    // a billion billion billion.
+    const tails = Array.from({ length: 2000 }, () => mintName().split("-")[2]!);
+    is([0, 1, 2, 3, 4, 5].map((i) => new Set(tails.map((t) => t[i])).size).join(), "30,30,30,30,30,30", "each of a name's six characters is any of thirty");
+    // 2^32 is sixteen over a multiple of 30: those are drawn again, or the
+    // first sixteen characters would come up more than the rest.
+    const draws = [2 ** 32 - 1, 2 ** 32 - 16, 29];
+    is(pick("23456789abcdefghjkmnpqrstvwxyz", () => draws.shift()!), "z", "and no character more likely than another");
+  }
 
   // ---- the store, over real http ----
   // A request the server never answers fails in time. It used to wait for
@@ -1485,6 +1800,16 @@ async function main() {
     is(merge("hello world\n", "hello wor\n", "hello w\n"), "hello w\n", "a deletion caught part way: the further one");
     is(merge("x = 1\n", "## opened\nx = 1\n", "def f():\n    return 42\nx = 1\n"), "def f():\n    return 42\n## opened\nx = 1\n", "two blocks put in at one place keep their line breaks");
     is(merge("a\nb\nc\n", "a\nNEW\nb\nc\n", "a\nB!\nc\n"), "a\nNEW\nB!\nc\n", "a line put in before a line somebody changed: both");
+    // Two people each adding a line, one short enough for its letters to be
+    // found in the other's in order: until 23 December that one was dropped.
+    const both = (base: string, mine: string, theirs: string, label: string) => {
+      const out = merge(base, base + mine, base + theirs);
+      const lines = out.split("\n");
+      is(lines.includes(mine.trimEnd()) && lines.includes(theirs.trimEnd()), true, `${label} — ${JSON.stringify(out)}`);
+    };
+    both("- milk\n", "- bread and butter\n", "- beer\n", "a line whose letters are all in the other's is kept beside it");
+    both("a = 1\n", "x = 2\n", "max = 2\n", "and one that is the other's end");
+    is(merge("a = 1\n", "a = 1\nprint(total)\n", "a = 1\nprint()\n"), "a = 1\nprint(total)\n", "but a line caught between its brackets goes in once");
     // What putBack writes when the pad already has the change: nothing.
     is(putBack(new Map([["p.txt", { base: "a\n", mine: "b\n" }]]), new Map([["p.txt", "b\n"]])).length, 0, "a file the pad already holds the change in is not written again");
   }

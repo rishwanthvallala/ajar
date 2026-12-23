@@ -683,6 +683,13 @@ def read_lines(name, terminator):
 
 
 def main(argv):
+    """usage: sort [options] [FILE]...
+
+    -n  by number    -h  2K, 1G    -g  1e3    -V  versions    -M  months    -r  backwards    -f  capitals as small    -R  shuffled
+    -k START[,END][OPTIONS]  by a field: -k2,2n    -t CHARACTER  what is between fields    -b, -d, -i  what does not count
+    -u  one of each    -s  the rest as they came    -c, -C  only whether it is sorted    -m  files that are already
+    -o FILE  into FILE, which may be one of those read    -z  lines that end in NUL
+    """
     opts, files = parse(argv)
     keys = settle_keys(opts)
     terminator = b"\0" if opts.zero else b"\n"

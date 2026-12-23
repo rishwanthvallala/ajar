@@ -95,7 +95,6 @@ it carries the wasm packages.
 | `src/prompt.ts` | The suffix-first prompt, token healing, and where the prefix starts |
 | `src/tokenizer.ts` | Qwen2.5's byte-level BPE, cut to 16,000 merges, as Hugging Face's `tokenizers` does it |
 | `src/engine.ts`, `src/thread.ts` | The engine: which build, its threads, the KV cache's contents |
-| `src/node-entry.ts` | The worker's core without the worker, for running it under Node |
 | `engine/complete.c` | The engine's C side: `llm.c`'s kernels as a library |
 | `engine/llm.c`, `engine/simd.h` | The kernels, from the study's benchmark (`pad/autocomplete/wasm-bench`) |
 | `assets/*.wasm` | The four builds, made by `engine/build.sh` (zig 0.13 or later) |

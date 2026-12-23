@@ -19,9 +19,9 @@
  * here, so a pad that never uses Java never polls.
  *
  * The compiler loads when Java arrives, not at the first `javac`, so it is
- * ready by then: about 3.5 MB on a first visit, and a quarter of a second to
- * start. If it cannot load, there is no `ready`, and `javac` keeps using the
- * compiler that is in the sandbox.
+ * ready by then: about 2.7 MB compressed, 4.6 as it is, and a quarter of a
+ * second to start. If it cannot load, there is no `ready`, and `javac` keeps
+ * using the compiler that is in the sandbox.
  */
 import type { Sandbox } from "@wasmer/sdk";
 import { encodeAnswer } from "./protocol";
@@ -41,6 +41,9 @@ export class JavacBridge {
   /** Requests claimed and not yet answered. */
   private serving = new Set<string>();
   private pending = new Map<string, (r: FromWorker) => void>();
+  /** How often it has been started, and whether anybody was told it would not. */
+  private tries = 0;
+  private told = false;
 
   constructor(
     private readonly box: () => Promise<Sandbox | null>,
@@ -58,9 +61,28 @@ export class JavacBridge {
         return ok;
       });
     }
+    this.tries++;
     const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
     this.worker = worker;
     this.started = new Promise<boolean>((resolve) => {
+      // Not kept: a download that was cut off is tried again (`busy`). What it
+      // had been given is answered, or `javac` would wait for it for good.
+      const failed = (why: string | null) => {
+        worker.terminate();
+        this.worker = this.started = null;
+        this.ready = false;
+        this.poll();
+        for (const [id, answer] of this.pending) answer({ kind: "error", id, error: why ?? "" });
+        this.pending.clear();
+        // javac still works, just slowly: say why once, where it shows.
+        if (why && !this.told) this.note(`the fast javac could not start here (${why}); javac compiles in the sandbox instead`);
+        this.told ||= why !== null;
+        resolve(false);
+      };
+      worker.onerror = (event) => {
+        event.preventDefault();
+        failed(event.message || "its script could not be loaded");
+      };
       worker.onmessage = (event: MessageEvent<FromWorker>) => {
         const m = event.data;
         if (m.kind === "ready") {
@@ -68,9 +90,7 @@ export class JavacBridge {
           void this.markReady().then(() => resolve(true));
           this.poll();
         } else if (m.kind === "failed") {
-          // javac still works, just slowly: say why once, where it shows.
-          this.note(`the fast javac could not start here (${m.error}); javac compiles in the sandbox instead`);
-          resolve(false);
+          failed(m.error);
         } else {
           this.pending.get(m.id)?.(m);
           this.pending.delete(m.id);
@@ -78,7 +98,7 @@ export class JavacBridge {
       };
       void assets().then((a) => {
         if (a) worker.postMessage({ kind: "load", assets: a } satisfies ToWorker);
-        else resolve(false);
+        else failed(null);
       });
     });
     return this.started;
@@ -93,6 +113,9 @@ export class JavacBridge {
   /** A command started or finished: look for requests only while one runs. */
   busy(running: boolean): void {
     this.running = running;
+    // One that did not start, at the next command: thrice at most, for a
+    // browser that cannot run it.
+    if (running && !this.started && this.tries > 0 && this.tries < 3) void this.load();
     this.poll();
   }
 
@@ -127,6 +150,7 @@ export class JavacBridge {
         void box.fs
           .writeFile(`${DIR}/${id}.claim`, new Uint8Array())
           .then(() => this.serve(box, id))
+          .catch(() => {})
           .finally(() => this.serving.delete(id));
       }
     } finally {

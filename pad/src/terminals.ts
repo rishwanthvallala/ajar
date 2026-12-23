@@ -23,10 +23,10 @@ import { type Finished, Shell } from "./shell";
 export interface SessionHooks {
   runtime: () => Promise<Runtime>;
   /** Before a typed line runs: the languages it needs, and the fresh shell that needs. */
-  prepare: (session: TerminalSession, command: string) => Promise<Shell | null>;
+  prepare: (session: TerminalSession, command: string, stopped: AbortSignal) => Promise<Shell | null>;
   onBusy: (session: TerminalSession, busy: boolean) => void;
   onFinished: (session: TerminalSession, finished: Finished | null) => void;
-  /** How many languages the sandbox has had installed: a shell opened before one does not see it. */
+  /** How many changes there have been that a shell already open does not see: a language installed, a folder that became a file. */
   installs: () => number;
   /** A program asked for an image to be shown (`images.ts`): the escape's text. */
   onImage?: (data: string) => void;
@@ -41,6 +41,15 @@ export interface SessionHooks {
 /** The most of a command's output kept for after it (`lastOutput`): its end. */
 export const OUTPUT_KEPT = 64 * 1024;
 
+/**
+ * The most given to xterm and not drawn yet, before a program's output waits.
+ * Read as fast as it came, it outran the drawing many times over: 20 MB were
+ * read while 0.7 were drawn, and at 50 waiting xterm refuses more by throwing,
+ * which ended the reading: 70 MB never gave the prompt back, nor did anything
+ * typed after it. Waited for, they take 2.3 s (measured on 23 December).
+ */
+const UNDRAWN_MOST = 10_000_000;
+
 export class TerminalSession {
   readonly console: Console;
   /**
@@ -53,8 +62,13 @@ export class TerminalSession {
   ran = 0;
   private recording: string[] | null = null;
   private recorded = 0;
+  /** Characters xterm has and has not drawn, and who waits for that to fall. */
+  private undrawn = 0;
+  private waiting: (() => void)[] = [];
   shell: Shell | null = null;
   private opening: Promise<Shell> | null = null;
+  /** Closed, perhaps with a shell still opening for it: `ensureShell`. */
+  private closed = false;
   cols: number;
   rows: number;
   /** `installs()` when this shell opened. */
@@ -116,7 +130,7 @@ export class TerminalSession {
         hooks.onBusy(this, busy);
       },
       fullScreen: () => term.buffer.active.type === "alternate",
-      prepare: (command) => hooks.prepare(this, command),
+      prepare: (command, stopped) => hooks.prepare(this, command, stopped),
       ready: () => hooks.ready(),
     });
     term.onData((data) => this.console.handle(data));
@@ -151,7 +165,11 @@ export class TerminalSession {
 
   /** What the shell prints: onto the screen, and kept while a command runs. */
   private output(text: string): void {
-    this.term.write(text);
+    this.undrawn += text.length;
+    this.term.write(text, () => {
+      this.undrawn -= text.length;
+      if (this.undrawn < UNDRAWN_MOST) for (const go of this.waiting.splice(0)) go();
+    });
     if (!this.recording) return;
     this.recording.push(text);
     this.recorded += text.length;
@@ -161,6 +179,10 @@ export class TerminalSession {
       this.recording = [end];
       this.recorded = end.length;
     }
+  }
+
+  private async room(): Promise<void> {
+    if (this.undrawn >= UNDRAWN_MOST) await new Promise<void>((go) => this.waiting.push(go));
   }
 
   start(): void {
@@ -181,7 +203,14 @@ export class TerminalSession {
       try {
         const rt = await this.hooks.runtime();
         const installs = this.hooks.installs();
-        this.shell = await Shell.open(rt, { columns: this.cols, rows: this.rows }, (t) => this.output(t));
+        const shell = await Shell.open(rt, { columns: this.cols, rows: this.rows }, (t) => this.output(t), () => this.room());
+        // Closed while it opened. Kept, it ran the line that had waited for it
+        // with no terminal to stop it from, and a server held its port.
+        if (this.closed) {
+          void shell.close().catch(() => {});
+          throw new Error("this terminal was closed");
+        }
+        this.shell = shell;
         this.shellInstalls = installs;
         // One that ctrl-c or ctrl-d ended, rather than `exit`: as it was.
         if (before?.lost) await this.shell.takeOver(before);
@@ -208,6 +237,7 @@ export class TerminalSession {
 
   /** Torn down with the page: nothing waited for. */
   dispose(): void {
+    this.closed = true;
     void this.shell?.close().catch(() => {});
     this.term.dispose();
   }
@@ -219,6 +249,7 @@ export class TerminalSession {
    */
   async close(): Promise<void> {
     this.element.hidden = true;
+    this.closed = true;
     if (this.busy) {
       this.console.stop();
       const until = performance.now() + 2500;

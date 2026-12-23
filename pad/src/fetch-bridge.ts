@@ -54,8 +54,15 @@ export type FetchAnswer =
 
 const NEWLINE = 10;
 
-/** Names that mean this machine, which in a pad is the sandbox. */
-export const LOCAL_HOSTS: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "0.0.0.0", "[::1]"]);
+/** A host as it is compared: `localhost.` and `code.rishwanth.dev.` are the same hosts with the dot. */
+const bare = (hostname: string) => hostname.replace(/\.$/, "");
+
+/** Whether a host means this machine, which in a pad is the sandbox. As `URL` writes it: an IPv4 address is in dotted form by then, however it was typed. */
+export const isLocal = (hostname: string): boolean =>
+  /^(?:(?:.+\.)?localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[::1?\]|\[::ffff:7f[\da-f]{2}:[\da-f]{1,4}\])$/.test(bare(hostname));
+
+/** The relay's other name: what is asked there is asked of the pad's own site. */
+const AJAR = "https://ajar.rishwanth.dev";
 
 /** A request to one of the folder's servers, and its answer: preview.ts. */
 export type LocalFetch = (request: FetchRequest, url: URL) => Promise<{ answer: FetchAnswer; body?: Uint8Array }>;
@@ -133,20 +140,31 @@ export function vet(raw: string, page: URL, ours: readonly string[]): { url: URL
   if (url.protocol === "http:" && page.protocol === "https:") {
     return { code: 1, error: `${url.href} is plain http, which an https page may not fetch — try https://${url.host}${url.pathname}${url.search}` };
   }
-  if (url.origin === page.origin || ours.includes(url.origin)) {
+  const plain = new URL(url);
+  plain.hostname = bare(url.hostname);
+  if ([page.origin, AJAR, ...ours].includes(plain.origin)) {
     return { code: 7, error: `${url.origin} is the pad's own site, which is not fetched from inside a pad` };
   }
   let authorization: string | null = null;
   if (url.username || url.password) {
-    authorization = `Basic ${btoa(`${decodeURIComponent(url.username)}:${decodeURIComponent(url.password)}`)}`;
+    // As curl sends them: UTF-8, and a % that begins no escape as it is.
+    const said = (part: string) => {
+      try {
+        return decodeURIComponent(part);
+      } catch {
+        return part;
+      }
+    };
+    const bytes = new TextEncoder().encode(`${said(url.username)}:${said(url.password)}`);
+    authorization = `Basic ${btoa(String.fromCharCode(...bytes))}`;
     url.username = "";
     url.password = "";
   }
   return { url, authorization };
 }
 
-/** A request made with fetch, the answer as the sandbox reads it. */
-export async function answer(request: FetchRequest, page: URL, ours: readonly string[], local?: LocalFetch | null): Promise<Uint8Array> {
+/** A request made with fetch, the answer as the sandbox reads it. `stop` ends it, as its timeout does. */
+export async function answer(request: FetchRequest, page: URL, ours: readonly string[], local?: LocalFetch | null, stop = new AbortController()): Promise<Uint8Array> {
   let url: URL | null = null;
   try {
     url = new URL(request.url);
@@ -154,7 +172,7 @@ export async function answer(request: FetchRequest, page: URL, ours: readonly st
     // `vet` says so.
   }
   // The page's own address can be a localhost one, as in the checks: refused as ours, below.
-  if (url && LOCAL_HOSTS.has(url.hostname) && url.origin !== page.origin && !ours.includes(url.origin)) {
+  if (url && isLocal(url.hostname) && url.origin !== page.origin && !ours.includes(url.origin)) {
     if (!local) return encodeAnswer({ ok: false, code: 7, error: `Failed to connect to ${url.host}: localhost is the folder's own servers, and this build of the pad has no preview to reach them through` });
     const { answer: answered, body } = await local(request, url);
     return encodeAnswer(answered, body);
@@ -167,7 +185,7 @@ export async function answer(request: FetchRequest, page: URL, ours: readonly st
   }
   const { headers, dropped } = headersFor(request.headers);
   if (vetted.authorization && !headers.has("authorization")) headers.set("authorization", vetted.authorization);
-  const signal = request.timeout ? AbortSignal.timeout(request.timeout * 1000) : undefined;
+  const timer = request.timeout ? setTimeout(() => stop.abort(new DOMException("timed out", "TimeoutError")), request.timeout * 1000) : undefined;
   try {
     const res = await fetch(vetted.url, {
       method,
@@ -178,7 +196,7 @@ export async function answer(request: FetchRequest, page: URL, ours: readonly st
       referrerPolicy: "no-referrer",
       cache: "no-store",
       mode: "cors",
-      signal,
+      signal: stop.signal,
     });
     const body = await readCapped(res);
     if (!body) return encodeAnswer({ ok: false, code: 63, error: `Maximum file size exceeded: ${vetted.url.href} is over ${maxBody() / 1048576} MB` });
@@ -193,6 +211,7 @@ export async function answer(request: FetchRequest, page: URL, ours: readonly st
     }, body);
   } catch (e) {
     const name = (e as Error)?.name;
+    if (name === "AbortError") return encodeAnswer({ ok: false, code: 42, error: "stopped" });
     if (name === "TimeoutError") return encodeAnswer({ ok: false, code: 28, error: `Operation timed out after ${request.timeout} seconds` });
     // The browser says no more than "Failed to fetch" — for a site that does
     // not let pages read it, one that is down, and a name that does not
@@ -202,6 +221,8 @@ export async function answer(request: FetchRequest, page: URL, ours: readonly st
       code: 7,
       error: `Failed to fetch ${vetted.url.href}: the browser could not read it. Either the site does not let web pages read it — it sends no CORS headers, as most sites that are not APIs do not — or it could not be reached.`,
     });
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -239,7 +260,8 @@ export class FetchBridge {
   private running = false;
   private timer: ReturnType<typeof setInterval> | null = null;
   private looking = false;
-  private serving = new Set<string>();
+  /** What is being answered, by the request's id, and what ends each. */
+  private serving = new Map<string, AbortController>();
 
   /**
    * `ours`: origins besides this page's that a pad does not fetch — the
@@ -256,6 +278,15 @@ export class FetchBridge {
     this.running = running;
     if (running && !this.timer) this.timer = setInterval(() => void this.look(), POLL_MS);
     else if (!running && this.timer && this.serving.size === 0) this.stop();
+  }
+
+  /**
+   * Ctrl-C, with nothing else running that could have asked: what is on its
+   * way is for nobody. A large file went on downloading, up to the pad's size,
+   * and then sat in the sandbox's memory.
+   */
+  abandon(): void {
+    for (const stop of this.serving.values()) stop.abort();
   }
 
   private stop(): void {
@@ -275,10 +306,11 @@ export class FetchBridge {
         if (!name.endsWith(".req")) continue;
         const id = name.slice(0, -4);
         if (this.serving.has(id) || names.has(`${id}.claim`)) continue;
-        this.serving.add(id);
+        const stop = new AbortController();
+        this.serving.set(id, stop);
         void box.fs
           .writeFile(`${DIR}/${id}.claim`, new Uint8Array())
-          .then(() => this.serve(box, id))
+          .then(() => this.serve(box, id, stop))
           .catch(() => {})
           .finally(() => {
             this.serving.delete(id);
@@ -290,10 +322,10 @@ export class FetchBridge {
     }
   }
 
-  private async serve(box: Sandbox, id: string): Promise<void> {
+  private async serve(box: Sandbox, id: string, stop: AbortController): Promise<void> {
     let reply: Uint8Array;
     try {
-      reply = await answer(decodeRequest(await box.fs.readFile(`${DIR}/${id}.req`)), new URL(location.href), this.ours, this.local());
+      reply = await answer(decodeRequest(await box.fs.readFile(`${DIR}/${id}.req`)), new URL(location.href), this.ours, this.local(), stop);
     } catch (e) {
       reply = encodeAnswer({ ok: false, code: 26, error: `the request could not be read: ${(e as Error).message}` });
     }

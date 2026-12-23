@@ -82,12 +82,8 @@ export function toast(text: string, kind: "ok" | "error" = "ok", heard = false):
   // The server's messages start in lower case, for the status line; a toast
   // is a sentence of its own.
   const sentence = text.charAt(0).toUpperCase() + text.slice(1);
-  const dialogs = document.querySelectorAll("dialog[open]");
-  const host = dialogs[dialogs.length - 1] ?? document.body;
-  const wrap = toastRegions(host);
-  const region = wrap.querySelector(kind === "ok" ? ".toasts-polite" : ".toasts-alert")!;
   const t = el("div", { className: `toast toast-${kind}${heard ? " vh" : ""}` }, icon(kind === "ok" ? "check" : "alert"), el("span", {}, sentence));
-  region.append(t);
+  toastHost().querySelector(kind === "ok" ? ".toasts-polite" : ".toasts-alert")!.append(t);
   // Failures stay long enough to read twice, and while a pointer is on them;
   // a confirmation as long as it takes to read — "Link copied" its 2.6
   // seconds, a sentence about what the host just did longer.
@@ -99,6 +95,34 @@ export function toast(text: string, kind: "ok" | "error" = "ok", heard = false):
   };
   t.addEventListener("pointerenter", () => clearTimeout(timer));
   t.addEventListener("pointerleave", () => (timer = setTimeout(() => leave(), 2000)));
+}
+
+/** Where a toast can be seen and heard now: in the dialog on top, or on the page. */
+function toastHost(): HTMLElement {
+  const dialogs = document.querySelectorAll("dialog[open]");
+  return toastRegions(dialogs[dialogs.length - 1] ?? document.body);
+}
+
+/**
+ * One line for something that takes a while, there until it ends: its words
+ * replaced as it goes on, and read aloud each time. A toast would be gone in
+ * seconds, and one for each step a pile of them.
+ */
+export function progressToast(): { say(text: string): void; end(): void } {
+  const words = el("span");
+  const t = el("div", { className: "toast toast-ok toast-progress" }, el("span", { className: "toast-spinner" }), words);
+  return {
+    say(text) {
+      words.textContent = text;
+      if (!t.isConnected) toastHost().querySelector(".toasts-polite")!.append(t);
+    },
+    end: () => t.remove(),
+  };
+}
+
+/** Every toast on the page, gone: what they said was about a page that has been left. */
+export function clearToasts(): void {
+  for (const t of document.querySelectorAll(".toasts .toast")) t.remove();
 }
 
 export async function copyText(text: string): Promise<boolean> {
@@ -159,9 +183,13 @@ export function modal(title: string, subtitle?: string, className = ""): { dialo
   dialog.append(head, body);
   toastRegions(dialog);
   dialog.addEventListener("close", () => dialog.remove());
-  // A click on the backdrop lands on the dialog element itself.
+  // A click on the backdrop lands on the dialog element itself. So does the
+  // end of a drag begun inside it: text selected in a field and let go past
+  // the edge closed the dialog and lost the field.
+  let pressed: EventTarget | null = null;
+  dialog.addEventListener("pointerdown", (e) => (pressed = e.target));
   dialog.addEventListener("click", (e) => {
-    if (e.target === dialog) dialog.close();
+    if (e.target === dialog && pressed === dialog) dialog.close();
   });
   document.body.append(dialog);
   return { dialog, body };

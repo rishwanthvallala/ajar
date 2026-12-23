@@ -15,7 +15,7 @@ import { oneSanitizer } from "../packages/workspace-ui/build/one-sanitizer.ts";
  * constructed rather than where it is used, which is a confusing place to
  * start debugging.
  *
- * The real deploy sets the same three in Caddy.
+ * The real deploy sets the same three in nginx (deploy/nginx/).
  */
 const isolation: Plugin = {
   name: "cross-origin-isolation",
@@ -42,8 +42,8 @@ const isolation: Plugin = {
  * every relative path true. The cost is one unbundled dependency.
  *
  * Under a folder named for what is in it, as the hashed assets are, because
- * the Caddyfile keeps everything under /vendor for a year and never asks
- * again. It was one folder, /vendor/wasmer, until 21 October: a browser that
+ * nginx tells a browser to keep everything under /vendor for a year and never
+ * ask again. It was one folder, /vendor/wasmer, until 21 October: a browser that
  * had kept the SDK from before 0.18 (16 October) and fetched one file of it
  * afresh ran 0.18's WebAssembly against the old glue — `WebAssembly.
  * instantiate(): Import #1 "./wasmer_sdk_js_bg.js" "__wbg___wasmerHost
@@ -87,7 +87,7 @@ const WISP_PKG = "@mercuryworkshop/wisp-js";
 const wispEntry = createRequire(import.meta.url).resolve(`${WISP_PKG}/client`);
 const wispRoot = new URL("../", pathToFileURL(wispEntry));
 // Not named for its version, as the SDK is: the pages' import map names it,
-// and the Caddyfile's Content-Security-Policy allows that one inline script
+// and the Content-Security-Policy in deploy/nginx/ allows that one inline script
 // by its hash. Put in, the version changed the map and the browser refused
 // it, and with it the SDK's import of wisp — no command started, on 21
 // October, for 65 minutes. deploy.sh now refuses a build whose inline
@@ -102,7 +102,7 @@ const vendorSdk: Plugin = {
     for (const dir of ["dist", "pkg"]) {
       await cp(new URL(`${dir}/`, sdkRoot), new URL(`${dir}/`, to), { recursive: true });
     }
-    // The SDK's half of the preview (the Caddyfile's /wasmer-host.js), at a
+    // The SDK's half of the preview (/wasmer-host.js in deploy/nginx/), at a
     // name the preview origin can find without knowing the version. It is
     // one file with no imports of its own, and served there asked again
     // each time.
@@ -118,7 +118,7 @@ const vendorSdk: Plugin = {
     // and the sandbox then dies on `Failed to resolve module specifier "ws"`.
     await cp(new URL("compat_browser.mjs", wispTo), new URL("compat.mjs", wispTo));
     // The preview origin's service worker and control-page script. They are
-    // served only by preview.rishwanth.dev, from here — see the Caddyfile —
+    // served only by preview.rishwanth.dev, from here — see deploy/nginx/ —
     // and under vendor/ because that name is already one no pad can take.
     await cp(new URL("./preview/", import.meta.url), new URL("./public/vendor/preview/", import.meta.url), { recursive: true });
   },

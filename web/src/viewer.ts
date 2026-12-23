@@ -14,9 +14,8 @@ import "monaco-editor/basic-languages/monaco.contribution";
 // any language loads them; in this one they are asked for by name. Still not
 // the index: these are the editor's, with no language service among them.
 import "monaco-editor/features/register.all";
-import { defineEditorThemes, editorTheme, languageFor, onThemeChange, registerDelimited } from "@ajar/workspace-ui";
+import { defineEditorThemes, editorTheme, languageFor, nameKeyboardButton, onThemeChange, registerDelimited } from "@ajar/workspace-ui";
 import { formatterFor, formatText, problemOf, usesTabs } from "@ajar/workspace-ui/format";
-import { imageType } from "@ajar/workspace-ui/images";
 import { isMarkdown, linkFor, MARKDOWN_MAX, renderMarkdown, slug } from "@ajar/workspace-ui/markdown";
 import { starterFor } from "@ajar/workspace-ui/starters";
 import { Suggestions, suggestServed } from "@ajar/workspace-ui/suggest";
@@ -235,6 +234,8 @@ export class Viewer {
   show(path: string, text: string, truncated: boolean, readOnly = true, note?: string) {
     // A slow read for a file the user has already navigated away from.
     if (path !== this.path) return;
+    // There was no text of it a moment ago, and a note stood here saying so.
+    this.clearImage();
 
     const current = this.editor?.getModel();
     if (this.editor && current && this.shown === path) {
@@ -289,24 +290,7 @@ export class Viewer {
    * starter, for the keyboard.
    */
   private configure(editor: monaco.editor.IStandaloneCodeEditor) {
-    // Monaco's button for a phone's or a tablet's keyboard is a textarea with
-    // no name. It adds it a moment after the editor, and only where it takes
-    // the device for iOS, which is where this watches for it. As the pad does.
-    const host = editor.getDomNode();
-    if (host && navigator.maxTouchPoints > 0 && /iPhone|iPad|Macintosh/.test(navigator.userAgent)) {
-      const label = () => {
-        const button = host.querySelector("textarea.iPadShowKeyboard");
-        button?.setAttribute("aria-label", "Show the keyboard, to type in the editor");
-        return button !== null;
-      };
-      if (!label()) {
-        const watch = new MutationObserver(() => {
-          if (label()) watch.disconnect();
-        });
-        watch.observe(host, { childList: true, subtree: true });
-        this.events.signal.addEventListener("abort", () => watch.disconnect(), { once: true });
-      }
-    }
+    nameKeyboardButton(editor);
     editor.onDidChangeModelContent(() => {
       this.paintStarter();
       this.renderMarkdownSoon();
@@ -346,17 +330,9 @@ export class Viewer {
   stranded(path: string, why: string) {
     if (path !== this.path) return;
     this.editor?.updateOptions({ readOnly: true });
-    this.title(path, `${why} — not saved, read-only`, true);
+    this.title(path, why, true);
     this.paintStarter();
     this.tools?.changed();
-  }
-
-  /** Nothing to show for `path`, and why. The reason stays in the title. */
-  problem(path: string, message: string) {
-    if (path !== this.path) return;
-    // Shown first: showing sets the title, and this one is the point.
-    this.show(path, "", false);
-    this.title(path, message, true);
   }
 
   layout() {
@@ -650,7 +626,7 @@ export class Viewer {
     this.imageOn(path);
   }
 
-  /** In place of a picture that cannot be shown: why, and a way to have the file. */
+  /** In place of a file that cannot be shown: why, and a way to have it. */
   imageNote(path: string, text: string, download: (() => void) | null) {
     if (path !== this.path) return;
     const note = document.createElement("p");
@@ -688,9 +664,4 @@ export class Viewer {
     this.editorHost.hidden = false;
     this.editor?.layout();
   }
-}
-
-/** Whether `path` is a picture the page shows rather than opens as text. */
-export function isImage(path: string): boolean {
-  return imageType(path) !== null;
 }

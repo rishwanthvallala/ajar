@@ -5,6 +5,10 @@ declare module "*.py?raw" {
   const source: string;
   export default source;
 }
+declare module "*.sh?raw" {
+  const source: string;
+  export default source;
+}
 
 /** `y-protocols` ships its own types but not for this subpath in every setup. */
 declare module "y-protocols/awareness" {

@@ -27,6 +27,12 @@ export function eolOf(text: string): "\n" | "\r\n" | null {
   return cr + crlf > total / 2 ? "\r\n" : "\n";
 }
 
+/** The one line ending `text` has throughout, or null when it has none, or two. */
+export function onlyEol(text: string): "\n" | "\r\n" | null {
+  const eol = eolOf(text);
+  return eol && withEol(text, eol) === text ? eol : null;
+}
+
 /** Every line break in `text` as `eol`. */
 export function withEol(text: string, eol: "\n" | "\r\n"): string {
   return text.replace(/\r\n|\r|\n/g, eol);

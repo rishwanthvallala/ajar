@@ -35,7 +35,7 @@ export class Sealer {
 
   private constructor(private key: CryptoKey) {}
 
-  /** `null` when the link carries no key — an older, unencrypted session. */
+  /** `null` when the link carries no key, or part of one. */
   static async fromHash(hash: string): Promise<Sealer | null> {
     const m = hash.match(/[#&]k=([A-Za-z0-9_-]+)/);
     if (!m) return null;

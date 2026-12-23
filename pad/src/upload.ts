@@ -16,8 +16,10 @@
  * Pure, so `check.ts` can hold it to all of that without a browser's drop.
  */
 import type { Brought } from "@ajar/workspace-ui/uploads";
-import { ignored, MARKER, unstorable } from "./sync";
-import { litter } from "./zip";
+import { ignored, litter, MARKER, unstorable } from "./sync";
+
+/** Why a file under `node_modules` and the like is left out, of an upload or a zip. */
+export const NOT_KEPT = "not kept in a pad";
 
 export interface Sorted {
   /** What goes in, each at the path it will have in the pad. */
@@ -53,7 +55,7 @@ export function sortUpload(brought: Brought[], empty: string[], folder: string, 
   const problem = (path: string): string | null => {
     const bad = unstorable(path);
     if (bad) return bad;
-    if (ignored(path)) return "not kept in a pad";
+    if (ignored(path)) return NOT_KEPT;
     if (here.folders.has(path)) return "a folder's name here";
     for (let cut = path.lastIndexOf("/"); cut > 0; cut = path.lastIndexOf("/", cut - 1)) {
       const above = path.slice(0, cut);
@@ -92,6 +94,11 @@ export function leftOutOf(left: Sorted["left"]): string {
   const said = [...reasons].slice(0, 2).map(([why, paths]) => `${paths.slice(0, 2).join(" and ")}${paths.length > 2 ? ` and ${paths.length - 2} more` : ""} (${why})`);
   const more = [...reasons].slice(2).reduce((n, [, paths]) => n + paths.length, 0);
   return `left out ${said.join("; ")}${more ? `; and ${more} more` : ""}`;
+}
+
+/** What `bytes` that are not text take in a pad, where they are kept as base64: a third more. */
+export function storedAsBase64(bytes: number): number {
+  return Math.ceil(bytes / 3) * 4;
 }
 
 /** The bytes base64 text stands for. */

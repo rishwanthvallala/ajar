@@ -59,7 +59,6 @@ export class Suggestions {
   private on: boolean;
   private percent = 0;
   private why = "";
-  private readonly events = new AbortController();
   private readonly monaco: typeof Monaco;
   private editor: Monaco.editor.IStandaloneCodeEditor;
   private typed: Monaco.IDisposable | null = null;
@@ -143,8 +142,16 @@ export class Suggestions {
   }
 
   private toggle(): void {
-    this.on = !this.on;
+    // Failed, and pressed: tried again. It could only be switched off, and
+    // nothing but a reload tried a second time.
+    const again = this.state === "failed";
+    this.on = again || !this.on;
     write(this.switchKey, this.on ? "on" : "off");
+    if (again) {
+      this.attached?.dispose(); this.attached = null;
+      this.completer = null; this.percent = 0;
+      return this.start();
+    }
     if (!this.on) this.editor.trigger("suggest", "editor.action.inlineSuggest.hide", null);
     this.paint();
   }
@@ -153,11 +160,11 @@ export class Suggestions {
     const b = this.button;
     b.setAttribute("aria-pressed", String(this.on));
     b.classList.toggle("off", !this.on);
-    b.textContent = this.on && this.state === "loading" ? `Suggest ${this.percent}%` : "Suggest";
+    b.textContent = this.on && this.state === "loading" ? `Suggest ${this.percent}%` : this.on && this.state === "failed" ? "Suggest failed" : "Suggest";
     b.title = !this.on
       ? "Suggestions off — suggest the rest of the line as you type"
       : this.state === "failed"
-        ? `Suggestions could not start: ${this.why}`
+        ? `Suggestions could not start: ${this.why} — press to try again`
         : this.state === "loading"
           ? "Fetching the suggestion model, 17 MB, once — switch off"
           : this.state === "ready"
@@ -166,7 +173,6 @@ export class Suggestions {
   }
 
   dispose(): void {
-    this.events.abort();
     this.typed?.dispose();
     this.attached?.dispose();
     this.completer?.dispose();

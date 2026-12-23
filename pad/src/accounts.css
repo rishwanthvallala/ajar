@@ -85,7 +85,7 @@
   appearance: none; width: 100%; height: 2.35rem; padding: 0 2.2rem 0 0.75rem; border-radius: var(--r-sm);
   border: 1px solid var(--field-line); background: var(--surface); color: var(--ink); font: 500 0.875rem var(--sans); cursor: pointer;
 }
-.select:hover { border-color: color-mix(in srgb, var(--ink) 40%, var(--surface)); }
+.select:hover { border-color: color-mix(in srgb, var(--ink) 62%, var(--surface)); }
 .select-chevron { position: absolute; right: 0.7rem; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
 
 .share-link-head { display: flex; align-items: center; gap: 0.5rem; min-height: 2.25rem; }
@@ -117,7 +117,9 @@
 /* ------------------------------------------------------------ the pages */
 
 .acct {
-  min-height: 100dvh; display: grid; grid-template-rows: auto 1fr auto;
+  /* The column's width is the window's: without a track of its own it was the
+     widest line of code in the guide, and /help was 800 px wide on a phone. */
+  min-height: 100dvh; display: grid; grid-template: auto 1fr auto / minmax(0, 1fr);
   background:
     radial-gradient(60rem 30rem at 85% -10%, color-mix(in srgb, var(--accent) 7%, transparent), transparent 70%),
     var(--bg);
@@ -136,7 +138,12 @@
 .theme-switch svg { width: 1rem; height: 1rem; }
 
 .page-foot { max-width: 60rem; width: 100%; margin: 0 auto; padding: 1.5rem var(--gutter) 2rem; display: flex; gap: 0.6rem; color: var(--ink-2); font-size: 0.78rem; }
-.page-foot a { color: var(--ink-2) !important; text-decoration: none; border-radius: 3px; }
+.page-foot a { color: var(--ink-2) !important; text-decoration: none; border-radius: 3px; white-space: nowrap; }
+/* More than one line of them on a phone, with no dot left at a line's end. */
+@media (max-width: 30rem) {
+  .page-foot { flex-wrap: wrap; gap: 0.5rem 0.9rem; }
+  .page-foot .dot-sep { display: none; }
+}
 .page-foot a:hover { color: var(--ink) !important; text-decoration: underline; }
 
 .card { background: var(--surface); border: 1px solid var(--rule); border-radius: var(--r-lg); box-shadow: var(--lift); }
@@ -292,7 +299,8 @@
   .account-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .account-button { padding-right: 0.4rem; }
   .dash { padding-top: 1.4rem; }
-  .dash-head { align-items: center; }
+  .dash-head { align-items: center; flex-wrap: wrap; }
+  .dash-title { flex-basis: 12rem; }
   /* The name gets the whole width; chips and actions share the row below,
      the chips starting under the glyph so both fit on one line. */
   .pad-row { grid-template-columns: 2.5rem minmax(0, 1fr) auto; grid-template-areas: "glyph main main" "chips chips actions"; row-gap: 0.65rem; }
@@ -325,8 +333,8 @@
 .gate-links span { color: var(--muted); }
 
 @media (prefers-reduced-motion: reduce) {
-  .modal[open], .modal::backdrop, .menu, .toast, .skeleton, .btn[aria-busy="true"]::after { animation: none; }
-  .meter-fill, .btn, .provider, .pad-row, .toast.leaving { transition: none; }
+  .menu, .skeleton { animation: none; }
+  .meter-fill, .provider, .pad-row { transition: none; }
 }
 .center > .auth-card { width: min(26rem, 100%); }
 .gate > .alert { width: 100%; margin-bottom: 1rem; text-align: left; }
@@ -391,7 +399,6 @@
 .admin-table .who span { color: var(--muted); font-size: 0.75rem; }
 .table-empty { color: var(--muted) !important; text-align: center; padding: 1.2rem 0 !important; }
 @media (max-width: 40rem) {
-  .admin .dash-head { flex-wrap: wrap; }
   .panels.two { grid-template-columns: minmax(0, 1fr); }
   .mix li { grid-template-columns: minmax(0, 1fr) auto; }
   .mix-bar { grid-column: 1 / -1; grid-row: 2; }

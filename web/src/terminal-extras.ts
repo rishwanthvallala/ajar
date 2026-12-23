@@ -68,7 +68,7 @@ export function touchKeys(press: (data: string) => void): HTMLElement | null {
     ["↓", "\x1b[B", "Down: the command after"],
     ["←", "\x1b[D", "Left"],
     ["→", "\x1b[C", "Right"],
-    ["Esc", "\x1b", "Escape"],
+    ["Esc", "\x1b", "Esc: Escape"],
     ["Ctrl-D", "\x04", "Ctrl-D: end of input"],
   ];
   for (const [label, data, title] of keys) {

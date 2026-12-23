@@ -8,21 +8,22 @@ legacy `-N` and `+N` only where GNU takes them — first, with at most one file
 20 October a CR, a form feed or U+2028 ended one too, a file's CRLFs came out
 as LFs, and -c counted characters.
 
-`-f` is deliberately absent. Nothing in this sandbox appends to a file behind
-your back — there are no other writers — so following would wait forever, and
-a tail that never returns is worse than one that says it cannot follow.
+`-f` and `-F` look once a second (`-s` for another interval), there being
+nothing here that says a file changed, until Ctrl-C. Until 23 December they
+were refused, because nothing else wrote to a file here: a server in the
+background does now, and another terminal, and other people in the pad.
 """
 
 import os
 import re
 import stat
 import sys
+import time
 from collections import deque
 
-SUPPORTED = "-n [+]N | -c [+]N | -N | +N | -q | -v | -z (N may end in b, K, M, G, ... kB, MB, ...)"
+SUPPORTED = "-n [+]N | -c [+]N | -N | +N | -f | -F | -s SECONDS | -q | -v | -z (N may end in b, K, M, G, ... kB, MB, ...)"
 UINTMAX = 2**64 - 1
 BLOCK = 1 << 16
-FOLLOW = "-f is not supported: nothing else writes to a file here"
 
 
 def warn(message):
@@ -50,13 +51,16 @@ class Options:
         self.lines = True         # False for -c
         self.headers = None       # None means "only when there is more than one file"
         self.zero = False
+        self.follow = None        # "descriptor" for -f, "name" for -F: which of the two a renamed file is
+        self.retry = False
+        self.interval = 1.0
 
 
 # Every long option GNU tail 9.4 has, so that an abbreviation resolves, or is
 # ambiguous, exactly as it would there. A name of None is refused here.
 LONG = {
     "bytes": (True, "c"),
-    "follow": ("optional", None),
+    "follow": ("optional", "f"),
     "help": (False, "help"),
     "lines": (True, "n"),
     "max-unchanged-stats": (True, "max-unchanged-stats"),
@@ -140,7 +144,7 @@ def obsolete(argv, opts):
         return False
     digits, unit, follow = m.groups()
     if follow:
-        die(FOLLOW)
+        opts.follow = "descriptor"
     count = int(digits) if digits else 10
     if unit == "b":
         count *= 512
@@ -168,10 +172,17 @@ def apply(opts, flag, value, notes):
         opts.headers = True
     elif flag == "z":
         opts.zero = True
+    elif flag == "f":
+        if value not in (None, "name", "descriptor"):
+            die(f"invalid argument {quote(value)} for '--follow'\nValid arguments are:\n  - 'descriptor'\n  - 'name'")
+        opts.follow = value or "descriptor"
+    elif flag == "F":
+        opts.follow, opts.retry = "name", True
     elif flag == "s":
-        # Only how often -f looks, so nothing without it; GNU checks it all the same.
+        # How often -f looks, so nothing without it; GNU checks it all the same.
         if not re.fullmatch(r"[ \t\n\v\f\r]*\+?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", value):
             die(f"invalid number of seconds: {quote(value)}")
+        opts.interval = max(float(value), 0.05)
     elif flag == "max-unchanged-stats":
         if not re.fullmatch(r"[0-9]+", value):
             die(f"invalid maximum number of unchanged stats between opens: {quote(value)}")
@@ -180,11 +191,12 @@ def apply(opts, flag, value, notes):
             die(f"invalid PID: {quote(value)}")
         notes["pid"] = "warning: PID ignored; --pid=PID is useful only when following"
     elif flag == "retry":
+        opts.retry = True
         notes["retry"] = "warning: --retry ignored; --retry is useful only when following"
     elif flag == "help":
         sys.stdout.write(
             "Usage: tail [OPTION]... [FILE]...\n"
-            "The pad's tail: GNU tail 9.4, without following, for these options:\n"
+            "The pad's tail: GNU tail 9.4, for these options:\n"
             f"  {SUPPORTED}\n"
         )
         raise SystemExit(0)
@@ -210,13 +222,11 @@ def parse(argv):
             if name is None:
                 die(f"unsupported option '{arg}'. This shim supports: {SUPPORTED}")
             takes, flag = LONG[name]
-            if name == "follow":
-                die(FOLLOW)
             if flag is None:
                 die(f"unsupported option '--{name}'. This shim supports: {SUPPORTED}")
             if takes is False and eq:
                 die(f"option '--{name}' doesn't allow an argument")
-            value = None
+            value = inline if eq else None
             if takes is True:
                 if eq:
                     value = inline
@@ -239,15 +249,17 @@ def parse(argv):
                     else:
                         die(f"option requires an argument -- '{flag}'")
                     apply(opts, flag, value, notes)
-                elif flag in "qvz":
+                elif flag in "qvzfF":
                     apply(opts, flag, None, notes)
-                elif flag in "fF":
-                    die(FOLLOW)
                 elif flag.isdigit():
                     die(f"option used in invalid context -- {flag}")
                 else:
                     die(f"unsupported option '-{flag}'. This shim supports: {SUPPORTED}")
         i += 1
+    if opts.follow and "pid" in notes:
+        die("--pid is not supported here")
+    if opts.follow:
+        notes.pop("retry", None)
     for note in notes.values():
         warn(note)
     return opts, files
@@ -323,9 +335,11 @@ def last_of(data, count, sep):
 def from_end(handle, opts, sep, out):
     """The last N lines or bytes."""
     count = opts.count
-    if not count:
-        return
     span = regular(handle)
+    if not count:
+        if span:
+            handle.seek(span[1])    # -n0 -f is what comes from now on
+        return
     if span:
         # A file: read back from its end only as far as it takes, then copy
         # forward from there — not the whole of a 90 MB log for its last lines.
@@ -375,6 +389,11 @@ def from_end(handle, opts, sep, out):
 
 
 def main(argv):
+    """usage: tail [-n [+]LINES | -c [+]BYTES] [-f | -F] [-s SECONDS] [-q | -v] [-z] [FILE]...
+
+    The last 10 lines, or LINES, or from line +LINES on.
+    -f  and what is added, until ctrl-c    -F  that too when another file takes the name
+    """
     opts, files = parse(argv)
     files = files or ["-"]
     show = opts.headers if opts.headers is not None else len(files) > 1
@@ -382,6 +401,8 @@ def main(argv):
     out = sys.stdout.buffer
     status = 0
     first = True
+    followed = []
+    pipes = 0
     for name in files:
         shown = "standard input" if name == "-" else name
         handle = None
@@ -395,6 +416,8 @@ def main(argv):
             except OSError as e:
                 warn(f"cannot open {quote(name)} for reading: {e.strerror}")
                 status = 1
+                if opts.follow and opts.retry:
+                    followed.append([name, None, None])
                 continue
         if show:
             # A blank line between files, not before the first one shown:
@@ -412,10 +435,104 @@ def main(argv):
         except OSError as e:
             warn(f"error reading {quote(shown)}: {e.strerror}")
             status = 1
-        finally:
-            if name != "-":
-                handle.close()
+        else:
+            if opts.follow and stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                # From here on without Python's buffer, which would answer with what the file had in it.
+                at = handle.tell()
+                raw = open(0, "rb", buffering=0, closefd=False) if name == "-" else handle.detach()
+                raw.seek(at)
+                followed.append([name, raw, identity(os.fstat(raw.fileno()))])
+                continue
+            # A pipe has been read to its end, and there is no more of it to follow.
+            pipes += 1
+        if name != "-":
+            handle.close()
+    if opts.follow and pipes < len(files):
+        out.flush()
+        return follow(opts, followed, show, out) or status
     return status
+
+
+def identity(st):
+    return st.st_dev, st.st_ino
+
+
+def before(handle):
+    """The last of what has been read: what a file has to have there to be the same one, grown."""
+    at = handle.tell()
+    start = handle.seek(max(at - 1024, 0))
+    data = handle.read(at - start)
+    handle.seek(at)
+    return at, data
+
+
+def follow(opts, files, show, out):
+    """
+    What is added to the files from here on, until Ctrl-C or until there is none left to follow.
+
+    Going by what a read gives, and not by what the runtime says of the file:
+    its size, asked of an open file another terminal writes to, is what it was
+    at the start, and a new file by an old one's name has the old one's number.
+    By those, every look was "file truncated", with all of it printed again,
+    and a log that had been rotated was followed no further (23 December).
+    """
+    said = files[-1][0] if files and files[-1][1] else None    # whose header was the last
+
+    def more(name, handle):
+        nonlocal said
+        shown = "standard input" if name == "-" else name
+        at = handle.tell()
+        if at:
+            handle.seek(at - 1)
+            if not handle.read(1):
+                warn(f"{shown}: file truncated")
+                handle.seek(0)
+        block = handle.read(BLOCK)
+        if block and show and said != name:
+            out.write(b"\n==> %s <==\n" % os.fsencode(shown))
+            said = name
+        while block:
+            out.write(block)
+            block = handle.read(BLOCK)
+        out.flush()
+
+    while files:
+        time.sleep(opts.interval)
+        for file in list(files):
+            name, handle, was = file
+            if handle:
+                more(name, handle)    # by name too: what was written before it was moved away
+            if opts.follow != "name" or name == "-":
+                continue
+            try:
+                now = os.stat(name)
+                fresh = open(name, "rb", buffering=0) if stat.S_ISREG(now.st_mode) else None
+            except OSError as e:
+                if handle and was:
+                    warn(f"{quote(name)} has become inaccessible: {e.strerror}")
+                    file[2] = None    # looked at once more: a file is moved away, and then written to for the last time
+                    if not opts.retry:
+                        files.remove(file)
+                elif handle:
+                    handle.close()
+                    file[1] = None
+                continue
+            if not fresh:
+                continue
+            same = False
+            if handle and identity(now) == was:
+                at, data = before(handle)
+                fresh.seek(at - len(data))
+                same = fresh.read(len(data)) == data
+            if not same:
+                warn(f"{quote(name)} has {'been replaced' if was else 'appeared'};  following new file")
+                fresh.seek(0)
+            if handle:
+                handle.close()
+            file[1:] = fresh, identity(now)
+            more(name, fresh)
+    warn("no files remaining")
+    return 1
 
 
 if __name__ == "__main__":
@@ -429,4 +546,6 @@ if __name__ == "__main__":
         # BrokenPipeError" over the terminal; pointed at /dev/null it says nothing.
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         code = 0
+    except KeyboardInterrupt:
+        code = 130    # how a tail -f is meant to end
     raise SystemExit(code)

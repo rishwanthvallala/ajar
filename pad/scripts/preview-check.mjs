@@ -36,7 +36,7 @@ const VENDOR = join(ROOT, "vendor/wasmer");
 // The preview origin's worker and control-page script, as the build copies
 // them from pad/preview/ and as Caddy serves them in production.
 const PREVIEW = join(ROOT, "vendor/preview");
-const PORT = 5250, HOST_PORT = 5251, RELAY_PORT = 8844;
+const PORT = 5250, HOST_PORT = 5251, RELAY_PORT = 8844, PICTURE_PORT = 5252;
 // The build has the preview origin compiled into it, so a dist built for
 // somewhere else fails here as a bare CSP violation in the console — the
 // production build refuses to be framed by 127.0.0.1, and correctly so. That
@@ -104,8 +104,19 @@ const pad = createServer(async (req, res) => {
 if (!LIVE) await new Promise((r) => pad.listen(PORT, r));
 const ORIGIN = LIVE ?? `http://127.0.0.1:${PORT}`;
 
+// Held back, to look at the preview while the way to its server is made.
+let release = () => {}, held = null;
+const hold = () => { held = new Promise((r) => { release = () => { held = null; r(); }; }); };
+// Another site, whose picture does not say it may be embedded, as most do not.
+const pictures = createServer((_, res) => {
+  res.setHeader("Content-Type", "image/png");
+  res.end(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"));
+});
+if (!LIVE) await new Promise((r) => pictures.listen(PICTURE_PORT, r));
+
 const host = createServer(async (req, res) => {
   const path = new URL(req.url, "http://x").pathname;
+  if (held) await held;
   res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
   res.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
   try {
@@ -195,6 +206,9 @@ class Handler(BaseHTTPRequestHandler):
             self.page("home", '<p id="who">' + ("signed in as " + who if who else "not signed in") + '</p><form method="post" action="/login"><input name="name" value="ada"><button id="go">sign in</button></form><p id="api-result">waiting</p><p id="nocors">waiting</p><script src="/app.js"></script>')
         elif path == "/about":
             self.page("about", "<p>about page</p>")
+        elif path == "/framed":
+            body = '<h1>not to be framed</h1><img id="picture" src="http://pictures.localhost:5252/one.png">'
+            self.send(200, PAGE.format(title="framed", body=body).encode(), "text/html; charset=utf-8", [("X-Frame-Options", "DENY"), ("Content-Security-Policy", "img-src *; frame-ancestors 'none'; object-src 'none'")])
         elif path == "/app.js":
             self.send(200, SCRIPT, "text/javascript")
         elif path == "/headers":
@@ -286,12 +300,21 @@ try {
   console.log(screen.split("\n").filter((l) => l.trim()).slice(-12).map((l) => "      " + l).join("\n"));
   const errs = await page.evaluate(() => (window.__padErrors ?? []));
   if (errs.length) console.log(`  page errors: ${JSON.stringify(errs.slice(0, 3))}`);
-  await browser.close(); pad.close(); host.close(); relay?.kill();
+  await browser.close(); pad.close(); host.close(); pictures.close(); relay?.kill();
   await rm(padDir, { recursive: true, force: true });
   process.exit(1);
 }
 
+if (!LIVE) hold();
 await page.click("#preview");
+if (!LIVE) {
+  await page.waitForTimeout(1500);
+  const said = await page.locator(".preview-notice").innerText().catch(() => "");
+  /Opening the server on port 8080/.test(said)
+    ? ok("while the way to a server is made, the preview says which it is opening")
+    : fail(`opening, the preview said ${JSON.stringify(said)}`);
+  release();
+}
 await page.waitForTimeout(12_000);
 const frames = page.frames().filter((f) => f !== page.mainFrame() && !f.url().includes("/.wasmer/"));
 let body = "";
@@ -475,6 +498,40 @@ const sent = await until(async () => /"cookie": "sid=s3"/i.test(await frameText(
 sent
   ? ok("a path typed into the address bar loads, and the server gets the page's own cookie, not the terminal's, and its own host and port")
   : fail(`typing /headers showed ${JSON.stringify(await frameText())}`);
+
+// Express's helmet sends both headers, and the preview was blank for them.
+await page.locator(".preview-url").fill("/framed");
+await page.locator(".preview-url").press("Enter");
+(await until(async () => /not to be framed/.test(await frameText())))
+  ? ok("a server that says its pages may not be framed is shown all the same")
+  : fail(`a page with X-Frame-Options and frame-ancestors showed ${JSON.stringify((await frameText()).slice(0, 100))}`);
+if (!LIVE) {
+  (await until(async () => (await shown()?.evaluate(() => document.getElementById("picture").naturalWidth)) > 0, 5000))
+    ? ok("and a picture from another site loads in it, as it does outside a pad")
+    : fail("a picture from another site did not load in the preview");
+}
+
+// What the panel shows stays under whoever is using it.
+await page.click(".preview-requests");
+await page.locator(".preview-log-row", { hasText: "/framed" }).first().focus();
+await shown()?.evaluate(() => fetch("/about?while-focused").then((r) => r.text()));
+await until(async () => (await page.locator(".preview-log-row", { hasText: "while-focused" }).count()) > 0);
+const focused = await page.evaluate(() => document.activeElement?.textContent ?? "");
+focused.includes("/framed")
+  ? ok("a request that comes in leaves the keyboard on the row it was on")
+  : fail(`after another request the focus was on ${JSON.stringify(focused.slice(0, 80))}`);
+await page.click(".preview-console");
+await shown()?.evaluate(() => { for (let i = 0; i < 100; i++) console.log("line", i); });
+await until(async () => /line 99/.test(await page.locator(".preview-log-rows").innerText()));
+const rowsAt = () => page.locator(".preview-log-rows").evaluate((e) => ({ top: e.scrollTop, end: e.scrollHeight - e.clientHeight }));
+const followed = await rowsAt();
+await page.locator(".preview-log-rows").evaluate((e) => { e.scrollTop = 0; });
+await shown()?.evaluate(() => console.log("one more"));
+await until(async () => /one more/.test(await page.locator(".preview-log-rows").innerText()));
+followed.end > 0 && followed.top > followed.end - 8 && (await rowsAt()).top < 8
+  ? ok("and the console follows its end, but not for somebody reading further up")
+  : fail(`the console was at ${JSON.stringify(followed)}, then ${JSON.stringify(await rowsAt())}`);
+await page.click(".preview-console");
 
 await page.locator(".preview-url").fill("localhost:8081/hello");
 await page.locator(".preview-url").press("Enter");
@@ -690,7 +747,16 @@ await addNested();
   : fail(`the nested frame showed ${JSON.stringify((await nestedText()).slice(0, 120))}`);
 await shown()?.evaluate(() => document.getElementById("nested")?.remove());
 
-await browser.close(); pad.close(); host.close(); relay?.kill();
+// As history.pushState tells it, once each: a page doing so in a loop grew
+// the list Back walks without end.
+await shown()?.evaluate(() => { for (let i = 0; i < 300; i++) parent.postMessage({ type: "pad-page:location", how: "push", path: `/?step=${i}` }, "*"); });
+await until(async () => (await address()) === "/?step=299");
+const pages = (await state())?.history ?? [];
+pages.length === 200 && pages.at(-1) === "8080/?step=299"
+  ? ok("a page that adds history without end leaves the latest 200 to go back to")
+  : fail(`after 300 the preview kept ${pages.length} pages, the last ${pages.at(-1)}`);
+
+await browser.close(); pad.close(); host.close(); pictures.close(); relay?.kill();
 await rm(padDir, { recursive: true, force: true });
 const bad = results.filter((r) => !r).length;
 console.log(bad ? `\n  ${bad} failed` : "\n  the preview works");

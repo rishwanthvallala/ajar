@@ -78,8 +78,13 @@ your network, and whatever the shared folder can reach.
 
 `ajar` confines them: they cannot write outside the shared folder, apart from
 temp directories and build caches (otherwise nothing compiles), and they
-cannot read your ssh keys, cloud credentials or browser profiles. That stops
-the ordinary accident — a stray `rm -rf`, an idle look through `~/.ssh`.
+cannot read the places ssh, the cloud tools and browsers keep your
+credentials. That stops the ordinary accident — a stray `rm -rf`, an idle look
+through `~/.ssh`. Two things it does not stop, and says so on your machine
+where they hold: on a Mac, a guest can read the environment your other running
+programs were started with, a token exported there among it; on Linux, a guest
+can talk to some of your other programs — a tmux, a desktop's session — and
+have them do things as you.
 
 It is **not** a virtual machine. It does not make a determined person
 harmless. Share with people you have some reason to trust.
@@ -241,18 +246,24 @@ closing other tabs, all tabs, or a group. Layout and open tabs are remembered
 for this workspace in this browser. On a phone, the group picker shows one
 pane at a time.
 
-While focus is in an editor group, **⌘W** closes its current tab on macOS
-(**Ctrl-W** on Windows/Linux); `⌘\` splits right (`Ctrl-\`), and adding
-Shift splits down. **⌘1–9** focuses a group (**Ctrl-1–9**).
-**Ctrl-PageUp/PageDown** cycles tabs on every OS. A tab strip also supports
-arrows, Home, End, Delete, and Shift-F10 for its menu. Terminal keys stay with
-the terminal.
+While focus is in an editor group, `⌘\` splits right on macOS (`Ctrl-\` on
+Windows/Linux), and adding Shift splits down. A tab strip also supports
+arrows, Home, End, Delete to close the tab, and Shift-F10 for its menu.
+Terminal keys stay with the terminal.
+
+A few keys work only when the page is installed as an app, in a window of its
+own (your browser's menu has it): **⌘W** closes the current tab (**Ctrl-W**),
+**⌘1–9** focuses a group (**Ctrl-1–9**), and **Ctrl-PageUp/PageDown** cycles
+tabs. In a browser tab those are the browser's own, and **⌘W closes the whole
+page**. Close a tab there with Delete on it, its cross, or the **⋯** menu.
 
 **The terminals.** The top bar lists who is here, with "(host)" and "(you)"
 beside the names and a dot in the colour of each person's cursor; on a phone,
 just the dots and a count. A terminal's tab names whoever else is looking at
-it, **Split** shows two terminals side by side, and the cross on a tab
-closes that terminal — for everyone, so it asks first. A file and line in
+it, **Split** shows two terminals side by side — opening a second if there is
+only one — and the cross on a tab closes that terminal, for everyone, so it
+asks first. One somebody else opens is added to your tabs, marked "new" until
+you look at it; what you see and type in stays where it was. A file and line in
 what a program printed — a Python traceback's, a compiler's error, a stack
 frame's — is a link: click it and the file opens at that line. **Screen
 reader**, beside New terminal, lets a screen reader read what the terminals
@@ -282,8 +293,9 @@ is asked for the whole link again; `c` on your panel copies it.
 A few files open read-only, with the reason beside the name: files over 1 MB,
 of which the first megabyte is shown, and text the browser's editor would
 quietly change — not UTF-8, a byte-order mark, mixed line endings, or a
-carriage return on its own. A binary file that is not an image shows only
-that it is one. If a file you have open is deleted, moved by a command,
+carriage return on its own. A binary file that is not an image, or anything
+else the editor cannot open, says so in its place, with a button to download
+it. If a file you have open is deleted, moved by a command,
 turned binary or grows past 1 MB on the host, it stays on screen, read-only,
 with the reason, so nothing you typed is lost to you.
 
@@ -308,7 +320,10 @@ under 1 MB, and none at all past 25 MB or 5,000 files; the panel says so when
 that happens.
 
 When you come back, everything resumes. If you are gone longer than the relay
-waits, guests see that you have been away too long, with a **Rejoin** button:
+waits, guests see that you have been away too long, with a **Rejoin** button —
+except one who has typed something that never reached you. Their page stays as
+it is, offers to save a copy of what they typed, and sends it if you do come
+back:
 the same `ajar`, still running, takes the same link back when your machine
 reconnects, and Rejoin lets them in again. Starting `ajar` afresh makes a new
 link.
@@ -324,14 +339,26 @@ If the folder is in a git repository, `ajar` tells you what changed while the
 session was open and how to undo it:
 
 ```
-  2 files changed: src/main.rs, guest-file.txt
-  to undo everything from before the session:
-      git restore --source=a98a3195c0de --worktree -- .
+  1 file changed: src/main.rs
+  1 file added: guest-file.txt
+
+  to put the changed files back as they were — it leaves the one that was added there:
+      git -c core.fsmonitor=false -c core.hooksPath=/dev/null restore --source=a98a3195c0de --worktree -- .
 ```
 
 It puts back every file that was there when the session started, committed
 or not, except ones git ignores. Anything a guest created is left where it
-is — deleting unknown files on your behalf is not a favour.
+is, and named — deleting unknown files on your behalf is not a favour.
+
+A `!` above it means that something git takes orders from changed while the
+session was open — `.git/config`, a hook, a `.gitattributes` — and names it.
+Those can have git run a program, for you and outside any sandbox, so look at
+them before you run git in that folder. If you did not change one and do not
+know why it did, that is worth asking your guest about.
+
+Closing the terminal window, or shutting the machine down, closes the session
+the same way: edits are saved and guests are told. What a guest was running
+ends with it.
 
 ## Running your own relay
 
@@ -342,4 +369,6 @@ encrypted frames and cannot read them, but you can run your own:
 ajar --relay https://relay.example.com
 ```
 
-See [operations](../dev/operations.md) for deploying one.
+See [operations](../dev/operations.md) for deploying one. With `--web`, it
+serves the page as well, and tells the browser to run nothing in it but that
+page's own scripts.

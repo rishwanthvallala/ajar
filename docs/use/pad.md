@@ -26,18 +26,23 @@ folder a command makes.
 group. Use the split icon for another pane beside it, or the **⋯** menu for
 **Split down**. Each group has its own tabs; the same file can appear in more
 than one, sharing edits and undo history while keeping separate cursors and
-scroll positions. Drag tabs to reorder them, move them between groups, or drop
+scroll positions. Undo takes back what you typed, wherever it is by now, and
+never what somebody else typed or a command changed. Drag tabs to reorder them, move them between groups, or drop
 one at a pane's right or bottom edge to split. The menu also offers moves and
 closing other tabs, all tabs, or a group. Layout and open tabs are remembered
 for this workspace in this browser. On a phone, the group picker shows one
 pane at a time.
 
-While focus is in an editor group, **⌘W** closes its current tab on macOS
-(**Ctrl-W** on Windows/Linux); `⌘\` splits right (`Ctrl-\`), and adding
-Shift splits down. **⌘1–9** focuses a group (**Ctrl-1–9**).
-**Ctrl-PageUp/PageDown** cycles tabs on every OS. A tab strip also supports
-arrows, Home, End, Delete, and Shift-F10 for its menu. Terminal keys stay with
-the terminal.
+While focus is in an editor group, `⌘\` splits right on macOS (`Ctrl-\` on
+Windows/Linux), and adding Shift splits down. A tab strip also supports
+arrows, Home, End, Delete to close the tab, and Shift-F10 for its menu.
+Terminal keys stay with the terminal.
+
+A few keys work only when the page is installed as an app, in a window of its
+own (your browser's menu has it): **⌘W** closes the current tab (**Ctrl-W**),
+**⌘1–9** focuses a group (**Ctrl-1–9**), and **Ctrl-PageUp/PageDown** cycles
+tabs. In a browser tab those are the browser's own, and **⌘W closes the whole
+page**. Close a tab there with Delete on it, its cross, or the **⋯** menu.
 
 **Making a file.** New file, above the file list, opens a row in the list
 where the file will be, and you type its name there: in the folder you clicked
@@ -202,7 +207,7 @@ shows plain text — Format still works. The button at the end of the top bar pi
 (follow the device), Light, or Dark. Both are remembered by your browser, not
 shared with the people you sent the link to.
 
-There are about 140 shell commands, and these are the ones people reach for:
+There are about 150 shell commands, and these are the ones people reach for:
 
 ```sh
 ls cat cp mv rm mkdir touch head tail wc sort uniq cut tr tee seq echo printf
@@ -210,13 +215,16 @@ grep sed awk find diff patch cmp xargs tree stat du split which rev
 tar gzip gunzip zip unzip bzip2 xz         archives
 sha256sum md5sum sha1sum hexdump xxd       checksums and bytes
 python3 pip qjs jq curl wget              scripting, data and fetching
+sqlite3 bc watch timeout less file         and these
 nano                                       an editor in the terminal
 ```
 
 `awk` is The One True Awk — the awk on a Mac — with `system()`, pipes to and
 from commands, and `getline`. `sort`, `tail`, `diff`, `patch`, `find`, `xargs`
 and the rest from `diff` on behave as GNU's do, checked against them; what one
-cannot do here it refuses by name rather than ignoring.
+cannot do here it refuses by name rather than ignoring. `--help` after a
+command says what it takes. `tail -f` follows a file, looking once a second,
+until Ctrl-C.
 
 Pipes, globs, redirection, loops, functions and command substitution all work,
 because it is a real bash — and every command above works in a script as it
@@ -283,7 +291,9 @@ The terminal's keys are bash's:
 | Ctrl-D | end the input a program is waiting for: `input()` raises `EOFError`, `cat > notes.txt` finishes |
 | Ctrl-S | nothing to do: every change is saved as you type |
 
-Pasting several lines runs them one after another, as if typed.
+Pasting several lines runs them one after another, as if typed. What you type
+while something runs is given to it, and what it does not read is waiting at the
+next prompt.
 
 On a phone or a tablet, whose keyboard has none of Tab, Ctrl or the arrows,
 a row of them sits under the terminal's header: Tab, Ctrl-C, ↑ ↓ ← →, Esc and
@@ -295,8 +305,9 @@ each the height of the screen.
 **Screen reader**, beside New terminal, lets a screen reader read what the
 terminals print. Your browser remembers it, as it does the theme.
 
-What does not run here is anything that takes over the whole screen — vim,
-less, top. `python3` on its own gives you its prompt, and `nano` is below.
+What does not run here is anything that takes over the whole screen — vim, top.
+`less` prints the whole file, and you scroll back. `python3` on its own gives
+you its prompt, and `nano` is below.
 
 ### Running a server
 
@@ -345,6 +356,15 @@ A server answers one request at a time here, since nothing can start a thread;
 `http.server` does that by itself in the pad. One that you write with `socket`
 should set `SO_REUSEADDR`, or its port stays taken after Ctrl-C until the page
 is reloaded — "Address in use" — and the next one needs another port.
+
+What your page keeps in the browser itself, such as `localStorage`, is kept in
+one place for every pad: a page you preview in somebody else's pad can read it,
+so keep nothing secret there. (A cookie your server sets is this pad's alone.)
+
+A picture or a script from another site loads in Chrome and Edge as it would
+anywhere. In Safari and Firefox it loads only if that site says it may be
+embedded. Another site in a frame, such as a video or a map, mostly does not
+show in any of them. All of it is only so in the preview.
 
 ### Fetching from the internet
 
@@ -411,8 +431,9 @@ python3 -c "import boto3; print(boto3.client('dynamodb').list_tables())"
 
 ### Editing in the terminal
 
-`nano file.txt` opens an editor in the terminal, with nano's keys — `^O` to
-save, `^X` to leave, `^K` to cut a line, `^W` to search.
+`nano file.txt` opens an editor in the terminal, with nano's keys — `^O` and
+Enter to save, `^X` to leave, `^K` to cut a line, `^U` to put it back, `^W` to
+search.
 
 It is not nano: no syntax highlighting, no undo, no multiple files at once. The
 editor in the main window is better for real work; this is for when your hands
@@ -467,8 +488,8 @@ in everyone else's copy with part of the old value still beside it.
 
 **History**, the clock above the file list, shows the pad's earlier
 versions. One is kept when the pad is changed after a pause of ten minutes or
-more, and every ten minutes while it is being changed, up to 30 of them, for
-30 days. Pick one to see each file against the pad as it is now: changed
+more, and every ten minutes while it is being changed; how many are kept, and
+for how long, depends on the pad's plan ([Plans](https://code.rishwanth.dev/pricing)). Pick one to see each file against the pad as it is now: changed
 since, added since, deleted since. **Restore this version** puts every file
 back the way it was, for everyone on the pad. What was there is kept as a
 version first, so a restore can be undone the same way. Anyone who can view
@@ -497,10 +518,12 @@ pads, the three are **Make your first pad**, **Start from a zip** and **Copy
 a pad**.
 
 **Names of your own.** Each of those asks for a name first. Leave it blank
-for three words, or type one of your own, like `notes` or `flask-demo`, for
-up to three of your pads. The field says as you type whether the name is
-free. A name is first come, first served, and kept for good once used:
-deleting the pad frees your place for another name, not the name itself.
+for three words, or type one of your own, like `notes` or `flask-demo` — for
+as many of your pads as your [plan](https://code.rishwanth.dev/pricing) says.
+The field says as you type whether the name is free. A name is first come,
+first served, and kept for good once used: deleting the pad frees your place
+for another name, not the name itself, and only so many can be chosen in a
+month.
 
 **Make a copy**, under **Share** in any pad you can open, does the same from
 inside it: a new pad of yours with this one's files, under a name of your
@@ -528,7 +551,8 @@ setting takes effect straight away too, for people already in the pad.
 **Delete** removes the pad and its files for everyone, and its name is never
 used again.
 
-An account holds 20 pads and 250 MB across them.
+How many pads an account holds, and how much in all, depends on its plan:
+[Plans](https://code.rishwanth.dev/pricing) says.
 
 **Delete account**, at the bottom of Your pads, deletes your account and every
 pad in it, for everyone, straight away — after you type `delete` to confirm.
@@ -589,6 +613,9 @@ for numpy, which is harmless.
 editor; **Back to editor** returns. Any image file in the tree opens the same
 way. `plt.savefig()` works as anywhere.
 
+**A program that ends for want of a package says what to install**, under the
+traceback: `import yaml` is `pip install pyyaml`.
+
 **No threads.** Starting one says so with an error rather than freezing the
 program, which is what the runtime underneath does. `asyncio` and `subprocess`
 both work, and a server built on Python's `socketserver` — `http.server`
@@ -604,7 +631,9 @@ language, how big it is, and then runs your line: about 106 MB for C, 20 for
 C++, 273 MB for Go, 66 for Java, 75 for Node and 82 for PHP before compression,
 the first time a tab uses it, in a script too — so nobody who only writes Python pays for them. The terminal
 starts a fresh shell when one arrives, and it is as you left the last one: the
-folder, variables, functions and aliases. Common Lisp is there the same way, as `repl`.
+folder, variables, functions and aliases. Ctrl-C or **Stop** while one is on its
+way gives up on the line, not on the language: it goes on arriving, and is there
+the next time. Common Lisp is there the same way, as `repl`.
 
 Each has its limits. `gcc` and `cc` are clang under those names, for C.
 **C++ is clang 22 with libc++**, as `g++`, `c++` or `clang++`: the standard
@@ -644,7 +673,7 @@ what tools leave behind: `__pycache__` and `.pyc` files, `node_modules`, a
 your terminals share, and `/tmp` is each terminal's own; both are the sandbox's
 and gone after a reload.
 
-**No `ssh`, `vim` or `less`.** `nano` is there; the other two are not.
+**No `ssh` or `vim`.** `nano` is there.
 
 **Nothing is private** in a pad anyone opens: anyone with the link can read
 and change the folder. Pads you control decide who can, but every pad is
@@ -666,7 +695,7 @@ that owns it, and a pad nobody owns is on the free plan:
 | Added in a day, from one address | 256 MB | 1 GB |
 | An account | 10 pads, 100 MB in all, 1 with a name of your choosing | 50 pads, 1 GB, 10 named |
 
-A pad that is yours — made signed in, or claimed from your dashboard — holds
+A pad of your own, made from your dashboard, holds
 three times the files of one nobody owns, on the free plan too: a project is
 many small files long before it is many megabytes.
 
@@ -687,8 +716,8 @@ applies. Refunds and the rest are in the [terms](https://code.rishwanth.dev/term
 live. Change it from the terminal — `sed`, `python`, a script of your own — and
 everyone gets the change once it is saved.
 
-One address can add about 512 MB a day to the server. Editing what is already
-there never counts against that — only growing it does.
+What one address may add in a day counts only what grows: editing what is
+already there never does.
 
 ### What this shell cannot do
 
@@ -704,6 +733,11 @@ do instead:
 - **An exit status over 78** arrives as 79: 127, 130 and 200 all do.
 - **A variable with a line break in it cannot be exported** to programs. It
   stays in the shell, which says so. (`export -f` works, from the next line on.)
+- **An argument with a line break in it** reaches the commands that are often
+  given one — `python`, `node`, `php`, `bash`, `awk`, `sed`, `jq`, `grep`,
+  `curl`, `sqlite3` — and the rest that notice refuse it and say so. A script
+  run by its own name gets it as two: `bash s.sh "$text"`, and not
+  `./s.sh "$text"`.
 - **Permissions and times.** `chmod` succeeds and changes nothing — any file can
   be run — and `touch -d` cannot set a time.
 - **A pipe, on a busy computer,** now and then finishes its work and never

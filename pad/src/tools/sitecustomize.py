@@ -1,4 +1,4 @@
-"""Imported by every python the pad starts, before the program: see SITE in shell.ts.
+"""Imported by every python the pad starts, before the program: see SITE in commands.ts.
 
 A thread cannot start in this runtime. The first `Thread.start()` traps inside
 the WebAssembly engine ("table index is out of bounds"), and the program then
@@ -47,8 +47,13 @@ And three about the terminal (22 December):
   commands are, and namespaces like `google/`. They are merged.
 
 And an argument with a line break in it, which the runtime splits in two: the
-shell puts them all in a file, and names it in PAD_ARGS (commands.ts,
-FUNCTIONS). They are put back in sys.argv here, and a `-c` program run.
+shell puts them all in a file, and names it in PAD_ARGS (lines.sh). They are
+put back in sys.argv here, and a `-c` program run. One that a program here
+gives another goes the other way, through the shell that knows how: of a
+command of several lines in `subprocess.run(..., shell=True)` only the first
+was run, and of `xargs bash -c` and `timeout 5 bash -c` the same.
+
+And a program that ends for want of a package says how to have it.
 """
 
 import os
@@ -132,6 +137,107 @@ class _Finder:
 
 
 sys.meta_path.insert(0, _Finder)
+
+
+_given = 0
+
+
+def _through_the_shell(line, shell=False):
+    """A command with a line break in it, as one without: a bash script that runs it with what lines.sh knows."""
+    import atexit
+    import shlex
+
+    global _given
+    _given += 1
+    path = f"/tmp/.pad/given.{os.getpid()}.{_given}"
+    os.makedirs("/tmp/.pad", exist_ok=True)
+    with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
+        f.write("source /ajar/lib/functions.sh\n")
+        f.write(line[0] if shell else f"source /ajar/lib/lines.sh\n__pad_hand {shlex.join(line)}\n")
+    atexit.register(lambda: os.path.exists(path) and os.unlink(path))
+    return ["/bin/bash", path, *(line[1:] if shell else [])]
+
+
+@_when_imported("subprocess")
+def _lines_kept_together(subprocess):
+    original = subprocess.Popen._execute_child
+
+    def execute(self, args, executable, preexec_fn, close_fds, pass_fds, cwd, env, startupinfo, creationflags, shell, *rest):
+        line = [os.fsdecode(a) for a in ([args] if isinstance(args, (str, bytes, os.PathLike)) else args)]
+        if any("\n" in a for a in line):
+            if executable and not shell:
+                line[0] = os.fsdecode(executable)
+            args, executable, shell = _through_the_shell(line, shell), None, False
+        return original(self, args, executable, preexec_fn, close_fds, pass_fds, cwd, env, startupinfo, creationflags, shell, *rest)
+
+    subprocess.Popen._execute_child = execute
+
+
+def _system(command, _original=os.system):
+    if "\n" not in os.fsdecode(command):
+        return _original(command)
+    import subprocess
+
+    status = subprocess.call(command, shell=True)
+    return status << 8 if status >= 0 else -status
+
+
+os.system = _system
+
+
+# What to install for a name that is not the package's own.
+_PACKAGES = {
+    "attr": "attrs", "bs4": "beautifulsoup4", "Crypto": "pycryptodome", "cv2": "opencv-python-headless", "dateutil": "python-dateutil", "docx": "python-docx",
+    "dotenv": "python-dotenv", "fitz": "pymupdf", "flask_cors": "flask-cors", "flask_sqlalchemy": "flask-sqlalchemy",
+    "jose": "python-jose", "jwt": "pyjwt", "magic": "python-magic", "mpl_toolkits": "matplotlib", "multipart": "python-multipart", "MySQLdb": "mysqlclient",
+    "OpenSSL": "pyopenssl", "PIL": "pillow", "pkg_resources": "setuptools", "pptx": "python-pptx", "psycopg2": "psycopg2-binary", "pylab": "matplotlib",
+    "serial": "pyserial", "skimage": "scikit-image", "sklearn": "scikit-learn", "slugify": "python-slugify", "socks": "pysocks", "telegram": "python-telegram-bot",
+    "umap": "umap-learn", "usb": "pyusb", "websocket": "websocket-client", "yaml": "pyyaml", "zmq": "pyzmq",
+    # It runs git, which is not here (commands.ts, MISSING).
+    "git": None,
+    # A name many packages share says nothing of which.
+    "google": None, "google.protobuf": "protobuf", "google.genai": "google-genai", "google.generativeai": "google-generativeai",
+    "google.cloud": None, "google.cloud.storage": "google-cloud-storage", "google.cloud.bigquery": "google-cloud-bigquery", "azure": None,
+}
+
+
+def _package_for(name):
+    """What `pip install` calls the module nobody has, or None where it is not pip's to give."""
+    top = name.partition(".")[0]
+    if top.startswith("_") or not top.isascii() or top in sys.stdlib_module_names:
+        return None
+    import importlib.util
+
+    try:
+        if importlib.util.find_spec(top) and top not in _PACKAGES:
+            return None    # the package is here, and has no such part
+    except (ImportError, ValueError, AttributeError):
+        return None
+    # A file of the pad's own that this program does not look for where it is.
+    here = os.getcwd()
+    if here == "/":
+        return None
+    for folder, folders, files in os.walk("/workspace" if (here + "/").startswith("/workspace/") else here):
+        folders[:] = [f for f in folders if not f.startswith(".") and f != "node_modules"]
+        if top in folders or f"{top}.py" in files:
+            return None
+    while name not in _PACKAGES and "." in name:
+        name = name.rpartition(".")[0]
+    return _PACKAGES.get(name, top.replace("_", "-"))
+
+
+def _said_how(kind, error, trace):
+    sys.__excepthook__(kind, error, trace)
+    if kind is ModuleNotFoundError and error.name:
+        try:
+            package = _package_for(error.name)
+        except OSError:
+            return
+        if package:
+            print(f"\n{error.name.partition('.')[0]} is not in this pad. In the terminal: pip install {package}", file=sys.stderr)
+
+
+sys.excepthook = _said_how
 
 
 @_when_imported("socketserver")

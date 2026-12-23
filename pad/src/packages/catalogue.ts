@@ -296,7 +296,7 @@ export const CANDIDATES: Candidate[] = [
     // replacement for sharrattj/coreutils — the move that fixed bash — and is
     // the same uutils 0.0.7, where `sort` prints its usage instead of sorting.
     name: "wasmer/coreutils",
-    gives: "coreutils 1.0.25 — the shipped set, via bash",
+    gives: "coreutils 1.0.27 — the shipped set, via bash",
     shipped: true,
     checks: [
       { covers: "cat", run: "printf 'x\\n' > c.txt; cat c.txt", want: "x" },

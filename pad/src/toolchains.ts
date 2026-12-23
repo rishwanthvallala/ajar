@@ -61,8 +61,8 @@ export const TOOLCHAINS: readonly Toolchain[] = [
   {
     // Ours: YoWASP's clang 22, one WASI module with an 8 MiB stack, and
     // wasi-sdk 34's libc++, built with C++ exceptions (build-cxx.mjs). Its
-    // steps are run one at a time by tools/cxx.py, which clang++, g++ and c++
-    // are aliases to (shell.ts); what it builds is a WASI program.
+    // steps are run one at a time by tools/cxx.py, which the clang++, g++ and
+    // c++ scripts run (commands.ts); what it builds is a WASI program.
     name: "C++ (clang 22)",
     pkg: "ajar/cxx@=1.0.0",
     commands: ["cxx-llvm", ...CXX_COMMANDS],
@@ -123,19 +123,40 @@ export const TOOLCHAINS: readonly Toolchain[] = [
 ];
 
 /** Words that run the word after them: `time go build` uses go. */
-const PREFIXES = new Set(["time", "exec", "command", "nohup", "env", "sudo", "nice", "builtin", "then", "do", "else", "if", "while", "until", "!"]);
+const PREFIXES = new Set(["time", "exec", "command", "nohup", "env", "sudo", "nice", "builtin", "then", "do", "else", "if", "while", "until", "!", "{", "timeout", "xargs"]);
+
+/** Their options that are followed by a value, which is not the word they run. */
+const VALUED: Readonly<Record<string, RegExp>> = {
+  env: /^-[uC]$/, exec: /^-a$/, nice: /^-n$/, sudo: /^-[ugpC]$/, timeout: /^-[ks]$/, xargs: /^-[adEILnPs]$/,
+};
+
+/** Where what opens just before `from` is closed: a `$(`'s bracket, past quotes and other brackets, or a backtick. */
+function closing(line: string, from: number, tick: boolean): number {
+  let depth = 1, quote = "";
+  for (let i = from; i < line.length; i++) {
+    const c = line[i]!;
+    if (c === "\\" && quote !== "'") i++;
+    else if (tick) {
+      if (c === "`") return i;
+    } else if (quote) {
+      if (c === quote) quote = "";
+    } else if (c === "'" || c === '"') quote = c;
+    else if (c === "(") depth++;
+    else if (c === ")" && --depth === 0) return i;
+  }
+  return line.length;
+}
 
 /**
- * The commands a line runs: the first word of each simple command in it,
- * past any `NAME=value` and the words that only run the next one (with their
- * options: `env -i node`). Read as a shell reads it — quotes, backslashes
- * and comments — so `echo 'hello; go run main.go'` runs `echo` and fetches
- * nothing, where splitting at every `;` fetched 273 MB of Go for it; and
- * `"node" app.js` is node (audit R5). Not a whole shell: what a script it runs
- * names is found by `scriptsIn`.
+ * The simple commands of a line, each as its words, past any `NAME=value` and
+ * the words that only run the next one (with their options: `env -i node`,
+ * `timeout -k 1 5 node`). Read as a shell reads it — quotes, backslashes and
+ * comments — and into what a shell reads inside double quotes, `$(…)` and
+ * backticks, and into the text given to `sh -c`.
  */
-export function commandsIn(line: string): string[] {
+function simpleCommands(line: string): string[][] {
   const commands: string[][] = [];
+  let within: string[][] = [];
   let words: string[] = [];
   let word = "";
   let inWord = false;
@@ -148,7 +169,9 @@ export function commandsIn(line: string): string[] {
   const endCommand = () => {
     endWord();
     if (words.length) commands.push(words);
+    commands.push(...within);
     words = [];
+    within = [];
   };
   for (let i = 0; i < line.length; i++) {
     const c = line[i]!;
@@ -160,7 +183,12 @@ export function commandsIn(line: string): string[] {
     if (quote === '"') {
       if (c === '"') quote = null;
       else if (c === "\\" && i + 1 < line.length) word += line[++i];
-      else word += c;
+      else if (c === "`" || (c === "$" && line[i + 1] === "(")) {
+        const from = c === "`" ? i + 1 : i + 2;
+        const to = closing(line, from, c === "`");
+        within.push(...simpleCommands(line.slice(from, to)));
+        i = to;
+      } else word += c;
       continue;
     }
     if (c === "\\") {
@@ -207,23 +235,41 @@ export function commandsIn(line: string): string[] {
     inWord = true;
   }
   endCommand();
-  const out: string[] = [];
+  const out: string[][] = [];
   for (const command of commands) {
     let i = 0;
     for (;;) {
       while (i < command.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(command[i]!)) i++;
-      if (i < command.length && PREFIXES.has(command[i]!)) {
-        i++;
-        // The prefix's own options: `env -i`, `nice -n10`.
-        while (i < command.length && command[i]!.startsWith("-")) i++;
-        continue;
-      }
-      break;
+      const prefix = command[i];
+      if (!prefix || !PREFIXES.has(prefix)) break;
+      i++;
+      // The prefix's own options: `env -i`, `nice -n10`, `nice -n 10`.
+      while (command[i]?.startsWith("-")) i += VALUED[prefix]?.test(command[i]!) ? 2 : 1;
+      // And how long, for `timeout`.
+      if (prefix === "timeout") i++;
     }
-    const first = command[i];
-    if (first) out.push(first.replace(/^.*\//, ""));
+    const rest = command.slice(i);
+    if (!rest.length) continue;
+    out.push(rest);
+    if (SHELL.test(rest[0]!)) {
+      const c = rest.findIndex((word, at) => at > 0 && /^-\w*c$/.test(word));
+      if (c > 0 && rest[c + 1]) out.push(...simpleCommands(rest[c + 1]!));
+    }
   }
   return out;
+}
+
+const SHELL = /^(.*\/)?(ba)?sh$/;
+
+/**
+ * The commands a line runs: the first word of each simple command in it. So
+ * `echo 'hello; go run main.go'` runs `echo` and fetches nothing, where
+ * splitting at every `;` fetched 273 MB of Go for it; and `"node" app.js` is
+ * node (audit R5). Not a whole shell: what a script it runs names is found by
+ * `scriptsIn`.
+ */
+export function commandsIn(line: string): string[] {
+  return simpleCommands(line).map((words) => words[0]!.replace(/^.*\//, "")).filter(Boolean);
 }
 
 /**
@@ -249,10 +295,25 @@ export function withoutHeredocs(command: string): string {
  * The files a line runs as shell scripts: `./build.sh`, `bash build.sh`,
  * `source env.sh`. What they in turn run is not on the line, and is as much
  * what it needs — a script that said `node app.js` found no node.
+ *
+ * Only what is run. A path anywhere on the line was taken until 23 December,
+ * and `cat ./README.md`, whose text says `go run main.go`, fetched 273 MB of
+ * Go to show it.
  */
 export function scriptsIn(line: string): string[] {
   const found: string[] = [];
-  for (const m of line.matchAll(/(?:^|[\s;|&(])(?:(?:(?:ba)?sh|source|\.)\s+(?:-\w+\s+)*([\w.~/][\w./+-]*)|(\.{0,2}\/[\w./+-]+))/g)) found.push((m[1] ?? m[2])!);
+  for (const [command, ...rest] of simpleCommands(line)) {
+    const shell = SHELL.test(command!);
+    if (!shell && command !== "source" && command !== ".") {
+      if (command!.includes("/")) found.push(command!);
+      continue;
+    }
+    if (shell && rest.some((word) => /^-\w*c$/.test(word))) continue;
+    let i = 0;
+    while (/^[-+]/.test(rest[i] ?? "")) i += /^[-+]\w*o$/.test(rest[i]!) ? 2 : 1;
+    const file = rest[i] === "<" ? rest[i + 1] : rest[i]?.replace(/^<(?!<)/, "");
+    if (file && !/^[<>&]/.test(file)) found.push(file);
+  }
   return [...new Set(found)];
 }
 

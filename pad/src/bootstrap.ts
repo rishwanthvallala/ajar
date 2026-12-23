@@ -5,7 +5,7 @@ import { mintName, Store } from "./store";
 import { PadWorkspace } from "./workspace";
 
 /** Where people look for signing in. Each is a reserved name, so no pad sits there. */
-const TO_DASHBOARD = new Set(["dashboard", "login", "signup", "account", "settings"]);
+const TO_DASHBOARD = new Set(["dashboard", "login", "signin", "signup", "account", "settings"]);
 
 export async function startPad(): Promise<void> {
   const path = location.pathname.replace(/^\/+|\/+$/g, "");

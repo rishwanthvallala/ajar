@@ -22,9 +22,10 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createServer } from "node:http";
-import { mkdir, readdir, readFile, rm, writeFile, stat } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, writeFile, stat } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { extname, join, normalize } from "node:path";
+import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 
 const run = promisify(execFile);
@@ -34,7 +35,7 @@ const run = promisify(execFile);
 const REGISTRY_ONLY = process.argv.includes("--registry-only");
 
 const OUT = new URL("../public/packages/", import.meta.url);
-const ROOT = new URL("../dist/", import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL("../dist/", import.meta.url));
 const PORT = 5201;
 
 // What can never run in the pad, taken out of the packages that ship it.
@@ -112,7 +113,7 @@ const server = createServer(async (req, res) => {
     res.end(await readFile(join(ROOT, "index.html")));
   }
 });
-await new Promise((r) => server.listen(PORT, r));
+await new Promise((r) => server.listen(PORT, "127.0.0.1", r));
 
 console.log("  recording what the runtime asks for…");
 const browser = await chromium.launch();
@@ -182,8 +183,8 @@ const manifest = {};
 let total = 0;
 
 console.log("  building the trimmer…");
-const TRIMMER_DIR = new URL("./webc-trim/", import.meta.url).pathname;
-const TARGET_DIR = new URL("../../target/webc-trim/", import.meta.url).pathname;
+const TRIMMER_DIR = fileURLToPath(new URL("./webc-trim/", import.meta.url));
+const TARGET_DIR = fileURLToPath(new URL("../../target/webc-trim/", import.meta.url));
 await run("cargo", [
   "build", "--release", "--locked", "-q",
   "--manifest-path", `${TRIMMER_DIR}Cargo.toml`, "--target-dir", TARGET_DIR,
@@ -191,6 +192,24 @@ await run("cargo", [
   throw new Error(`building pad/scripts/webc-trim failed — is cargo installed? ${e.message}`);
 });
 const trimmer = `${TARGET_DIR}release/webc-trim`;
+
+/**
+ * One package, whole or not at all: under its own name it is "had already" at
+ * every run after, so an error page or half a download kept there once would
+ * have shipped for good.
+ */
+async function download(url, name) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`${url}: the CDN answered ${res.status}`);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  const length = Number(res.headers.get("content-length") ?? NaN);
+  if (!res.headers.get("content-encoding") && length >= 0 && length !== bytes.length) {
+    throw new Error(`${url}: ${bytes.length} bytes of ${length}`);
+  }
+  await writeFile(new URL(`${name}.part`, OUT), bytes);
+  await rename(new URL(`${name}.part`, OUT), new URL(name, OUT));
+  return bytes.length;
+}
 
 for (const url of [...wanted].sort()) {
   // Named by the content hash the CDN already uses, so a changed package is a
@@ -204,14 +223,13 @@ for (const url of [...wanted].sort()) {
   let file = (await have(trimmed)) ? trimmed : null;
   if (!file) {
     if (!(await have(plain))) {
-      const bytes = new Uint8Array(await (await fetch(url)).arrayBuffer());
-      await writeFile(new URL(plain, OUT), bytes);
-      console.log(`  ${(bytes.length / 1048576).toFixed(1).padStart(6)} MB  ${plain} downloaded`);
+      const size = await download(url, plain);
+      console.log(`  ${(size / 1048576).toFixed(1).padStart(6)} MB  ${plain} downloaded`);
     }
     // Every package goes through the rules; one they do not touch is left
     // byte for byte as the registry published it.
     const args = TRIM.flat();
-    const { stdout } = await run(trimmer, [new URL(plain, OUT).pathname, new URL(trimmed, OUT).pathname, ...args]);
+    const { stdout } = await run(trimmer, [fileURLToPath(new URL(plain, OUT)), fileURLToPath(new URL(trimmed, OUT)), ...args]);
     file = (await have(trimmed)) ? trimmed : plain;
     if (file === trimmed) console.log(`  ${stdout.trim().replace(/^.*: /, `${plain}: `)}`);
   }
@@ -221,20 +239,16 @@ for (const url of [...wanted].sort()) {
   console.log(`  ${(size / 1048576).toFixed(1).padStart(6)} MB  ${file}`);
 }
 
-// Compressed once here rather than per request by Caddy.
-//
-// Caddy's `encode` decides from the response Content-Type, and it has no idea
-// what a `.webc` is — it serves them with no Content-Type at all, so the
-// default match never fires and 72 MB goes out raw. `file_server` with
-// `precompressed` sidesteps that entirely: it serves `<file>.zst` when the
-// client accepts zstd, and it costs nothing at request time.
-//
-// Also worth more: this is zstd -19, which no server would spend per request.
+// Compressed once here rather than per request by the front, which has no
+// type for a `.webc` and so would send 72 MB raw, and at settings no server
+// would spend per request. nginx sends the .gz, and the .br that
+// brotli-packages.mjs makes from it at the next deploy. The .zst is Caddy's
+// alone, and made while deploy/front can still go back to it.
 console.log("  compressing…");
 let raw = 0;
 let small = 0;
 for (const local of Object.values(manifest)) {
-  const file = new URL(local.replace("/packages/", ""), OUT).pathname;
+  const file = fileURLToPath(new URL(local.replace("/packages/", ""), OUT));
   raw += (await stat(file)).size;
   for (const [tool, args, ext] of [
     ["zstd", ["-19", "-q", "-f", "--keep"], ".zst"],
@@ -261,7 +275,7 @@ await writeFile(new URL("manifest.json", OUT), JSON.stringify(manifest, null, 2)
 const keep = new Set(
   Object.values(manifest).flatMap((local) => {
     const file = local.replace("/packages/", "");
-    return [file, `${file}.zst`, `${file}.gz`];
+    return [file, `${file}.zst`, `${file}.gz`, `${file}.br`];
   }),
 );
 keep.add("manifest.json");

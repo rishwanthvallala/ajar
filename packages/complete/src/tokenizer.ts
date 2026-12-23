@@ -1,12 +1,11 @@
 /**
  * The model's tokenizer: Qwen2.5's byte-level BPE cut to its first 16,000
- * merges, read from the file scripts/make-vocab.mjs writes.
+ * merges, read from the file scripts/vocab.mjs writes.
  *
  * It has to agree with Hugging Face `tokenizers` token for token, because that
  * is what the model was trained and measured on; a prompt split differently
- * is a prompt the model has never seen. test/tokenizer.test.mjs holds it to
- * fixtures that library wrote, and the parity run in the autocomplete study to
- * every file of both evaluation sets.
+ * is a prompt the model has never seen. The parity run in the autocomplete
+ * study held it to every file of both evaluation sets.
  *
  * The steps, in that library's order: tokens written out in the text
  * (`<|endoftext|>` and the FIM markers) are cut out first and kept whole; each

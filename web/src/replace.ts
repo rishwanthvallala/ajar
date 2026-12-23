@@ -1,4 +1,5 @@
 import * as monaco from "monaco-editor/editor/editor.api";
+import { editFromOutside } from "@ajar/workspace-ui/undo";
 
 /**
  * Make a model's text `text` by replacing only what differs — the stretch
@@ -21,5 +22,5 @@ export function replaceText(model: monaco.editor.ITextModel, text: string): void
   let end = 0;
   while (end < Math.min(old.length, text.length) - start && old.charCodeAt(old.length - 1 - end) === text.charCodeAt(text.length - 1 - end)) end++;
   const range = monaco.Range.fromPositions(model.getPositionAt(start), model.getPositionAt(old.length - end));
-  model.applyEdits([{ range, text: text.slice(start, text.length - end) }]);
+  editFromOutside(model, [{ range, text: text.slice(start, text.length - end) }]);
 }

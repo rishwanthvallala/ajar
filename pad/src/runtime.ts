@@ -80,10 +80,11 @@ export const PACKAGES = {
   // The same upgrade fixes shell functions, which used to define fine and hang
   // when called. Both are asserted in the package probe.
   shell: "wasmer/bash@=1.0.25",
-  // No coreutils of our own. bash depends on wasmer/coreutils (^1.0.19, so
-  // 1.0.25), and pinning sharrattj/coreutils as well meant every first visit
-  // downloaded both: 1.2 MB for a second copy of the same uutils 0.0.7 build,
-  // missing the same commands. The commands now come from bash's.
+  // No coreutils of our own. bash depends on wasmer/coreutils (^1.0.19, held
+  // to 1.0.27 in public/sw.js), and pinning sharrattj/coreutils as well meant
+  // every first visit downloaded both: 1.2 MB for a second copy of the same
+  // uutils 0.0.7 build, missing the same commands. The commands now come from
+  // bash's.
   python: "python/python@=3.13.20",
   // The text-processing three. They live under `wasmer/`, not `sharrattj/`,
   // which is why an earlier search concluded they did not exist at all — the
@@ -150,14 +151,19 @@ export async function mirrorPackages(): Promise<boolean> {
   if (!("serviceWorker" in navigator)) return false;
   try {
     const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
-    await navigator.serviceWorker.ready;
+    // Not for ever: installing it reads three files, and one that hangs held
+    // the first Run for as long as it hung.
+    await Promise.race([navigator.serviceWorker.ready, new Promise((r) => setTimeout(r, 10_000))]);
     // A worker that is registered but not yet controlling this page would let
-    // the first — and largest — download slip past it.
+    // the first — and largest — download slip past it. After a Shift-reload
+    // none is, and none would be: it is asked (sw.js, "claim").
     if (!navigator.serviceWorker.controller && reg.active) {
+      const worker = reg.active;
       await new Promise<void>((resolve) => {
         navigator.serviceWorker.addEventListener("controllerchange", () => resolve(), {
           once: true,
         });
+        worker.postMessage("claim");
         setTimeout(resolve, 2000);
       });
     }
@@ -423,7 +429,7 @@ export class Runtime {
     return { exitCode: out.exitCode, stdout: out.stdout.text(), stderr: out.stderr.text() };
   }
 
-  /** The raw sandbox, for the port and network surfaces the product does not use yet. */
+  /** The raw sandbox, for its files, and the ports the preview listens for. */
   sandbox(): Sandbox {
     return this.box;
   }

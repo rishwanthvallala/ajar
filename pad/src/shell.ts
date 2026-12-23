@@ -70,6 +70,8 @@ export interface Finished {
    * started may still be running: see `Shell.interrupt`.
    */
   forced?: boolean;
+  /** Typed while it ran, without Enter, and read by nothing: for the next line. */
+  left?: string;
 }
 
 /**
@@ -112,7 +114,13 @@ export class RuntimeNotices {
         continue;
       }
       if (bare === ABORTED && this.brokenPipe) continue;
-      const node = this.nodeLine(bare);
+      const after = rest.indexOf("\n");
+      // What the line after it says decides a syntax error's: held for it.
+      if (after === -1 && SYNTAX_ERROR.test(bare) && (!rest || "    at ".startsWith(rest.slice(0, 7)))) {
+        this.held = line + rest;
+        return out;
+      }
+      const node = this.nodeLine(bare, after === -1 ? rest : rest.slice(0, after));
       if (node === null) continue;
       if (node !== bare) {
         out += node + line.slice(bare.length);
@@ -136,16 +144,18 @@ export class RuntimeNotices {
    * in — and then a dozen of its loader's frames and the browser's
    * (`wasm-function[6457]`, `wasm_bindgen…`). Review of 17 October, M4. What
    * is left is the error and the program's frames, at their own lines. Null
-   * for a line left out.
+   * for a line left out. `next`: the line after it, when that has arrived.
    */
-  private nodeLine(bare: string): string | null {
+  private nodeLine(bare: string, next: string): string | null {
     if (bare === NODE_FAILED) return null;
     // A syntax error, as the runtime's node says one: a line past where it
     // is — counted in the wrapper it parses each file in — and then the
     // parser's own `pos`, `loc` and `raisedAt`, which say nothing a person
     // needs. `let b = ;` on line 1 was "(2:8)" (review of 18 October, N3).
-    const syntax = /^(SyntaxError: .*) \((\d+):(\d+)\)( \{)?$/.exec(bare);
-    if (syntax) {
+    // Told by the frame under it, which is the runtime's parser: Babel and
+    // Prettier write the same first line, with the right one in it.
+    const syntax = SYNTAX_ERROR.exec(bare);
+    if (syntax && PARSER_FRAME.test(next)) {
       this.parserDump = true;
       return `${syntax[1]} (${Math.max(1, Number(syntax[2]) - 1)}:${syntax[3]})`;
     }
@@ -155,7 +165,9 @@ export class RuntimeNotices {
       this.parserDump = false;
       if (bare === "}") return null;
     }
-    if (!/^\s+at /.test(bare)) {
+    // Four spaces, and a space before the place: V8's own. Java's frames
+    // start with a tab, and one in a class called Module went with the rest.
+    if (!/^ {4}at /.test(bare)) {
       this.runtimeFrames = false;
       return bare;
     }
@@ -163,8 +175,9 @@ export class RuntimeNotices {
     // The program's place first, so what is left to tell the runtime's frames
     // by is not the address every frame carries in its `eval at`.
     const frame = bare.replace(/eval at wasmer_napi_compile_\w+ \(.*?\), <anonymous>:(\d+):(\d+)/, (_, line: string, column: string) => `<anonymous>:${Math.max(1, Number(line) - 3)}:${column}`);
-    if (/\/vendor\/wasmer\/|wasm-function\[|^\s+at (wasm_bindgen|real \(|Module\.|TracingChannel\.|wrapModuleLoad|Function\.executeUserEntryPoint|node:internal)/.test(frame)) {
+    if (/\/vendor\/wasmer\/|wasm-function\[|^\s+at (wasm_bindgen|real \(|Module\.(_\w+|load|require) \(|TracingChannel\.|wrapModuleLoad|Function\.executeUserEntryPoint|node:internal)/.test(frame)) {
       this.runtimeFrames = true;
+      if (/\bacorn\b/.test(frame)) this.parserDump = true;
       return null;
     }
     return frame;
@@ -186,8 +199,13 @@ export class RuntimeNotices {
   end(): void {
     this.brokenPipe = false;
     this.runtimeFrames = false;
+    this.parserDump = false;
   }
 }
+
+const SYNTAX_ERROR = /^(SyntaxError: .*) \((\d+):(\d+)\)( \{)?$/;
+/** A frame of the parser the runtime's node reads each file with. */
+const PARSER_FRAME = /^ {4}at .*\/vendor\/wasmer\//;
 
 const NOTICE_START = "Program recieved ";
 const BROKEN_PIPE = "Program recieved termination signal: Broken pipe";
@@ -216,6 +234,7 @@ export class Shell {
   private readonly token = token();
   private readonly done = new RegExp(`${MARK}${this.token}:(\\d+)${MARK}`);
   private readonly opening = `${MARK}${this.token}:`;
+  private readonly asksForEnter = `${MARK}${this.token}?${MARK}`;
   private notices = new RuntimeNotices();
   private releasing: ReturnType<typeof setTimeout> | null = null;
   /** While a `query` runs, what the shell says is collected here, not shown. */
@@ -235,6 +254,19 @@ export class Shell {
   private status = 0;
   /** How many commands have been run: which one `interrupt` asks about. */
   private runs = 0;
+  /** The line under way has been sent: what is typed, and a ctrl-c, go after it. */
+  private sent: Promise<unknown> = Promise.resolve();
+  /** Whether a whole line was typed while a command ran, for it or for bash after it. */
+  private ahead = false;
+  /** Whether what was typed last had no Enter after it, and may be left over. */
+  private loose = false;
+  /** While bash runs what was typed ahead: `run`. */
+  private catchingUp = false;
+  /** One of them was stopped: its read may be waiting still, as `interrupt` says. */
+  private readPending = false;
+  /** When bash's line editor last drew, and whether that left a prompt. */
+  private drewAt = 0;
+  private prompting = false;
   /** Output since `interrupt` asked, shown only if the program ends by itself. */
   private asked: string | null = null;
   /** What this shell was after its last command, for bash to read back: `afterEach`. */
@@ -251,15 +283,18 @@ export class Shell {
     private readonly rt: Runtime,
     private readonly proc: Awaited<ReturnType<Runtime["spawnShell"]>>,
     private readonly onOutput: (text: string) => void,
+    private readonly room?: () => Promise<void>,
   ) {}
 
   static async open(
     rt: Runtime,
     size: { columns: number; rows: number },
     onOutput: (text: string) => void,
+    /** Settles once whoever is given the output can take more of it. */
+    room?: () => Promise<void>,
   ): Promise<Shell> {
     const proc = await rt.spawnShell(size.columns, size.rows);
-    const shell = new Shell(rt, proc, onOutput);
+    const shell = new Shell(rt, proc, onOutput, room);
     void shell.drain();
     void shell.discard();
     void shell.watchForExit();
@@ -380,6 +415,7 @@ export class Shell {
     return `__pad_after() {
       __pad_s=$1
       unset __pad_c
+      [[ $PS1 ]] || PS1='$ '
       local __l __n= __v
       export -p > ${KEPT}/env
       while IFS= read -r __l; do [[ $__l == 'declare -'* ]] || { __n=1; break; }; done < ${KEPT}/env
@@ -420,14 +456,19 @@ export class Shell {
 
   /**
    * Bash's own stderr, read and dropped. Its line editor draws there every line
-   * it is sent and a prompt after each, which is nothing to show; a command's
-   * errors come with its output (`run`). Unread until 22 December, it filled
-   * its pipe, and then bash stopped for good, ctrl-c and all: after 43
-   * commands of 300 letters, or a few hundred short ones.
+   * it is sent and a prompt after each, which is nothing to show — only
+   * that it drew (`caughtUp`); a command's errors come with its output (`run`).
+   * Unread until 22 December, it filled its pipe, and then bash stopped for
+   * good, ctrl-c and all: after 43 commands of 300 letters, or a few hundred
+   * short ones.
    */
   private async discard(): Promise<void> {
     try {
-      for await (const _ of this.proc.stderr ?? []);
+      for await (const drawn of this.proc.stderr ?? []) {
+        if (!drawn.length) continue;
+        this.drewAt = performance.now();
+        this.prompting = drawn[drawn.length - 1] !== 10;
+      }
     } catch {
       // Gone with the shell.
     }
@@ -437,6 +478,7 @@ export class Shell {
   private async drain(): Promise<void> {
     for await (const chunk of this.proc.stdout!) {
       this.absorb(this.decoder.decode(chunk, { stream: true }));
+      await this.room?.();
     }
   }
 
@@ -466,6 +508,10 @@ export class Shell {
   private absorb(text: string): void {
     this.buffer += text;
     this.dropEcho();
+    if (this.buffer.includes(this.asksForEnter)) {
+      this.buffer = this.buffer.replace(this.asksForEnter, "");
+      void this.proc.stdin!.write("\n").catch(() => {});
+    }
     const told = this.telling.exec(this.buffer);
     if (told) {
       this.state = told[1]!.replace(/\r\n/g, "\n");
@@ -525,7 +571,7 @@ export class Shell {
     // printed is its output, shown now rather than held to the command's end.
     const marker = this.buffer.lastIndexOf(MARK);
     const tail = marker === -1 ? "" : this.buffer.slice(marker);
-    const partial = tail !== "" && (this.opening.startsWith(tail) || new RegExp(`^${this.opening}\\d*$`).test(tail) || tail.startsWith(`${MARK}${this.token}=`));
+    const partial = tail !== "" && (this.opening.startsWith(tail) || new RegExp(`^${this.opening}\\d*$`).test(tail) || tail.startsWith(`${MARK}${this.token}=`) || this.asksForEnter.startsWith(tail));
     const flushable = partial ? this.buffer.slice(0, marker) : this.buffer;
     if (flushable) {
       this.emit(flushable);
@@ -559,7 +605,7 @@ export class Shell {
    * without any of it reaching the screen. Nothing if a command is running.
    */
   async query(command: string): Promise<string> {
-    if (!this.alive || this.waiting) return "";
+    if (!this.alive || this.busy) return "";
     this.captured = "";
     try {
       await this.run(command, false);
@@ -582,7 +628,7 @@ export class Shell {
     const w = `'${word.replaceAll("'", `'\\''`)}'`;
     const script = asCommand
       ? `compgen -abk -- ${w}; for d in ${BIN} /usr/bin /bin ${DEPS}/bin; do compgen -f -- "$d/"${w}; done`
-      : `compgen -f -- ${w} | while IFS= read -r f; do if [ -d "$f" ]; then printf '%s/\\n' "$f"; else printf '%s\\n' "$f"; fi; done`;
+      : `compgen -f -- ${w} | while IFS= read -r f; do if [ -d "\${f/#\\~\\//$HOME/}" ]; then printf '%s/\\n' "$f"; else printf '%s\\n' "$f"; fi; done`;
     const found = (await this.query(script))
       .split(/\r?\n/)
       .map((s) => (asCommand ? s.replace(/^\/(\S+\/)?bin\//, "") : s))
@@ -651,14 +697,85 @@ export class Shell {
   }
 
   /**
-   * Run one command and resolve when it finishes.
+   * Run one command and resolve when it finishes — and so has whatever was
+   * typed while it ran.
+   *
+   * A line typed under a program that does not read it is bash's next, as in
+   * any terminal, and bash ran it with nobody waiting: the prompt was back
+   * over it, Stop did not stop it, and what it made was not saved until some
+   * later command was (review of 22 December). So a command is not over until
+   * bash has nothing left to read (`caughtUp`). Its status stays its own.
+   * What was typed with no Enter goes back to the line editor (`leftOver`).
    *
    * Rejects if another is already running: two commands interleaved in one
    * shell would return their sentinels in an order nothing can attribute.
    */
-  run(command: string, typed = this.ready): Promise<Finished> {
+  async run(command: string, typed = this.ready): Promise<Finished> {
+    const finished = await this.send(command, typed);
+    if (!typed || !(this.ahead || this.loose) || !this.alive || this.lost) return finished;
+    this.catchingUp = true;
+    try {
+      await this.caughtUp();
+      if (this.readPending && this.alive) {
+        // On its own, or that read takes `leftOver`'s line along with it, and
+        // the prompt never comes. Bash draws if it was the one to get it.
+        const [before, since] = [this.drewAt, performance.now()];
+        await this.proc.stdin!.write("\n").catch(() => {});
+        while (this.drewAt === before && performance.now() - since < 300) await new Promise((r) => setTimeout(r, 20));
+        await this.caughtUp();
+      }
+    } finally {
+      this.catchingUp = this.ahead = this.readPending = false;
+    }
+    const left = await this.leftOver();
+    return left ? { ...finished, left } : finished;
+  }
+
+  /**
+   * What was typed and is on no line yet, taken from the terminal.
+   *
+   * A terminal that a program is running in keeps what is typed until Enter,
+   * and here it still had it when bash was back at its prompt. The next
+   * command written then went after it — `ls__pad_c='echo hi'; …`, which ran
+   * nothing and said nothing — or, a moment later, past it, and the text came
+   * out in front of whatever was typed next: `lscat: command not found`
+   * (23 December). So bash reads it, which it can do only with an Enter of
+   * the page's own at its end, sent once bash is there to read.
+   * In front, ctrl-e and ctrl-u, for what a program that takes its keys raw
+   * left on bash's own line, wherever in it the cursor stands.
+   *
+   * Asked too when there was only a whole line typed, for what the shell is
+   * after it: a `cd` typed ahead, or a variable.
+   */
+  private async leftOver(): Promise<string> {
+    if (!this.alive || this.lost) return "";
+    this.loose = false;
+    this.captured = "";
+    try {
+      // Refused by a shell that has gone, a line typed ahead being `exit`.
+      await this.send(null, false).catch(() => {});
+      return this.captured.replace(/^\r?\n/, "");
+    } finally {
+      this.captured = null;
+    }
+  }
+
+  /**
+   * Until bash is at a prompt, and stays there. Told by what its line editor
+   * draws (`discard`): a prompt, which ends in anything but a line break,
+   * then each line it reads, which ends in one. Not by the marker sent once
+   * more: a `cat` typed ahead read that, printed it, and waited for more.
+   */
+  private async caughtUp(): Promise<void> {
+    while (this.alive && !this.lost && !(this.prompting && performance.now() - this.drewAt > 150)) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  }
+
+  /** One line to bash, with the marker after it — or, for null, one that reads what `leftOver` says. */
+  private send(command: string | null, typed: boolean): Promise<Finished> {
     if (!this.alive) return Promise.reject(new Error("the shell has exited"));
-    if (this.waiting) return Promise.reject(new Error("a command is already running"));
+    if (this.busy) return Promise.reject(new Error("a command is already running"));
     return new Promise<Finished>((resolve, reject) => {
       this.waiting = resolve;
       this.typed = typed;
@@ -694,27 +811,31 @@ export class Shell {
       // A person's command (`typed`) goes by way of a variable, so that it is
       // written once and bash's history has it as well. `||` and `&&` because
       // `__pad_status 1` on its own would end a shell under `set -e`.
-      const text = command.trimEnd();
+      const text = command?.trimEnd() ?? "";
       let set = `__pad_c=${word(text)}`;
       // A terminal's line is 4,096 bytes and no more: past that it hung. So a
       // long command — a pasted script — goes by way of a file.
-      let sent: Promise<unknown> = Promise.resolve();
+      let filed: Promise<unknown> = Promise.resolve();
       if (this.ready && text.length > 1000) {
         const file = `.ajar/command-${this.token}`;
-        sent = this.rt.write(file, text);
+        filed = this.rt.write(file, text);
         set = `IFS= read -rd '' __pad_c < /workspace/${file}; /usr/bin/rm -f /workspace/${file}`;
       }
-      const line = typed && this.ready
-        ? `${set}; history -s "$__pad_c"; __pad_status ${this.status} ${this.status ? "||" : "&&"} eval "$__pad_c" 2>&1; __pad_after $? 2>/dev/null || :; printf '\\001${this.token}:%s\\001' "$__pad_s"`
+      const after = `__pad_after $? 2>/dev/null || :; printf '\\001${this.token}:%s\\001' "$__pad_s"`;
+      const line = command === null
+        ? `\x05\x15printf '\\001${this.token}?\\001'; IFS= read -r __pad_l; printf %s "$__pad_l"; ${after}`
+        : typed && this.ready
+        ? `${set}; history -s "$__pad_c"; __pad_status ${this.status} ${this.status ? "||" : "&&"} eval "$__pad_c" 2>&1; ${after}`
         : `${set}; eval "$__pad_c" 2>&1; printf '\\001${this.token}:%s\\001' "$?"`;
       // Without the newline. The terminal echoes CRLF where this writes LF, so
       // including it meant the two strings never matched and every command
       // after the first foreground job appeared twice.
       this.echoed = line;
-      sent.then(() => this.proc.stdin!.write(`${line}\n`)).catch((e) => {
+      const failed = (e: unknown) => {
         this.waiting = null;
         reject(e);
-      });
+      };
+      this.sent = filed.then(() => void this.proc.stdin!.write(`${line}\n`).catch(failed), failed);
     });
   }
 
@@ -752,10 +873,20 @@ export class Shell {
    * server goes on holding its port, so the console says so (`forced`).
    */
   interrupt(): void {
+    if (this.catchingUp && this.alive) {
+      const before = this.drewAt;
+      this.readPending = true;
+      this.proc.stdin!.write("\x03").catch(() => {});
+      // Not a prompt since, nor the next line: as below.
+      setTimeout(() => {
+        if (this.catchingUp && this.drewAt === before) this.close().catch(() => {});
+      }, 1500);
+      return;
+    }
     const waiting = this.waiting;
     if (!waiting || !this.alive || this.interrupted) return;
     this.interrupted = true;
-    this.proc.stdin!.write("\x03").catch(() => {});
+    void this.sent.then(() => this.proc.stdin!.write("\x03")).catch(() => {});
     setTimeout(() => {
       if (this.waiting !== waiting || !this.alive) return;
       const line = `${this.ready ? "__pad_after 130 2>/dev/null || :; " : ""}printf '\\001${this.token}:${ASKED + this.runs}\\001'`;
@@ -775,18 +906,22 @@ export class Shell {
    * For the one thing a line editor cannot express: an interrupt has to reach
    * a *running* process, so it cannot wait for a prompt that will not come.
    */
-  type(data: string): Promise<void> {
-    return this.proc.stdin!.write(data);
+  async type(data: string): Promise<void> {
+    if (data.includes("\n")) this.ahead = true;
+    this.loose = !data.endsWith("\n");
+    await this.sent;
+    await this.proc.stdin!.write(data);
   }
 
   /** Close the guest's stdin, which is EOF to whatever is reading it. */
-  closeStdin(): Promise<void> {
+  async closeStdin(): Promise<void> {
     this.lost = true;
-    return this.proc.stdin!.close();
+    await this.sent;
+    await this.proc.stdin!.close();
   }
 
   get busy(): boolean {
-    return this.waiting !== null;
+    return this.waiting !== null || this.catchingUp;
   }
 
   resize(columns: number, rows: number): void {

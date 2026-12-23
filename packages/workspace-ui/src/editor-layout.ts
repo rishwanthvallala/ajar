@@ -6,9 +6,9 @@ export interface EditorLayout { version: 1; root: EditorNode; focused: string }
 
 let sequence = 0;
 const id = () => `editor-${Date.now().toString(36)}-${++sequence}`;
-export function newGroup(): EditorGroup { return { kind: "group", id: id(), tabs: [], active: null }; }
+function newGroup(): EditorGroup { return { kind: "group", id: id(), tabs: [], active: null }; }
 export function groups(node: EditorNode): EditorGroup[] { return node.kind === "group" ? [node] : [...groups(node.first), ...groups(node.second)]; }
-export function initialLayout(): EditorLayout { const root = newGroup(); return { version: 1, root, focused: root.id }; }
+function initialLayout(): EditorLayout { const root = newGroup(); return { version: 1, root, focused: root.id }; }
 
 /** Treat preferences as untrusted, bounded input; never restore file contents. */
 export function readLayout(raw: string | null): EditorLayout | null {

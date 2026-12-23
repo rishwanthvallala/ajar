@@ -218,7 +218,7 @@ export class FileTree {
       }
       this.seeded = true;
     }
-    this.rebuild();
+    this.entriesChanged();
   }
 
   applyPatch(added: Entry[], changed: Entry[], removed: string[]) {
@@ -227,8 +227,32 @@ export class FileTree {
       this.entries.delete(p);
       this.expanded.delete(p);
     }
-    this.rebuild();
+    this.entriesChanged();
   }
+
+  /**
+   * Drawn again from new entries. The row the keyboard was on may be gone —
+   * deleted from here, by its key — and the keyboard with it, to the page:
+   * it goes to the row now in its place, or to the name the row has now.
+   */
+  private entriesChanged() {
+    const at = this.focusIndex();
+    const known = this.focusPath !== null && this.rows[at]?.node.path === this.focusPath;
+    const held = !this.naming && this.surface.contains(document.activeElement);
+    this.rebuild();
+    const moved = this.moving;
+    if (moved && this.entries.has(moved.to)) this.moving = null;
+    if (!known || this.rows.some((r) => r.node.path === this.focusPath)) return;
+    const to = moved && moved.from === this.focusPath ? this.rows.findIndex((r) => r.node.path === moved.to) : -1;
+    const next = to >= 0 ? to : Math.min(at, this.rows.length - 1);
+    if (held) return this.focusRow(next);
+    this.focusPath = this.rows[next]?.node.path ?? null;
+    this.onFocusMove();
+    this.paintBar();
+    this.paint();
+  }
+  /** A rename asked for here, until the entries show it. */
+  private moving: { from: string; to: string } | null = null;
 
   setActive(path: string | null) {
     this.active = path;
@@ -443,7 +467,9 @@ export class FileTree {
     if (!n) return;
     n.problem.textContent = problem ?? "";
     n.problem.hidden = problem === null;
-    n.input.toggleAttribute("aria-invalid", problem !== null);
+    // "true" in words: the attribute alone, empty, means it is not.
+    if (problem !== null) n.input.setAttribute("aria-invalid", "true");
+    else n.input.removeAttribute("aria-invalid");
   }
 
   /**
@@ -464,7 +490,10 @@ export class FileTree {
     this.rebuild();
     if (keep && result.path) {
       if (n.from !== null) {
-        if (result.path !== n.from) this.handlers.onMove(n.from, n.dir, result.path);
+        if (result.path !== n.from) {
+          this.moving = { from: n.from, to: result.path };
+          this.handlers.onMove(n.from, n.dir, result.path);
+        }
       } else this.handlers.onCreate(result.path, n.dir, !left);
     }
     // Back to the tree's stop, so the keyboard carries on from there.
@@ -512,7 +541,9 @@ export class FileTree {
       b.textContent = label;
       b.setAttribute("role", "menuitem");
       b.onclick = () => {
-        this.closeMenu();
+        // The keyboard back on the row first: what the action opens takes it
+        // from there, and gives it back there.
+        this.closeMenu(true);
         run();
       };
       menu.append(b);

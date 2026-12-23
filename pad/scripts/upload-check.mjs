@@ -117,6 +117,8 @@ const made = {
 for (const [name, bytes] of Object.entries(made)) await writeFile(join(dl, name), bytes);
 for (let i = 0; i < 520; i++) await writeFile(join(dl, "many", `f${String(i).padStart(3, "0")}.txt`), `${i}\n`);
 await writeFile(join(dl, "huge.iso"), Buffer.alloc(60 * 1024 * 1024));
+// Under the limit as it is on this disk, over it as the pad keeps it.
+await writeFile(join(dl, "nearly.iso"), Buffer.alloc(40 * 1024 * 1024));
 execFileSync("python3", ["-c", `
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w") as z:
@@ -314,6 +316,9 @@ await run("limits", async () => {
   await pick([at("huge.iso")]);
   const tooBig = await said(/huge\.iso is 60 MB, which would make this pad \d+ MB; it holds at most 50 MB/, 10_000);
   expect("a file the pad has no room for is refused with the sizes, and nothing is sent", tooBig && puts.length === sent && !(await rows()).includes("huge.iso"), `"${await status()}", ${puts.length - sent} sent`);
+  await pick([at("nearly.iso")]);
+  const asKept = await said(/third more in a pad than on a disk; it holds at most 50 MB/, 20_000);
+  expect("so is one that would fit but for the third more that what is not text takes there", asKept && puts.length === sent && !(await rows()).includes("nearly.iso"), `"${await status()}", ${puts.length - sent} sent`);
   await drag(row("main.py"), [at("many")]);
   const tooMany = await said(/that would make \d+ files here; a pad holds at most 500/, 20_000);
   expect("and a folder of more files than a pad holds, with the count", tooMany && puts.length === sent && !(await rows()).some((p) => p.startsWith("many/")), `"${await status()}", ${puts.length - sent} sent, toasts: ${await toasts()}`);
@@ -321,6 +326,15 @@ await run("limits", async () => {
 
 // ---- a file bigger than one request to the store, and one cut off between them
 await run("large", async () => {
+  // The rest of it refused — no room, once somebody else had filled the pad —
+  // which adding it again would not finish.
+  let tried = 0;
+  const full = (route) => (route.request().method() === "PUT" && ++tried === 2 ? route.fulfill({ status: 507, body: "this pad is full" }) : route.continue());
+  await page.route(`**/api/pad/${name}`, full);
+  await pick([at("footage.bin")]);
+  const refused = await said(/it stopped at part 2 of [23] .*footage\.bin was taken out again/, 120_000);
+  await page.unroute(`**/api/pad/${name}`, full);
+  expect("an upload the pad refuses the rest of leaves no part of it behind", refused && !("footage.bin" in (await stored())) && !(await rows()).includes("footage.bin"), `"${await status()}" ${JSON.stringify(Object.keys(await stored()))}`);
   // The second of its two requests lost, as a connection that drops part way
   // loses it. Its first part is in the pad by then (Store.write).
   let sent = 0;

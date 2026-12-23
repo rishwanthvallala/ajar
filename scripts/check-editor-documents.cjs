@@ -130,7 +130,7 @@ async function run() {
     await right.getByRole('tab', {name:'util.ts',exact:true}).click();
     acknowledge = false; await right.locator('.view-lines').click(); await page.keyboard.type('PENDING');
     const closes = closed.filter(id => id === 12).length;
-    await right.getByRole('button', {name:'Close util.ts',exact:true}).click();
+    await right.locator('.editor-tab-close[title="Close util.ts"]').click();
     assert.equal(closed.filter(id => id === 12).length, closes, 'unacknowledged file is retained after close');
     acknowledge = true; wire.send(frame(5, docPacket(docs.get('util.ts')), 12));
     for (let i=0;i<100 && closed.filter(id=>id===12).length===closes;i++) await page.waitForTimeout(20);
@@ -161,7 +161,7 @@ async function run() {
     wire.send(frame(3, {t:'tree',entries:[...docs.keys()].map(path => ({path,kind:'file',size:30}))}));
     for (const path of history) {
       await open(path);
-      await page.locator('.editor-group.focused').getByRole('button', {name:`Close ${path}`,exact:true}).click();
+      await page.locator(`.editor-group.focused .editor-tab-close[title="Close ${path}"]`).click();
     }
     wire.send(frame(1, {t:'host_away',grace_secs:60}));
     await page.locator('#away').waitFor({state:'visible'});
@@ -185,7 +185,7 @@ async function run() {
       await page.locator('#away').waitFor({state:'visible'});
       await page.locator('.editor-group.focused .view-lines').click();
       await page.keyboard.type(pending);
-      await page.locator('.editor-group.focused').getByRole('button', {name:`Close ${path}`,exact:true}).click();
+      await page.locator(`.editor-group.focused .editor-tab-close[title="Close ${path}"]`).click();
       assert.equal(await page.getByRole('tab', {name:path,exact:true}).count(), 0, 'the tab closes while its edits are retained');
       doc.destroy(); docs.delete(path);
       wire.send(frame(3, {t:'tree',entries:[...docs.keys()].map(path => ({path,kind:'file',size:30}))}));
@@ -204,8 +204,10 @@ async function run() {
         assert.equal(download.suggestedFilename(), path);
         assert(fs.readFileSync(await download.path(), 'utf8').includes(pending), 'download preserves the closed tab\'s unsent text');
       } else {
-        page.once('dialog', dialog => dialog.accept());
         await recovery.getByRole('button', {name:'Discard local changes',exact:true}).click();
+        await page.locator('dialog[open]').getByRole('button', {name:'Discard',exact:true}).click();
+        // The dialog's answer is acted on once it has closed, a moment after the click.
+        await page.getByRole('tab', {name:path,exact:true}).waitFor({state:'detached', timeout:3000}).catch(() => {});
         assert.equal(await page.getByRole('tab', {name:path,exact:true}).count(), 0, 'discard removes the recovery tab');
       }
       assert(await page.evaluate(() => window.dispatchEvent(new Event('beforeunload', {cancelable:true}))), 'resolving recovery clears the leave warning');

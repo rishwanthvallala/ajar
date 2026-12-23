@@ -7,12 +7,11 @@ html, body, #app { height: 100%; margin: 0; }
 body { background: var(--bg); color: var(--ink); }
 
 .pad-shell #workspace { font-family: var(--mono); }
-.pad-shell .dot { width: 0.45rem; height: 0.45rem; border-radius: 50%; background: var(--muted); }
+.pad-shell .dot { flex: none; width: 0.45rem; height: 0.45rem; border-radius: 50%; background: var(--muted); }
 .pad-shell .status { color: var(--muted); }
 .pad-shell .status[data-status="loading"], .pad-shell .status[data-status="saving"] { color: var(--warn); }
 .pad-shell .status[data-status="running"] { color: var(--accent); }
 .pad-shell .status[data-status="error"] { color: var(--hard); }
-.pad-shell .status[data-status=""] + * { color: inherit; }
 .pad-shell .presence { display: inline-flex; align-items: center; gap: 0.25rem; color: var(--muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
 .pad-shell .presence .not-live { padding: 0.05rem 0.45rem; border-radius: 999px; background: color-mix(in srgb, var(--warn) 15%, var(--surface)); color: var(--warn); font-weight: 600; cursor: help; }
 .pad-shell .person-dot { width: 0.625rem; height: 0.625rem; border-radius: 50%; flex: none; }
@@ -183,19 +182,15 @@ body { background: var(--bg); color: var(--ink); }
 .pad-shell .fixture-icon { min-width: 2rem; font: 0.6875rem var(--mono); line-height: 1.2; }
 
 @media (max-width: 47.999rem) {
-  /* The rest of the row, not all of it: at 100% the theme button after it
-     was pushed onto a third row of its own. */
-  .pad-shell .workspace-actions { flex: 1 1 auto; justify-content: flex-end; }
   .pad-shell .workspace-actions .pad-action span { display: none; }
   .pad-shell .workspace-actions .pad-action { min-width: 2rem; justify-content: center; }
-  /* One row on a phone: the pad's name gives way, cut short, rather than the
-     theme button dropping to a row of its own under the rest — on a 360-pixel
-     phone it did, and the editor lost a row of its height to it. */
-  .pad-shell .workspace-head { flex-wrap: nowrap; gap: 0.45rem; padding-inline: 0.65rem; }
-  .pad-shell .workspace-head #workspace { flex: 0 1 auto; max-width: none; }
-  .pad-shell .workspace-head .connection-status { flex: 0 1 auto; min-width: 0; }
   .pad-shell .workspace-actions { gap: 0.3rem; }
 }
+/* What went wrong is said whole, on a line of its own under the rest: cut to
+   the "not s…" there is room for, a save that failed could not be read. */
+.pad-shell.narrow .workspace-head:has(.status[data-status="error"]) > #workspace { grid-row: 1 / span 2; align-self: center; }
+.pad-shell.narrow .workspace-head > .connection-status:has(.status[data-status="error"]) { grid-row: 3; grid-column: 1 / span 6; padding-top: 0.35rem; }
+.pad-shell.narrow .status[data-status="error"] { white-space: normal; }
 
 @media (prefers-reduced-motion: reduce) {
   .pad-shell .row .chev svg { transition: none; }
@@ -204,6 +199,7 @@ body { background: var(--bg); color: var(--ink); }
 /* ------------------------------------------------------------ accounts */
 
 .pad-shell .pad-link { text-decoration: none; }
+@media (max-width: 30rem) { .pad-shell .workspace-actions #your-pads { display: none; } }
 
 /* A viewer's bar under the header: what they can do instead. Never clipped:
    the shell caps its bar's height, and on a phone that hid the buttons that
@@ -223,9 +219,6 @@ body { background: var(--bg); color: var(--ink); }
 .pad-shell .viewing-pill svg { width: 0.8rem; height: 0.8rem; }
 @media (max-width: 40rem) {
   .pad-shell .viewing-text { flex-basis: 100%; }
-  /* A long status gives way rather than pushing the header onto more rows. */
-  .pad-shell .connection-status { flex: 1 1 0; min-width: 0; }
-  .pad-shell .status { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }
 .pad-shell .viewing-text { flex: 1 1 16rem; min-width: 0; }
 .pad-shell .viewing-actions { display: flex; gap: 0.4rem; flex-wrap: wrap; }

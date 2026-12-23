@@ -11,7 +11,7 @@
  */
 import { account, type Access, AccountError, type Edit, linkTo, type PadInfo, resetLink, type View } from "./access";
 import type { IconName } from "@ajar/workspace-ui/icons";
-import { button, confirmDialog, copyText, el, icon, modal, toast, uid } from "./ui";
+import { button, confirmDialog, copyText, el, icon, isBusy, modal, setBusy, toast, uid } from "./ui";
 
 export interface ShareContext {
   name: string;
@@ -46,13 +46,14 @@ function copySection(ctx: ShareContext, close: () => void): HTMLElement[] {
 
 /**
  * An open pad has nothing to decide, so its dialog is the link — already on
- * the clipboard when this opens — and a copy.
+ * the clipboard when this opens, if the browser let it be (`copied`) — and a
+ * copy.
  */
-export function openOpenShare(ctx: ShareContext): void {
+export function openOpenShare(ctx: ShareContext, copied: boolean): void {
   const { dialog, body } = modal("Share", ctx.name, "share-dialog");
   dialog.querySelector(".modal-sub")?.classList.add("mono");
   const links = el("section", { className: "share-section" }, el("h3", {}, "Link"));
-  links.append(linkRow({ label: "The pad's address", key: "viewer", icon: "pencil", about: "Anyone with it can edit this pad with you. It is copied already.", url: linkTo(ctx.name), off: "" }));
+  links.append(linkRow({ label: "The pad's address", key: "viewer", icon: "pencil", about: `Anyone with it can edit this pad with you. ${copied ? "It is copied already." : "Copy it to send it."}`, url: linkTo(ctx.name), off: "" }));
   body.append(links, ...copySection(ctx, () => dialog.close()));
   dialog.showModal();
 }
@@ -81,11 +82,6 @@ function viewHint(view: View, edit: Edit): string {
 }
 function editHint(edit: Edit): string {
   return edit === "code" ? "People you send the edit link to change it with you, live." : "Nobody else can change it.";
-}
-
-/** Shown without the scheme: the box is narrow and every link is https. */
-function display(url: string): string {
-  return url.replace(/^https?:\/\//, "");
 }
 
 /**
@@ -118,11 +114,13 @@ function linkRow(opts: {
         icon: "plus",
         className: "btn-small",
         onClick: async () => {
-          make.disabled = true;
+          // Busy, not disabled, which would drop the keyboard to the page.
+          if (isBusy(make)) return;
+          setBusy(make, true, "Making a link…");
           try {
             await opts.reset!();
           } finally {
-            make.disabled = false;
+            setBusy(make, false);
           }
         },
       });
@@ -151,7 +149,9 @@ function linkRow(opts: {
     head.append(reset);
   }
   main.append(el("p", { className: "share-hint", id: hintId }, opts.about));
-  const field = el("input", { readOnly: true, value: display(opts.url), className: "share-url" });
+  // Whole, scheme and all: copied out of the box by hand, a bare host is not
+  // a link everywhere it is pasted.
+  const field = el("input", { readOnly: true, value: opts.url, className: "share-url" });
   field.dataset.url = opts.url;
   field.dataset.focus = `field-${opts.key}`;
   field.setAttribute("aria-label", opts.label);
@@ -175,7 +175,6 @@ function linkRow(opts: {
       } else {
         // No clipboard — an insecure origin, or permission refused. The link
         // is in the field, selected, for copying by hand.
-        field.value = opts.url!;
         field.focus();
         field.select();
         toast("Copy it from the box — the clipboard is not available here", "error");
@@ -406,13 +405,18 @@ export async function openShare(ctx: ShareContext): Promise<void> {
     );
     return;
   }
-  const loading = el("div", { className: "share-loading" }, el("span", { className: "skeleton" }), el("span", { className: "skeleton" }), el("span", { className: "skeleton short" }), el("span", { className: "vh" }, "Loading this pad's links…"));
-  loading.setAttribute("aria-busy", "true");
-  body.append(loading);
+  const load = async () => {
+    const loading = el("div", { className: "share-loading" }, el("span", { className: "skeleton" }), el("span", { className: "skeleton" }), el("span", { className: "skeleton short" }), el("span", { className: "vh" }, "Loading this pad's links…"));
+    loading.setAttribute("aria-busy", "true");
+    body.replaceChildren(loading);
+    try {
+      redraw(await account.pad(ctx.name));
+    } catch (e) {
+      const again = button("Try again", { icon: "refresh", className: "btn-small", onClick: () => void load() });
+      body.replaceChildren(el("p", { className: "share-error" }, icon("alert"), `Could not load this pad's links: ${(e as Error).message}`), again);
+      if (dialog.open) again.focus();
+    }
+  };
   dialog.showModal();
-  try {
-    redraw(await account.pad(ctx.name));
-  } catch (e) {
-    body.replaceChildren(el("p", { className: "share-error" }, icon("alert"), `Could not load this pad's links: ${(e as Error).message}`));
-  }
+  await load();
 }

@@ -243,7 +243,6 @@ function onlineChart(samples: Sample[]): HTMLElement {
   );
 }
 
-/** Shares of a whole, as labelled bars. */
 /** Requests a second, said as a person would: 0.3, 12, 1,240. */
 function rate(n: number): string {
   return n < 10 ? n.toFixed(1) : number(Math.round(n));
@@ -280,6 +279,7 @@ function secondsChart(seconds: number[]): HTMLElement {
   return el("section", { className: "panel" }, el("div", { className: "panel-head" }, el("h3", {}, "Requests a second, last two minutes"), el("span", { className: "panel-meta" }, `most ${number(Math.max(0, ...seconds))}`)), svg);
 }
 
+/** Shares of a whole, as labelled bars. */
 function mix(title: string, counts: Count[], words: Record<string, string>): HTMLElement {
   const total = counts.reduce((n, c) => n + c.n, 0);
   const list = el("ul", { className: "mix" });
@@ -439,8 +439,9 @@ export async function startAdmin(root: HTMLElement): Promise<void> {
   if (!me.admin || !me.user) return showPrivate(root, "admin", "invalid");
 
   const body = el("div", { className: "admin-body" });
+  // Not a live region: it changes every minute, which nobody asked to be told.
+  // Refresh, pressed, says it is up to date.
   const updated = el("span", { className: "admin-updated" });
-  updated.setAttribute("aria-live", "polite");
   const refresh = button("Refresh", { icon: "refresh", className: "btn-small", onClick: () => void draw(true) });
   let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -468,8 +469,12 @@ export async function startAdmin(root: HTMLElement): Promise<void> {
   });
 
   const signOut = async () => {
-    await account.signOut().catch(() => {});
-    location.assign("/dashboard");
+    try {
+      await account.signOut();
+      location.assign("/dashboard");
+    } catch (e) {
+      toast((e as Error).message, "error");
+    }
   };
   root.replaceChildren(
     shell(

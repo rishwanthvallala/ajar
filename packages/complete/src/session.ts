@@ -81,7 +81,8 @@ export class Session {
     if (!m) {
       m = new Uint8Array(this.manifest.tokens.used);
       for (let id = 0; id < m.length; id++) if (this.tok.text[id]!.startsWith(heal)) m[id] = 1;
-      if (this.masks.size > 4096) this.masks.clear();
+      // 16 KB each.
+      if (this.masks.size >= 256) this.masks.clear();
       this.masks.set(heal, m);
     }
     return m;

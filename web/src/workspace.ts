@@ -64,6 +64,7 @@ export class Workspace extends WorkspaceShell {
     searchHost.setAttribute("aria-label", "Project search");
     searchHost.hidden = true;
     this.el("tree").after(searchHost);
+    this.addHelp("What a guest can do here");
     this.search = {
       shell: this,
       searchHost,
@@ -112,7 +113,24 @@ export class Workspace extends WorkspaceShell {
   override dispose() { this.editor.dispose(); super.dispose(); }
 }
 
-interface FileStatus { text?: string; truncated: boolean; readOnly: boolean; note?: string; problem?: string }
+interface FileStatus {
+  text?: string;
+  truncated: boolean;
+  readOnly: boolean;
+  note?: string;
+  /** Why it cannot be edited any more, its text still on screen — or, `unopened`, why there is no text to show. */
+  problem?: string;
+  unopened?: boolean;
+  /** Its text as shown is nowhere but here. */
+  unsaved?: boolean;
+  /** The host is away, so it cannot be had in any other way either. */
+  away?: boolean;
+}
+
+/** The words after a file's name for what is wrong with it. */
+function strandedNote(problem: string, file: FileStatus): string {
+  return file.unopened ? problem : `${problem} — ${file.unsaved ? "not saved, " : ""}read-only`;
+}
 
 /** What the pane asks of the session it is in. */
 export interface PaneHooks {
@@ -194,11 +212,20 @@ export class EditorPane {
       tools.indent.onclick = () => this.setIndent(this.indent === 4 ? 2 : 4);
       tools.markdown.onclick = () => this.toggleMarkdown();
     }
-    // VS Code's key for a Markdown preview, anywhere on the page.
     addEventListener("keydown", (e) => {
-      if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "v" && this.path && isMarkdown(this.path)) {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+      const key = e.key.toLowerCase();
+      // VS Code's key for a Markdown preview, anywhere but in a terminal:
+      // there, off a Mac, it is paste.
+      if (key === "v" && e.shiftKey && this.path && isMarkdown(this.path) && !(e.target as Element | null)?.closest?.(".xterm")) {
         e.preventDefault();
         this.toggleMarkdown();
+      }
+      // The reflex after typing, and here it opened the browser's "Save page
+      // as" over the session. As the pad does, it says there is no need.
+      if (key === "s" && !e.shiftKey) {
+        e.preventDefault();
+        this.hooks.say("no need — what you type in a file is saved on the host's machine as you type");
       }
     }, { signal: this.events.signal });
     this.chrome();
@@ -228,7 +255,9 @@ export class EditorPane {
     performance.mark("ajar-editor-warm");
     for (const file of EDITOR_FILES.split(",")) {
       const fetched = document.createElement("link");
-      if (file.endsWith(".css")) Object.assign(fetched, { rel: "preload", as: "style" });
+      // With the mode the build's own link to it asks with, or it is fetched
+      // a second time.
+      if (file.endsWith(".css")) Object.assign(fetched, { rel: "preload", as: "style", crossOrigin: "" });
       else fetched.rel = "modulepreload";
       fetched.href = `/${file}`;
       document.head.append(fetched);
@@ -243,11 +272,11 @@ export class EditorPane {
   }
   private chrome() {
     const file = this.path ? this.files.get(this.path) : null;
-    const note = file?.problem ? `${file.problem} — not saved, read-only` : file?.note ?? (file?.truncated ? "truncated at 1 MB" : "");
+    const note = file?.problem ? strandedNote(file.problem, file) : file?.note ?? (file?.truncated ? "truncated at 1 MB" : "");
     this.el("viewer-title").textContent = this.path ? `${this.path}${note ? ` · ${note}` : ""}` : "No file selected";
     this.el("viewer-title").title = this.path ?? "";
     this.el("editor-empty").hidden = !!this.path || this.groups.model.groups.length > 1;
-    this.el("viewer-pane").setAttribute("aria-label", this.path && this.viewer?.imageShown === this.path ? "Image" : "Editor");
+    this.el("viewer-pane").setAttribute("aria-label", this.path && this.viewer?.imageShown === this.path && !file?.unopened ? "Image" : "Editor");
     this.paintTools();
   }
 
@@ -353,10 +382,18 @@ export class EditorPane {
     this.chrome();
   }
   private paint(viewer: Viewer, path: string, file: FileStatus) {
+    const group = [...this.viewers].find(([, v]) => v === viewer)?.[0], note = group ? this.groups.views.get(group)?.title : null;
+    if (file.problem && file.unopened) {
+      // Said where its text would be, with a way to have the file: an empty
+      // editor looked like an empty file.
+      viewer.imageNote(path, `${path}: ${file.problem}`, this.hooks.kind(path) === "file" && !file.away ? () => this.hooks.download(path) : null);
+      if (note) note.hidden = true;
+      if (this.pendingFocus === group && this.groups.current.id === group) { this.pendingFocus = null; this.groups.views.get(group)?.element.focus(); }
+      return;
+    }
     const first = viewer.shownPath !== path;
     viewer.show(path, this.models.get(path)?.getValue() ?? file.text ?? "", file.truncated, file.readOnly, file.note);
-    if (file.problem) viewer.stranded(path, file.problem);
-    const group = [...this.viewers].find(([, v]) => v === viewer)?.[0], note = group ? this.groups.views.get(group)?.title : null;
+    if (file.problem) viewer.stranded(path, strandedNote(file.problem, file));
     if (note) note.hidden = !file.note && !file.problem && !file.truncated;
     if (this.pendingFocus === group && this.groups.current.id === group && viewer.handles) { this.pendingFocus = null; viewer.handles.editor.focus(); }
     if (first && group) {
@@ -405,14 +442,17 @@ export class EditorPane {
     for (const viewer of this.viewers.values()) if (viewer.current === path) this.paint(viewer, path, file);
     this.chrome(); this.onViews(); return model;
   }
-  problem(path: string, message: string) {
-    this.files.set(path, { truncated: false, readOnly: true, problem: message });
-    for (const viewer of this.viewers.values()) if (viewer.current === path) viewer.problem(path, message);
+  /** There is no text of `path` to show, and why. `away`: nor could it be downloaded now. */
+  problem(path: string, message: string, away = false) {
+    const file: FileStatus = { truncated: false, readOnly: true, problem: message, unopened: true, away };
+    this.files.set(path, file);
+    for (const viewer of this.viewers.values()) if (viewer.current === path) this.paint(viewer, path, file);
     this.chrome();
   }
-  stranded(path: string, why: string) {
-    const file = this.files.get(path) ?? { truncated: false, readOnly: true };
-    file.problem = why; file.readOnly = true; this.files.set(path, file);
+  /** The text on screen can no longer be edited, and why; `unsaved` unless it is what the host has too. */
+  stranded(path: string, why: string, unsaved = true) {
+    const file: FileStatus = this.files.get(path) ?? { truncated: false, readOnly: true };
+    Object.assign(file, { problem: why, unopened: false, unsaved, readOnly: true }); this.files.set(path, file);
     for (const viewer of this.viewers.values()) if (viewer.current === path) this.paint(viewer, path, file);
     this.chrome();
   }

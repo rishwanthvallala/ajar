@@ -89,7 +89,7 @@ async function run() {
       await page.locator('#files .row.file[data-path="README.md"]').click();
       assert.equal(await first.locator('.md-view').isVisible(), false, 'the same Markdown file can show source in one group');
       assert.equal(await second.locator('.md-view').isVisible(), true, 'and preview in another');
-      await first.getByRole('button', {name:'Close README.md',exact:true}).click();
+      await first.locator('.editor-tab-close[title="Close README.md"]').click();
       await second.getByRole('tab', {name:'README.md',exact:true}).click();
       await page.locator('#files .row.file[data-path="plot.png"]').click();
       await page.locator('.editor-group.focused .image-view img').waitFor({ state: 'visible' });

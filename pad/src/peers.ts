@@ -26,6 +26,8 @@
  * before then waits — except the hello itself, which is what earns the id.
  */
 
+import { Pulse, spread } from "@ajar/workspace-ui/socket";
+
 const HEADER_LEN = 9;
 const CH_CONTROL = 0x01;
 const CH_FS = 0x03;
@@ -33,13 +35,6 @@ const CH_DOC = 0x05;
 
 /** How many frames may wait for a connection before the oldest are dropped. */
 const MAX_PENDING = 512;
-
-/**
- * How long a socket may hear nothing before it is taken for gone, once the
- * relay has shown it beats (`Peers.beats`): past two of its 20 s beats, and
- * short of the relay's own 60 s.
- */
-const SILENT_MS = 50_000;
 
 /**
  * The largest document message this page sends. The relay takes 32 MB a
@@ -173,8 +168,7 @@ function decode(buf: ArrayBuffer): Frame {
 }
 
 export interface PeerEvents {
-  /** Somebody changed the folder. The sequence they reached, if they said. */
-  /** Somebody changed the folder; `renamed`, when they renamed or moved files, says which became which. */
+  /** Somebody changed the folder: the sequence they reached; `renamed`, when they renamed or moved files, says which became which. */
   onMoved: (seq: number, renamed?: [string, string][]) => void;
   /**
    * How many other browsers are on this link, this one not counted.
@@ -182,9 +176,11 @@ export interface PeerEvents {
    * the room was lost — rather than somebody else coming or going.
    */
   onPresence: (others: number, id: number | null, welcomed?: boolean) => void;
-  /** A document update, awareness change, or request for state. */
-  /** `from` is the sender's participant id, which the relay makes it stamp. */
-  /** `path` is the file it names — null from a page from before 18 October, which names none. */
+  /**
+   * A document update, awareness change, or request for state. `from` is the
+   * sender's participant id, which the relay makes it stamp; `path` the file
+   * it names — null from a page from before 18 October, which names none.
+   */
   onDoc: (stream: number, kind: number, bytes: Uint8Array, from: number, path: string | null) => void;
   /**
    * The relay turned this browser away — a pad that has become private to
@@ -232,16 +228,13 @@ export class Peers {
   }
   private closed = false;
   /**
-   * When anything last came on the socket, and whether this relay sends a
-   * beat with each of its pings (ws.rs `BEAT`). A socket that has gone quiet
-   * — half-open, after a laptop slept or a NAT forgot it — stays OPEN here
-   * for minutes while nothing comes, and the page said "2 here" (review of
-   * 28 October). With beats, silence past `SILENT_MS` is a socket gone, and
-   * is dropped and dialled again; without them, a quiet room is only quiet.
+   * Whether the relay is still there, of a socket that says it is open: the
+   * page said "2 here" for minutes over one that had gone (review of
+   * 28 October).
    */
-  private lastHeard = 0;
-  private beats = false;
-  private watchdog: ReturnType<typeof setInterval> | null = null;
+  private readonly pulse = new Pulse(() => {
+    if (this.ws?.readyState === WebSocket.OPEN) this.gone(this.ws);
+  });
   private attempt = 0;
   private shut = false;
   /** The next try after a dropped socket, while one is waiting. */
@@ -278,11 +271,7 @@ export class Peers {
     const ws = new WebSocket(this.url);
     ws.binaryType = "arraybuffer";
     this.ws = ws;
-    this.lastHeard = Date.now();
-    this.watchdog ??= setInterval(() => {
-      const open = this.ws;
-      if (open && this.beats && open.readyState === WebSocket.OPEN && Date.now() - this.lastHeard > SILENT_MS) this.gone(open);
-    }, 10_000);
+    this.pulse.begin();
 
     ws.onopen = () => {
       // Not the end of backing off: a room that refuses the hello still opened
@@ -302,12 +291,18 @@ export class Peers {
     };
 
     ws.onmessage = (ev) => {
-      this.lastHeard = Date.now();
+      // What was still on its way on a socket this page has replaced: from a
+      // room, and under an id, that are not its own any more.
+      if (this.ws !== ws) return;
+      this.pulse.heard();
       if (!(ev.data instanceof ArrayBuffer)) return;
       try {
         this.receive(decode(ev.data));
-      } catch {
-        // A frame we cannot read is one we drop. The store is still the truth.
+      } catch (e) {
+        // A frame we cannot read is one we drop. The store is still the
+        // truth. What the page itself got wrong over one it could read is
+        // not to pass unseen with it.
+        if (!(e instanceof SyntaxError || e instanceof RangeError)) reportError(e);
       }
     };
 
@@ -341,7 +336,7 @@ export class Peers {
     this.others.clear();
     this.events.onPresence(0, null);
     if (this.closed) return;
-    const wait = Math.min(250 * 2 ** this.attempt, 8000);
+    const wait = spread(Math.min(250 * 2 ** this.attempt, 8000));
     this.attempt += 1;
     this.retry = setTimeout(() => {
       this.retry = null;
@@ -380,7 +375,7 @@ export class Peers {
         }
         this.lost = false;
       } else if (msg.t === "beat") {
-        this.beats = true;
+        this.pulse.beat();
       } else if (msg.t === "joined") {
         this.others.add((msg as { participant: { id: number } }).participant.id);
         this.events.onPresence(this.others.size, this.id);
@@ -394,6 +389,7 @@ export class Peers {
         this.seen.refusal = refusal.code ?? "unknown";
         if (refusal.code === "private" || refusal.code === "gone") {
           this.closed = true;
+          this.pulse.stop();
           this.arrived?.();
           this.events.onRefused?.(refusal.code, refusal.message ?? "");
         } else if (refusal.code === "wrong_shape") {
@@ -449,13 +445,11 @@ export class Peers {
   }
 
   /**
-   * A document update. Sent even when alone, unlike `moved` — a peer that
-   * arrives a moment later asks for state, and answering needs the history
-   * these updates carry.
-   */
-  /**
    * Send a document message, unless it is too big to; false then. Naming
    * `path`, which every page since 18 October does whenever it knows it.
+   * Sent even when alone, unlike `moved` — a peer that arrives a moment
+   * later asks for state, and answering needs the history these updates
+   * carry.
    */
   doc(stream: number, kind: number, bytes: Uint8Array, path?: string): boolean {
     if (bytes.length + 1 > MAX_DOC_MESSAGE) return false;
@@ -464,6 +458,11 @@ export class Peers {
     this.counts.docOut += 1;
     this.send(CH_DOC, payload, stream);
     return true;
+  }
+
+  /** About this many bytes have been asked for, and come in frames this page hears nothing of until it has them whole. */
+  expect(bytes: number): void {
+    this.pulse.expect(bytes);
   }
 
   private send(channel: number, payload: Uint8Array, streamId = 0): void {
@@ -479,7 +478,7 @@ export class Peers {
   close(): void {
     this.closed = true;
     if (this.retry) clearTimeout(this.retry);
-    if (this.watchdog) clearInterval(this.watchdog);
+    this.pulse.stop();
     this.ws?.close();
   }
 

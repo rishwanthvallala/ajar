@@ -46,6 +46,10 @@ function load() {
     const purify = d.default(window);
     purify.addHook("uponSanitizeAttribute", keepClass);
     return { marked: new m.Marked({ gfm: true, breaks: false }), purify };
+  }).catch((e: unknown) => {
+    // Forgotten, so the next file shown fetches it again.
+    tools = null;
+    throw e;
   }));
 }
 
@@ -60,8 +64,11 @@ function keepClass(node: Element, data: { attrName: string; attrValue: string; k
 }
 const KEEP: Config = {
   USE_PROFILES: { html: true },
-  FORBID_TAGS: ["style", "form", "button", "textarea", "select", "option", "dialog", "video", "audio", "source", "track", "picture"],
-  FORBID_ATTR: ["style", "target", "srcset", "ping", "formaction"],
+  // map and area too: an <area> is a link, and what makes a link safe here —
+  // its own tab, `followLink` — looks at <a> alone, so a click on such a
+  // picture took this tab wherever the file said.
+  FORBID_TAGS: ["style", "form", "button", "textarea", "select", "option", "dialog", "video", "audio", "source", "track", "picture", "map", "area"],
+  FORBID_ATTR: ["style", "target", "srcset", "ping", "formaction", "usemap", "ismap"],
   SANITIZE_NAMED_PROPS: true,
   ALLOW_DATA_ATTR: false,
 };
@@ -112,6 +119,21 @@ export function slug(text: string): string {
 }
 
 /**
+ * The id of the heading `#fragment` names: as the text writes it, `#setup`,
+ * or with the prefix every id has here, as following a link leaves it in the
+ * address — which a reload then has to find.
+ */
+export function headingId(fragment: string): string {
+  let name = fragment;
+  try {
+    name = decodeURIComponent(fragment);
+  } catch {
+    // As written, then.
+  }
+  return `md-${slug(name.replace(/^md-/, ""))}`;
+}
+
+/**
  * The file `path`, with text `source`, formatted: a fragment to put on
  * screen. Asynchronous for its images and its code blocks, which are filled
  * in before it returns, so it appears whole rather than repainting.
@@ -119,7 +141,8 @@ export function slug(text: string): string {
 export async function renderMarkdown(source: string, path: string, hooks: MarkdownHooks): Promise<DocumentFragment> {
   const { marked, purify } = await load();
   const html = marked.parse(source, { async: false }) as string;
-  const fragment = purify.sanitize(html, { ...KEEP, RETURN_DOM_FRAGMENT: true });
+  // Null is for XHTML that does not parse; this is HTML, and all of it does.
+  const fragment = purify.sanitize(html, { ...KEEP, RETURN_DOM_FRAGMENT: true })!;
 
   // Headings get ids to be linked to. Prefixed, as everything a file names
   // is; a link to `#setup` finds `md-setup` (App.followMarkdownLink).
@@ -152,7 +175,23 @@ export async function renderMarkdown(source: string, path: string, hooks: Markdo
     wrap.className = "md-table";
     table.replaceWith(wrap);
     wrap.append(table);
+    // Markdown has no table without a header row, so one that wants none
+    // leaves it empty: headers that say nothing, read out over every cell.
+    const heads = [...table.querySelectorAll("thead th")];
+    const blank = heads.filter((th) => !th.textContent?.trim() && !th.querySelector("img"));
+    if (blank.length === heads.length) table.tHead?.remove();
+    else for (const th of blank) th.replaceWith(document.createElement("td"));
   }
+
+  // What scrolls on its own is a stop for the keyboard while it does, or its
+  // end cannot be reached without a pointer.
+  const scrolls = new ResizeObserver((sized) => {
+    for (const { target } of sized) {
+      if (target.scrollWidth > target.clientWidth) target.setAttribute("tabindex", "0");
+      else target.removeAttribute("tabindex");
+    }
+  });
+  for (const el of fragment.querySelectorAll("pre, .md-table")) scrolls.observe(el);
 
   const work: Promise<void>[] = [];
   for (const img of fragment.querySelectorAll<HTMLImageElement>("img")) {
@@ -183,8 +222,7 @@ export async function renderMarkdown(source: string, path: string, hooks: Markdo
     const text = code.textContent ?? "";
     work.push(hooks.colorize(text, language).then((coloured) => {
       if (coloured === null) return;
-      code.replaceChildren(purify.sanitize(coloured, { ALLOWED_TAGS: ["span", "br"], ALLOWED_ATTR: ["class"], RETURN_DOM_FRAGMENT: true }));
-      code.parentElement?.classList.add("md-coloured");
+      code.replaceChildren(purify.sanitize(coloured, { ALLOWED_TAGS: ["span", "br"], ALLOWED_ATTR: ["class"], RETURN_DOM_FRAGMENT: true })!);
     }).catch(() => {}));
   }
   await Promise.all(work);

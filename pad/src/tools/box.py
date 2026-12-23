@@ -24,18 +24,6 @@ def die(tool, message, code=2):
     raise SystemExit(code)
 
 
-def read_text(name, tool):
-    if name == "-":
-        return sys.stdin.read()
-    try:
-        with open(name, "r", errors="surrogateescape") as f:
-            return f.read()
-    except OSError as e:
-        die(tool, f"{name}: {e.strerror}")
-
-
-# ---------------------------------------------------------------- diff
-# Shared by diff, cmp, patch, xargs and find.
 def _getopt_long(tool, argv, shortopts, longopts, code=2, prefix_try=True):
     """GNU getopt_long, the way these tools read their arguments.
 
@@ -167,7 +155,9 @@ def _c_locale(category):
 
 
 def _fnmatch_re(pattern, icase=False, pathname=False):
-    """A shell glob as GNU fnmatch reads it, compiled for bytes.
+    """A shell glob as GNU fnmatch reads it, for a name as Python has it.
+
+    For its characters and not its bytes: `?` is one é, as it is to the shell.
 
     Python's fnmatch takes a backslash literally, does not know `[^...]` or
     `[[:digit:]]`, and so answers some patterns differently from the real
@@ -178,7 +168,7 @@ def _fnmatch_re(pattern, icase=False, pathname=False):
     classes = {"alpha": "A-Za-z", "digit": "0-9", "alnum": "A-Za-z0-9", "upper": "A-Z", "lower": "a-z",
                "space": " \\t\\n\\r\\f\\v", "blank": " \\t", "punct": "!-/:-@\\[-`{-~", "print": " -~",
                "graph": "!-~", "cntrl": "\\x00-\\x1f\\x7f", "xdigit": "0-9A-Fa-f"}
-    p = os.fsencode(pattern).decode("latin-1")
+    p = pattern
     out, i, n = [], 0, len(p)
     star = "[^/]*" if pathname else ".*"
     while i < n:
@@ -228,7 +218,7 @@ def _fnmatch_re(pattern, icase=False, pathname=False):
         else:
             out.append(re.escape(c))
     flags = re.DOTALL | (re.IGNORECASE if icase else 0)
-    return re.compile("".join(out).encode("latin-1") + b"\\Z", flags)
+    return re.compile("".join(out) + "\\Z", flags)
 
 
 def _gnu_regex(pattern, syntax, icase=False):
@@ -428,6 +418,9 @@ def _gnu_regex(pattern, syntax, icase=False):
 # without the marker its diffs of such files could not be applied by
 # anybody's patch.
 
+TOO_EXPENSIVE = 256
+
+
 def _diff_lines(data):
     parts = data.split(b"\n")
     lines = [part + b"\n" for part in parts[:-1]]
@@ -583,7 +576,11 @@ def _diff_script(a, b, key, horizon, minimal, heuristic):
     while t:
         too_expensive <<= 1
         t >>= 2
-    too_expensive = max(4096, too_expensive)
+    # GNU gives up on the shortest answer past 4,096 differences in one place,
+    # and until 2016 past 256. Python is a hundred times slower, and two files of
+    # 20,000 lines with little in common took 47 seconds, so 256 it is here: then
+    # they take three, and the answer is a hundredth longer. -d still insists.
+    too_expensive = max(TOO_EXPENSIVE, too_expensive)
     SNAKE, BIG = 20, 1 << 62
 
     def diag(xoff, xlim, yoff, ylim, find_minimal):
@@ -799,28 +796,106 @@ def _diff_script(a, b, key, horizon, minimal, heuristic):
     return script
 
 
+def _diff_formatted(changes, a, b, formats, begin, w, text_of):
+    """-D and the --*-format options: every line of both files, each group of them in its own words."""
+    import re
+
+    def printf(spec, how, number):
+        return (f"%{spec}{how}" % number).encode()
+
+    def lines(which, group, first, last):
+        fmt = formats[which + "-line"]
+        parts = re.split(r"(%%|%[lL]|%c'(?:\\[0-7]{1,3}|[^\\])'|%-?\d*(?:\.\d+)?[doxX]n)", fmt)
+        for n in range(first, last):
+            line = group[n]
+            for part in parts:
+                if part == "%l":
+                    w(text_of(line))
+                elif part == "%L":
+                    w(text_of(line) + (b"\n" if line.endswith(b"\n") else b""))
+                elif part[:1] == "%" and part[-1:] == "n":
+                    w(printf(part[1:-2], part[-2], n + 1))
+                else:
+                    w(constant(part))
+
+    def constant(part):
+        if part == "%%":
+            return b"%"
+        if part.startswith("%c'"):
+            return bytes([int(part[4:-1], 8) & 255]) if part[3] == "\\" else os.fsencode(part[3:-1])
+        return os.fsencode(part)
+
+    def grouped(fmt, at):
+        i = 0
+        numbers = {letter: value for first, last, letters in ((at[0], at[1], "eflmn"), (at[2], at[3], "EFLMN"))
+                   for letter, value in zip(letters, (first, first + 1, last, last + 1, last - first))}
+        value = lambda text: numbers[text] if text in numbers else int(text)
+        while i < len(fmt):
+            m = re.compile(r"%([%<=>])|(%c'(?:\\[0-7]{1,3}|[^\\])')|%\(([eflmnEFLMN]|\d+)=([eflmnEFLMN]|\d+)\?|%(-?\d*(?:\.\d+)?)([doxX])([eflmnEFLMN])").match(fmt, i)
+            if not m:
+                w(os.fsencode(fmt[i]))
+                i += 1
+            elif m[3]:
+                # %(A=B?THEN:ELSE), where neither part holds the character that ends it.
+                middle = fmt.find(":", m.end())
+                end = fmt.find(")", middle)
+                if middle < 0 or end < 0:
+                    w(b"%")
+                    i += 1
+                    continue
+                grouped(fmt[m.end():middle] if value(m[3]) == value(m[4]) else fmt[middle + 1:end], at)
+                i = end + 1
+            else:
+                if m[1] == "<":
+                    lines("old", a, at[0], at[1])
+                elif m[1] == "=":
+                    lines("unchanged", a, at[0], at[1])
+                elif m[1] == ">":
+                    lines("new", b, at[2], at[3])
+                else:
+                    w(printf(m[5], m[6], value(m[7])) if m[6] else constant(m[0]))
+                i = m.end()
+
+    begin()
+    next0 = next1 = 0
+    for kinds, first0, end0, first1, end1 in changes:
+        if next0 < first0 or next1 < first1:
+            grouped(formats["unchanged-group"], (next0, first0, next1, first1))
+        grouped(formats[{1: "old", 2: "new", 3: "changed"}[kinds] + "-group"], (first0, end0, first1, end1))
+        next0, next1 = end0, end1
+    if next0 < len(a) or next1 < len(b):
+        grouped(formats["unchanged-group"], (next0, len(a), next1, len(b)))
+
+
 def cmd_diff(argv):
+    """usage: diff [options] FILE FILE, or FOLDER, or -
+
+    -u, -U N  unified    -c, -C N  in context    -y  side by side, -W WIDTH    -q  only whether they differ    -n  as RCS
+    -r  folders within folders    -N  a file not there is an empty one    -s  say which are the same    --color
+    -i  -w  -b  -B  -E  -Z  -I PATTERN  what does not count as a difference    -x PATTERN  not these files
+    Status 0 when they are the same, 1 when not, 2 for trouble.
+    """
     import errno
     import re
     import time
 
-    L = {"binary": (0, "binary"), "brief": (0, "q"), "changed-group-format": (1, "formats"), "color": (2, "color"),
+    L = {"binary": (0, "binary"), "brief": (0, "q"), "changed-group-format": (1, "changed-group"), "color": (2, "color"),
          "context": (2, "C"), "ed": (0, "e"), "exclude": (1, "x"), "exclude-from": (1, "X"),
          "expand-tabs": (0, "t"), "forward-ed": (0, "f"), "from-file": (1, "from-file"), "help": (0, "help"),
          "horizon-lines": (1, "horizon"), "ifdef": (1, "D"), "ignore-all-space": (0, "w"),
          "ignore-blank-lines": (0, "B"), "ignore-case": (0, "i"), "ignore-file-name-case": (0, "name-case"),
          "ignore-matching-lines": (1, "I"), "ignore-space-change": (0, "b"), "ignore-tab-expansion": (0, "E"),
          "ignore-trailing-space": (0, "Z"), "inhibit-hunk-merge": (0, "inhibit"), "initial-tab": (0, "T"),
-         "label": (1, "L"), "left-column": (0, "left-column"), "line-format": (1, "formats"), "minimal": (0, "d"),
-         "new-file": (0, "N"), "new-group-format": (1, "formats"), "new-line-format": (1, "formats"),
+         "label": (1, "L"), "left-column": (0, "left-column"), "line-format": (1, "line-format"), "minimal": (0, "d"),
+         "new-file": (0, "N"), "new-group-format": (1, "new-group"), "new-line-format": (1, "new-line"),
          "no-dereference": (0, "no-deref"), "no-ignore-file-name-case": (0, "no-name-case"), "normal": (0, "normal"),
-         "old-group-format": (1, "formats"), "old-line-format": (1, "formats"), "paginate": (0, "l"),
+         "old-group-format": (1, "old-group"), "old-line-format": (1, "old-line"), "paginate": (0, "l"),
          "palette": (1, "palette"), "rcs": (0, "n"), "recursive": (0, "r"), "report-identical-files": (0, "s"),
          "sdiff-merge-assist": (0, "merge-assist"), "show-c-function": (0, "p"), "show-function-line": (1, "F"),
          "side-by-side": (0, "y"), "speed-large-files": (0, "H"), "starting-file": (1, "S"),
          "strip-trailing-cr": (0, "strip-cr"), "suppress-blank-empty": (0, "sbe"),
          "suppress-common-lines": (0, "suppress-common"), "tabsize": (1, "tabsize"), "text": (0, "a"),
-         "to-file": (1, "to-file"), "unchanged-group-format": (1, "formats"), "unchanged-line-format": (1, "formats"),
+         "to-file": (1, "to-file"), "unchanged-group-format": (1, "unchanged-group"), "unchanged-line-format": (1, "unchanged-line"),
          "unidirectional-new-file": (0, "P"), "unified": (2, "U"), "version": (0, "v"), "width": (1, "W")}
     options, operands, words = _getopt_long(
         "diff", argv, "0123456789abBcC:dD:eEfF:hHiI:lL:nNpPqrsS:tTuU:vwW:x:X:yZ", L)
@@ -830,8 +905,8 @@ def cmd_diff(argv):
         raise SystemExit(2)
 
     def refuse(what):
-        die("diff", f"{what} is not supported here. Supported: the normal, -u/-U, -c/-C, -y, -e, -f, -n "
-                    "and -q formats, -r -N -i -w -b -B -E -Z -I -p -F -x -X -s -t -T -a -d -H --label")
+        die("diff", f"{what} is not supported here. Supported: the normal, -u/-U, -c/-C, -y, -e, -f, -n, "
+                    "-D and -q formats, --*-format, -r -N -i -w -b -B -E -Z -I -p -F -x -X -s -t -T -a -d -H --label --color")
 
     style = None
     context, ocontext, explicit_context = 0, -1, False
@@ -841,6 +916,8 @@ def cmd_diff(argv):
     ws, horizon, width, tabsize = 0, 0, 0, 0
     labels, ignore_res, function_res, excludes = [], [], [], []
     starting_file = from_file = to_file = None
+    formats = {}      # --*-group-format and --*-line-format, by the words before -format
+    colour = False
     prev = None
 
     def specify(new):
@@ -849,6 +926,11 @@ def cmd_diff(argv):
             if style is not None:
                 usage_error("conflicting output style options")
             style = new
+
+    def format_as(which, value):
+        specify("ifdef")
+        if formats.setdefault(which, value) != value:
+            die("diff", f"conflicting {which.replace('-', ' ')} formats")
 
     def number(value, what, low=0):
         if not re.fullmatch(r"[+-]?\d+", value or "") or int(value) < low:
@@ -957,8 +1039,19 @@ def cmd_diff(argv):
         elif key in ("binary", "inhibit", "h", "no-name-case"):
             pass
         elif key == "color":
-            if value not in (None, "never", "auto"):
-                refuse(f"--color={value}")
+            if value not in (None, "never", "auto", "always"):
+                usage_error(f"invalid color '{value}'")
+            colour = value == "always" or (value != "never" and sys.stdout.isatty())
+        elif key == "D":
+            format_as("unchanged-group", "%=")
+            format_as("old-group", f"#ifndef {value}\n%<#endif /* ! {value} */\n")
+            format_as("new-group", f"#ifdef {value}\n%>#endif /* {value} */\n")
+            format_as("changed-group", f"#ifndef {value}\n%<#else /* {value} */\n%>#endif /* {value} */\n")
+        elif key == "line-format":
+            for which in ("unchanged-line", "old-line", "new-line"):
+                format_as(which, value)
+        elif key in ("unchanged-group", "changed-group", "old-group", "new-group", "unchanged-line", "old-line", "new-line"):
+            format_as(key, value)
         elif key == "help":
             print("Usage: diff [OPTION]... FILES\nCompare FILES line by line.\n\n"
                   "This is pad's diff, which follows GNU diffutils 3.10.")
@@ -967,8 +1060,7 @@ def cmd_diff(argv):
             print("diff (pad, following GNU diffutils) 3.10")
             return 0
         else:
-            names = {"D": "-D/--ifdef", "l": "-l/--paginate",
-                     "formats": "--*-line-format/--*-group-format", "palette": "--palette",
+            names = {"l": "-l/--paginate", "palette": "--palette",
                      "name-case": "--ignore-file-name-case", "merge-assist": "--sdiff-merge-assist"}
             refuse(names.get(key, key))
         prev = key
@@ -991,6 +1083,14 @@ def cmd_diff(argv):
     column2 = off if half else width
     horizon = max(horizon, context)
     no_diff_no_output = style != "sdiff" or suppress_common
+    if style == "ifdef":
+        for which in ("unchanged-line", "old-line", "new-line"):
+            formats.setdefault(which, "%l\n")
+        formats.setdefault("old-group", formats.get("changed-group", "%<"))
+        formats.setdefault("new-group", formats.get("changed-group", "%>"))
+        formats.setdefault("unchanged-group", "%=")
+        formats.setdefault("changed-group", formats["old-group"] + formats["new-group"])
+        no_diff_no_output = not formats["unchanged-group"] or (formats["unchanged-group"] == "%=" and not formats["unchanged-line"])
     switch = "".join(" " + _shell_quote(w) for w in words).encode()
     ctime_header = style == "context" and _c_locale("LC_TIME")
     out = sys.stdout.buffer
@@ -998,6 +1098,10 @@ def cmd_diff(argv):
 
     def message(text):
         out.write(os.fsencode(text))
+
+    def paint(kind, text):
+        # GNU's colours: bold for a header, cyan for where, red for what went, green for what came.
+        return b"\x1b[%dm%s\x1b[0m" % ({"header": 1, "where": 36, "old": 31, "new": 32}[kind], text) if colour else text
 
     def perror(path, e):
         out.flush()
@@ -1165,10 +1269,10 @@ def cmd_diff(argv):
 
         def label(mark, f):
             if f < len(labels):
-                w(f"{mark} {labels[f]}\n".encode())
+                w(paint("header", os.fsencode(f"{mark} {labels[f]}")) + b"\n")
             else:
                 ns = 0 if info[f]["gone"] else info[f]["mtime"]
-                w(mark.encode() + b" " + escaped[f] + b"\t" + stamp(ns).encode() + b"\n")
+                w(paint("header", mark.encode() + b" " + escaped[f] + b"\t" + stamp(ns).encode()) + b"\n")
 
         def begin():
             if started:
@@ -1208,23 +1312,20 @@ def cmd_diff(argv):
                 body = bytes(o)
             return body
 
-        def emit(flag, line):
+        END = b"\n\\ No newline at end of file\n"
+
+        def emit(flag, line, kind):
             # print_1_line_nl: the flag, the text, then the newline or the marker.
-            if flag:
-                fmt_flag = flag + (b"\t" if initial_tab else b" ")
-                if sbe and line == b"\n":
-                    w(flag[1:] if flag.startswith(b" ") else flag)
-                else:
-                    w(fmt_flag)
-            w(text_of(line, (flag + (b"\t" if initial_tab else b" ")) if flag else None))
-            w(b"\n" if line.endswith(b"\n") else b"\n\\ No newline at end of file\n")
+            put = flag + (b"\t" if initial_tab else b" ")
+            if sbe and line == b"\n":
+                shown = flag[1:] if flag.startswith(b" ") else flag
+            else:
+                shown = put
+            w(paint(kind, shown + text_of(line, put)) + (b"\n" if line.endswith(b"\n") else END))
 
         def emit_unified(tag, line):
-            w(tag)
-            if initial_tab and not (sbe and line == b"\n"):
-                w(b"\t")
-            w(text_of(line, None))
-            w(b"\n" if line.endswith(b"\n") else b"\n\\ No newline at end of file\n")
+            tab = b"\t" if initial_tab and not (sbe and line == b"\n") else b""
+            w(paint("old" if tag == b"-" else "new", tag + tab + text_of(line, None)) + (b"\n" if line.endswith(b"\n") else END))
 
         def number_range(first, last, sep=b","):
             ta, tb = first + 1, last + 1
@@ -1314,15 +1415,18 @@ def cmd_diff(argv):
                 if not kinds:
                     continue
                 begin()
-                w(number_range(first0, last0) + b" dac"[kinds : kinds + 1] + number_range(first1, last1) + b"\n")
+                w(paint("where", number_range(first0, last0) + b" dac"[kinds : kinds + 1] + number_range(first1, last1)) + b"\n")
                 if kinds & 1:
                     for i in range(first0, last0 + 1):
-                        emit(b"<", a[i])
+                        emit(b"<", a[i], "old")
                 if kinds == 3:
                     w(b"---\n")
                 if kinds & 2:
                     for i in range(first1, last1 + 1):
-                        emit(b">", b[i])
+                        emit(b">", b[i], "new")
+        elif style == "ifdef":
+            _diff_formatted([(kinds, first0, last0 + 1, first1, last1 + 1) for kinds, first0, last0, first1, last1
+                             in (analyze([change]) for change in script) if kinds], a, b, formats, begin, w, lambda line: text_of(line, None))
         elif style in ("unified", "context"):
             for hunk in hunks():
                 kinds, first0, last0, first1, last1 = analyze(hunk)
@@ -1338,7 +1442,7 @@ def cmd_diff(argv):
                         if tb <= ta:
                             return b"%d,0" % tb if tb < ta else b"%d" % tb
                         return b"%d,%d" % (ta, tb - ta + 1)
-                    w(b"@@ -" + urange(first0, last0) + b" +" + urange(first1, last1) + b" @@")
+                    w(paint("where", b"@@ -" + urange(first0, last0) + b" +" + urange(first1, last1) + b" @@"))
                     if function is not None:
                         w(function_text(function))
                     w(b"\n")
@@ -1349,7 +1453,7 @@ def cmd_diff(argv):
                             if not (sbe and line == b"\n"):
                                 w(b"\t" if initial_tab else b" ")
                             w(text_of(line, None))
-                            w(b"\n" if line.endswith(b"\n") else b"\n\\ No newline at end of file\n")
+                            w(b"\n" if line.endswith(b"\n") else END)
                             i += 1
                             j += 1
                         else:
@@ -1367,7 +1471,7 @@ def cmd_diff(argv):
                     w(b"***************")
                     if function is not None:
                         w(function_text(function))
-                    w(b"\n*** " + crange(first0, last0) + b" ****\n")
+                    w(b"\n" + paint("where", b"*** " + crange(first0, last0) + b" ****") + b"\n")
                     if kinds & 1:
                         k = 0
                         for i in range(first0, last0 + 1):
@@ -1376,8 +1480,8 @@ def cmd_diff(argv):
                             flag = b" "
                             if k < len(hunk) and hunk[k][0] <= i:
                                 flag = b"!" if hunk[k][3] > 0 else b"-"
-                            emit(flag, a[i])
-                    w(b"--- " + crange(first1, last1) + b" ----\n")
+                            emit(flag, a[i], "old")
+                    w(paint("where", b"--- " + crange(first1, last1) + b" ----") + b"\n")
                     if kinds & 2:
                         k = 0
                         for i in range(first1, last1 + 1):
@@ -1386,7 +1490,7 @@ def cmd_diff(argv):
                             flag = b" "
                             if k < len(hunk) and hunk[k][1] <= i:
                                 flag = b"!" if hunk[k][2] > 0 else b"+"
-                            emit(flag, b[i])
+                            emit(flag, b[i], "new")
         else:
             def tab_to(frm, to):
                 if not expand_tabs:
@@ -1450,6 +1554,8 @@ def cmd_diff(argv):
                 return out_pos
 
             def sdiff_line(left, sep, right):
+                if colour and sep in "<>":
+                    w(b"\x1b[31m" if sep == "<" else b"\x1b[32m")
                 col = 0
                 newline = False
                 if left is not None:
@@ -1467,6 +1573,8 @@ def cmd_diff(argv):
                         half_line(right, col, half)
                 if newline:
                     w(b"\n")
+                if colour and sep in "<>":
+                    w(b"\x1b[0m")
 
             nxt = [0, 0]
 
@@ -1583,6 +1691,8 @@ def cmd_diff(argv):
         elif info[1]["same"] and no_diff_no_output:
             pass
         elif is_dir(0) and is_dir(1):
+            if style == "ifdef":
+                die("diff", "-D option not supported with directories")
             if parent and not recursive:
                 message(f"Common subdirectories: {paths[0]} and {paths[1]}\n")
             else:
@@ -1620,7 +1730,24 @@ def cmd_diff(argv):
         out.flush()
         return status
 
+    above = ([], [])    # the folders this one is in, by where each really is
+
     def diff_dirs(paths, info, top):
+        real = [None if info[f]["gone"] else os.path.realpath(paths[f]) for f in (0, 1)]
+        for f in (0, 1):
+            if real[f] is not None and real[f] in above[f]:
+                out.flush()
+                sys.stderr.write(f"diff: {paths[f]}: recursive directory loop\n")
+                return 2
+        for f in (0, 1):
+            above[f].append(real[f])
+        try:
+            return diff_listed(paths, info, top)
+        finally:
+            for f in (0, 1):
+                above[f].pop()
+
+    def diff_listed(paths, info, top):
         listing = []
         for f in (0, 1):
             if info[f]["gone"]:
@@ -1632,7 +1759,7 @@ def cmd_diff(argv):
                 perror(paths[f], e)
                 return 2
             listing.append(sorted(n for n in names if n != HIDDEN
-                                  and not any(r.match(os.fsencode(n)) for r in excludes)))
+                                  and not any(r.match(n) for r in excludes)))
         if starting_file and top:
             listing = [[n for n in names if n >= starting_file] for names in listing]
         status, i, j = 0, 0, 0
@@ -1667,120 +1794,313 @@ def cmd_diff(argv):
 
 # ---------------------------------------------------------------- tree
 def cmd_tree(argv):
-    """tree 2.1: -a, -d, -L, -I, --dirsfirst and --noreport, drawn and counted as tree 2.1 does.
+    """usage: tree [options] [DIR]...
+ -a  hidden ones too      -d  folders only        -L N  N levels deep
+ -I PATTERN  not these    -P PATTERN  only these  --prune  nor empty folders
+ --gitignore  not what .gitignore names           --ignore-case
+ -f  whole paths          -i  no lines            -Q  names in quotes
+ -F  a / after folders    -C  colour              -l  into links to folders
+ -s  sizes  -h  in K, M   --du  of folders too    -p  modes   -D  dates
+ -r  backwards  -t  by date  -v  by version  -U  unsorted
+ --dirsfirst  --filesfirst  --sort name|size|version|mtime|none
+ -J  as JSON    -o FILE   --charset NAME    --noreport"""
+    # tree 2.x counts the directory it was asked to list — when it lists
+    # anything in it — and a symlink to a directory as a directory, without
+    # following it. Lines are drawn in UTF-8 unless the locale says otherwise
+    # (tree_utf8), and an unprintable name is escaped the way tree escapes it.
+    import functools
+    import json
+    import re
+    import time
 
-    tree 2.x counts the directory it was asked to list — when it lists
-    anything in it — and a symlink to a directory as a directory, without
-    following it. Lines are drawn in UTF-8 unless the locale says otherwise
-    (tree_utf8), and an unprintable name is escaped the way tree escapes it.
-    """
-    import fnmatch
-
-    show_all = dirs_only = dirs_first = noreport = False
-    level, ignore, roots, i = None, [], [], 0
-    supported = "Supported: -a -d -L LEVEL -I PATTERN --dirsfirst --noreport"
+    L = {"dirsfirst": (0, "dirsfirst"), "filesfirst": (0, "filesfirst"), "noreport": (0, "noreport"), "prune": (0, "prune"), "gitignore": (0, "gitignore"),
+         "ignore-case": (0, "ignore-case"), "du": (0, "du"), "si": (0, "si"), "sort": (1, "sort"), "charset": (1, "charset"), "timefmt": (1, "timefmt")}
+    options, roots, i = {}, [], 0
+    ignore, only = [], []
     while i < len(argv):
         a = argv[i]
+        i += 1
+        found = []
         if a == "--":
-            roots.extend(argv[i + 1 :])
+            roots.extend(argv[i:])
             break
-        if a in ("--dirsfirst", "--noreport"):
-            dirs_first, noreport = dirs_first or a == "--dirsfirst", noreport or a == "--noreport"
-        elif a.startswith("--"):
-            die("tree", f"unsupported option '{a}'. {supported}")
+        if a.startswith("--"):
+            name, eq, value = a[2:].partition("=")
+            has, key = L.get(name, (0, None))
+            if key is None or (eq and not has):
+                die("tree", f"unsupported option '{a}'. 'tree --help' lists the ones here")
+            if has and not eq:
+                value = argv[i] if i < len(argv) else die("tree", f"missing argument to {a}", 1)
+                i += 1
+            found.append((key, value))
         elif a.startswith("-") and a != "-":
-            for f in a[1:]:
-                if f == "a":
-                    show_all = True
-                elif f == "d":
-                    dirs_only = True
-                elif f in "LI":
-                    # tree takes an option's argument from the next word, never the same one.
-                    i += 1
+            letters = a[1:]
+            while letters:
+                f, letters = letters[0], letters[1:]
+                value = ""
+                if f == "L" and letters[:1].isdigit():    # -L2, since tree 2.3
+                    value, letters = letters, ""
+                elif f in "LIPo":
+                    # The next word, never the rest of this one.
                     value = argv[i] if i < len(argv) else ""
-                    if f == "L":
-                        if not value.isdigit() or int(value) < 1:
-                            sys.stderr.write("tree: Invalid level, must be greater than 0.\n")
-                            return 1
-                        level = int(value)
-                    else:
-                        ignore.extend(value.split("|"))
-                else:
-                    die("tree", f"unsupported option '-{f}'. {supported}")
+                    i += 1
+                elif f not in "adfiQFCnlsphDrtvUJNxqS":
+                    die("tree", f"unsupported option '-{f}'. 'tree --help' lists the ones here")
+                found.append((f, value))
         else:
             roots.append(a)
-        i += 1
+        for key, value in found:
+            if key == "L" and (not value.isdigit() or int(value) < 1):
+                sys.stderr.write("tree: Invalid level, must be greater than 0.\n")
+                return 1
+            if key in "IP":
+                (ignore if key == "I" else only).extend(value.split("|"))
+            if key in ("t", "v", "U"):
+                key, value = "sort", {"t": "mtime", "v": "version", "U": "none"}[key]
+            if key == "sort" and value not in ("name", "size", "version", "mtime", "none"):
+                die("tree", f"sort type '{value}' not valid, should be one of: name, size, version, mtime, none", 1)
+            options[key] = value if value else True
 
-    utf8 = tree_utf8()
-    tee, elbow, pipe, gap = ("├── ", "└── ", "│   ", "    ") if utf8 else ("|-- ", "`-- ", "|   ", "    ")
+    on = options.get
+    level = int(on("L")) if on("L") else None
+    plain = tree_utf8()    # how names are written is the locale's, and only the lines the charset's
+    utf8 = on("charset").lower().replace("-", "") == "utf8" if on("charset") else plain
+    tee, elbow, pipe, gap = ("├── ", "└── ", "│\u00a0\u00a0 ", "    ") if utf8 else ("|-- ", "`-- ", "|   ", "    ")
+    sized = on("s") or on("h") or on("si") or on("du")
+    colour = on("C") and not on("n")
+    case = re.IGNORECASE if on("ignore-case") else 0
     files = dirs = 0
 
-    def listing(path):
-        names = os.listdir(path)
-        if not show_all:
-            names = [n for n in names if not n.startswith(".")]
-        if ignore:
-            names = [n for n in names if not any(fnmatch.fnmatchcase(n, p) for p in ignore)]
+    def matches(name, is_dir, patterns):
+        # A byte at a time, as tree does; and a pattern ending in / is for folders.
+        import fnmatch
+
+        raw = os.fsencode(name).decode("latin-1")
+        return any(re.match(fnmatch.translate(os.fsencode(p.rstrip("/")).decode("latin-1")), raw, case) for p in patterns if is_dir or not p.endswith("/"))
+
+    def gitignored(path):
+        """What path/.gitignore says: (does it un-ignore, only folders, the pattern) for each line."""
+        try:
+            with open(os.path.join(path, ".gitignore"), encoding="utf-8", errors="surrogateescape") as f:
+                lines = f.read().splitlines()
+        except OSError:
+            return []
+        rules = []
+        for line in lines:
+            line = re.sub(r"(?<!\\) +$", "", line)
+            if not line or line.startswith("#"):
+                continue
+            back, line = line.startswith("!"), line.removeprefix("!")
+            folder, line = line.endswith("/"), line.rstrip("/")
+            line = line.lstrip("/") if "/" in line else "**/" + line
+            parts = [_fnmatch_re(part, pathname=True).pattern[:-2] for part in re.split(r"\*\*/|/\*\*$", line)]
+            tail = "/.*" if line.endswith("/**") else ""
+            rules.append((back, folder, re.compile("(?:.*/)?".join(parts[:-1] if tail else parts) + tail + r"\Z", re.DOTALL)))
+        return rules
+
+    def ignored(full, is_dir, rules):
+        # The last line that matches decides, the innermost file's last.
+        for base, lines in reversed(rules):
+            at = os.path.relpath(full, base)
+            for back, folder, rx in reversed(lines):
+                if (is_dir or not folder) and rx.match(at):
+                    return not back
+        return False
+
+    def by_version(a, b):
+        # glibc's strverscmp: numbers as numbers, and those with a leading zero before them.
+        at = 0
+        while at < min(len(a), len(b)) and a[at] == b[at]:
+            at += 1
+        start = at
+        while start and a[start - 1].isdigit():
+            start -= 1
+        runs = [re.match(r"\d*", name[start:])[0] for name in (a, b)]
+        if all(runs) and any(run[0] == "0" for run in runs):
+            runs = [run if run.strip("0") else run + "~" for run in runs]
+        elif all(runs):
+            runs = [int(run) for run in runs]
+        if not all(runs) or runs[0] == runs[1]:
+            runs = [os.fsencode(a), os.fsencode(b)]
+        return (runs[0] > runs[1]) - (runs[0] < runs[1])
+
+    def read(path, depth, rules):
+        """The entries of a folder, each with those inside it, or None if it cannot be opened."""
+        try:
+            names = os.listdir(path)
+        except OSError:
+            return None
+        if on("gitignore"):
+            rules = [*rules, (path, gitignored(path))]
         entries = []
-        for n in sorted(names, key=os.fsencode):
-            full = os.path.join(path, n)
-            entries.append((n, full, os.path.islink(full), os.path.isdir(full)))
-        if dirs_only:
-            entries = [e for e in entries if e[3]]
-        if dirs_first:
-            entries.sort(key=lambda e: not e[3])
+        for name in names if on("sort") == "none" else sorted(names, key=os.fsencode):
+            if name == ".ajar" or (name.startswith(".") and not on("a")):
+                continue    # .ajar is the page's own notes; find leaves it out the same way
+            full = os.path.join(path, name)
+            is_link, is_dir = os.path.islink(full), os.path.isdir(full)
+            if (on("d") and not is_dir) or matches(name, is_dir, ignore) or (only and (is_link or not is_dir) and not matches(name, is_dir, only)):
+                continue
+            if on("gitignore") and (name == ".git" or ignored(full, is_dir and not is_link, rules)):
+                continue
+            entry = {"name": name, "full": full, "st": os.lstat(full), "link": os.readlink(full) if is_link else None, "dir": is_dir, "inside": [], "note": ""}
+            if is_dir and is_link and on("l"):
+                if os.path.realpath(full) in seen:
+                    entry["note"] = "  [recursive, not followed]"
+                    is_dir = False
+            elif is_link:
+                is_dir = False
+            if is_dir and (level is None or depth < level):
+                seen.add(os.path.realpath(full))
+                entry["inside"] = read(full, depth + 1, rules)
+                if entry["inside"] is None:
+                    entry["inside"], entry["note"] = [], "  [error opening dir]"
+            if on("prune") and not on("d") and is_dir and not entry["inside"]:
+                continue
+            entry["size"] = entry["st"].st_size + (sum(e["size"] for e in entry["inside"]) if on("du") else 0)
+            entries.append(entry)
+        if on("sort") in ("mtime", "size", "version"):
+            entries.sort(key={"mtime": lambda e: int(e["st"].st_mtime), "size": lambda e: -e["size"],
+                              "version": lambda e: functools.cmp_to_key(by_version)(e["name"])}[on("sort")])
+        if on("r"):
+            entries.reverse()
+        if on("dirsfirst") or on("filesfirst"):
+            entries.sort(key=lambda e: e["dir"] == bool(on("filesfirst")))
         return entries
 
-    out = []
+    def human(size):
+        base, units, k = 1000 if on("si") else 1024, " kMGTPE" if on("si") else " KMGTPE", 0
+        while size >= base:
+            size, k = size / base, k + 1
+        return f"{size:4d}" if not k else f"{size:3.0f}{units[k]}" if size >= 10 else f"{size:3.1f}{units[k]}"
 
-    def walk(entries, prefix, depth):
-        nonlocal files, dirs
-        for index, (name, full, is_link, is_dir) in enumerate(entries):
+    def date(st):
+        # Dates away from now by more than half a year have the year instead of the time.
+        fmt = on("timefmt") or ("%b %e %H:%M" if -1 < time.time() - st.st_mtime < 15778476 else "%b %e  %Y")
+        return time.strftime(fmt.replace("%e", f"{time.localtime(st.st_mtime).tm_mday:2d}"), time.localtime(st.st_mtime))
+
+    def details(entry):
+        """What -p, -s and -D say of it, in brackets before its name."""
+        said = [stat.filemode(entry["st"].st_mode)] if on("p") else []
+        if sized:
+            said.append(human(entry["size"]) if on("h") or on("si") else f"{entry['size']:11d}")
+        if on("D"):
+            said.append(date(entry["st"]))
+        return f"[{' '.join(said)}]  " if said else ""
+
+    def painted(text, st, orphan=False):
+        if not colour:
+            return text
+        if st is None:
+            return f"\x1b[00m{text}\x1b[0m"
+        return f"\x1b[{tree_colour(text, st, orphan)}m{text}\x1b[0m"
+
+    def mark(st):
+        kind = stat.S_IFMT(st.st_mode) if on("F") and st else 0
+        return {stat.S_IFDIR: "/", stat.S_IFIFO: "|", stat.S_IFSOCK: "="}.get(kind, "*" if kind == stat.S_IFREG and st.st_mode & 0o111 else "")
+
+    def named(entry):
+        text = entry["full"].rstrip("/") or "/" if on("f") else entry["name"]
+        text = text if on("N") else tree_name(text, plain)
+        quoted = (lambda t: f'"{t}"') if on("Q") else (lambda t: t)
+        if entry["link"] is None:
+            return details(entry) + painted(quoted(text), entry["st"]) + mark(entry["st"]) + entry["note"]
+        try:
+            target = os.stat(entry["full"])
+        except OSError:
+            target = None
+        return (details(entry) + painted(quoted(text), entry["st"], target is None) + " -> "
+                + painted(quoted(tree_name(entry["link"], plain)), target) + mark(target) + entry["note"])
+
+    def draw(entries, prefix):
+        for index, entry in enumerate(entries):
             last = index == len(entries) - 1
-            line = prefix + (elbow if last else tee) + tree_name(name, utf8)
-            if is_dir:
-                dirs += 1
-            else:
-                files += 1
-            if is_link:
-                out.append(f"{line} -> {tree_name(os.readlink(full), utf8)}")
-                continue
-            if not is_dir or (level is not None and depth >= level):
-                out.append(line)
-                continue
-            try:
-                inner = listing(full)
-            except OSError:
-                out.append(line + "  [error opening dir]")
-                continue
-            out.append(line)
-            walk(inner, prefix + (gap if last else pipe), depth + 1)
+            out.append(("" if on("i") else prefix + (elbow if last else tee)) + named(entry))
+            draw(entry["inside"], prefix + (gap if last else pipe))
 
-    status = 0
+    def as_json(entry, indent):
+        st = entry["st"]
+        kind = {stat.S_IFDIR: "directory", stat.S_IFLNK: "link", stat.S_IFIFO: "fifo", stat.S_IFSOCK: "socket"}.get(stat.S_IFMT(st.st_mode), "file")
+        fields = {"type": kind, "name": entry["full"] if on("f") else entry["name"]}
+        if entry["link"] is not None:
+            fields["target"] = entry["link"]
+        if on("p"):
+            fields.update(mode=f"{stat.S_IMODE(st.st_mode):04o}", prot=stat.filemode(st.st_mode))
+        if sized:
+            fields["size"] = entry["size"]
+        if on("D"):
+            fields["time"] = date(st)
+        if "error" in entry["note"]:
+            fields["error"] = "opening dir"
+        line, new = json.dumps(fields, ensure_ascii=False, separators=(",", ":")), "" if on("i") else "\n"
+        if entry["inside"]:
+            inside = f",{new}".join(as_json(e, indent + 1) for e in entry["inside"])
+            line = f'{line[:-1]},"contents":[{new}{inside}{new}{"" if on("i") else "  " * indent}]}}'
+        return ("" if on("i") else "  " * indent) + line
+
+    def count(entries):
+        nonlocal files, dirs
+        for entry in entries:
+            dirs += entry["dir"]
+            files += not entry["dir"]
+            count(entry["inside"])
+
+    out, trees, total, status = [], [], 0, 0
     for root in roots or ["."]:
-        shown = tree_name(root, utf8)
-        if os.path.isdir(root):
-            try:
-                entries = listing(root)
-            except OSError:
-                out.append(f"{shown}  [error opening dir]")
-                status = 2
-                continue
-            out.append(shown)
-            dirs += 1 if entries else 0
-            walk(entries, "", 1)
+        seen = {os.path.realpath(root)}
+        entries = read(root, 1, []) if os.path.isdir(root) else None
+        there = os.path.lexists(root)
+        entry = {"name": root, "full": root, "st": os.stat(root) if os.path.exists(root) else os.lstat(root) if there else os.stat_result((0,) * 10),
+                 "link": None, "dir": True, "inside": entries or [], "note": "  [error opening dir]" if entries is None else ""}
+        entry["size"] = entry["st"].st_size + (sum(e["size"] for e in entry["inside"]) if on("du") else 0)
+        total += entry["size"]
+        dirs += 1 if entries else 0
+        files += entries is None and there and not os.path.isdir(root)
+        status = 2 if entries is None and (not there or os.path.isdir(root)) else status
+        count(entry["inside"])
+        if on("J"):
+            trees.append(as_json(entry, 1))
         else:
-            out.append(f"{shown}  [error opening dir]")
-            if os.path.lexists(root):
-                files += 1
-            else:
-                status = 2
-    if not noreport:
-        out.append("")
-        report = f"{dirs} director{'y' if dirs == 1 else 'ies'}"
-        out.append(report if dirs_only else f"{report}, {files} file{'' if files == 1 else 's'}")
-    sys.stdout.buffer.write(("\n".join(out) + "\n").encode("utf-8", "surrogateescape"))
+            out.append(named(entry) if there else tree_name(root, plain) + entry["note"])
+            draw(entry["inside"], "")
+    if on("J"):
+        report = {"type": "report", **({"size": total} if on("du") else {}), "directories": dirs, **({} if on("d") else {"files": files})}
+        new, last = ("", "") if on("i") else ("\n", "  ")
+        text = f"[{new}{f',{new}'.join(trees)}" + ("" if on("noreport") else f"{new},{new}{last}{json.dumps(report, separators=(',', ':'))}") + f"{new}]\n"
+    else:
+        if not on("noreport"):
+            out.append("")
+            used = "" if not on("du") else f"{human(total)} used in " if on("h") or on("si") else f" {total:11d} bytes used in "
+            report = f"{used}{dirs} director{'y' if dirs == 1 else 'ies'}"
+            out.append(report if on("d") else f"{report}, {files} file{'' if files == 1 else 's'}")
+        text = "\n".join(out) + "\n"
+    text = text.encode("utf-8", "surrogateescape")
+    if on("o"):
+        try:
+            with open(on("o"), "wb") as f:
+                f.write(text)
+        except OSError as e:
+            die("tree", f"invalid filename '{on('o')}': {e.strerror}", 1)
+    else:
+        sys.stdout.buffer.write(text)
     return status
+
+
+def tree_colour(name, st, orphan):
+    """The colour tree gives it when nothing in the environment says."""
+    kind = stat.S_IFMT(st.st_mode)
+    if orphan:
+        return "40;31;01"
+    if kind != stat.S_IFREG:
+        return {stat.S_IFDIR: "01;34", stat.S_IFLNK: "01;36", stat.S_IFIFO: "40;33", stat.S_IFSOCK: "01;35"}.get(kind, "40;33;01")
+    if st.st_mode & 0o111:
+        return "01;32"
+    ending = name.strip('"').rsplit(".", 1)[-1].lower() if "." in name else ""
+    if ending in ("bat", "btm", "cmd", "com", "dll", "exe"):
+        return "01;32"
+    if ending in ("arj", "bz2", "deb", "gz", "lzh", "rpm", "tar", "taz", "tb2", "tbz2", "tbz", "tgz", "tz2", "z", "zip", "zoo"):
+        return "01;31"
+    return "01;35" if ending in ("asf", "avi", "bmp", "flac", "gif", "jpg", "jpeg", "m2a", "m2v", "mov", "mp3", "mpeg", "mpg", "ogg", "ppm", "rm", "tga", "tif", "wav",
+                                 "wmv", "xbm", "xpm") else "00"
 
 
 def tree_utf8():
@@ -1831,8 +2151,10 @@ def tree_name(name, utf8):
 
 
 # ------------------------------------------------------- sha256sum / md5sum
-def cmd_sum(argv, algorithm):
+def cmd_sum(argv, algorithm, tool=None):
     """GNU md5sum / sha1sum / sha256sum: -b, -t, --tag, and -c with its reports.
+    `tool` is another's name for it, `shasum`, which reads which sum a list
+    has from how long its digests are.
 
     A file that cannot be read is reported and the rest are still hashed. A
     name with a backslash, newline or CR in it is escaped and its line marked
@@ -1840,9 +2162,9 @@ def cmd_sum(argv, algorithm):
     -c reads the binary marker, the BSD-style --tag lines and upper-case hex,
     and ends with GNU's warnings about what did not match.
     """
-    tool = f"{algorithm}sum"
-    tag_name = {"md5": "MD5", "sha1": "SHA1", "sha256": "SHA256"}[algorithm]
-    width = hashlib.new(algorithm).digest_size * 2
+    any_width, tool = tool is not None, tool or f"{algorithm}sum"
+    tag_name = algorithm.upper()
+    WIDTHS = {32: "md5", 40: "sha1", 56: "sha224", 64: "sha256", 96: "sha384", 128: "sha512"}
     check = binary = tag = quiet = status_only = strict = warn = ignore_missing = zero = False
     files, only_files = [], False
     longs = {"--check": "c", "--binary": "b", "--text": "t", "--warn": "w", "--tag": "T", "--quiet": "Q",
@@ -1881,7 +2203,7 @@ def cmd_sum(argv, algorithm):
     if check and zero:
         die(tool, "-z with -c is not supported here")
 
-    def digest_of(name):
+    def digest_of(name, algorithm=algorithm):
         h = hashlib.new(algorithm)
         if name == "-":
             h.update(sys.stdin.buffer.read())
@@ -1916,10 +2238,14 @@ def cmd_sum(argv, algorithm):
     def parse(line):
         mark = line.startswith("\\")
         body = line[1:] if mark else line
-        target = None
+        target, width = None, 0
+        digits = len(body) - len(body.lstrip("0123456789abcdefABCDEF"))
+        if digits in WIDTHS and (any_width or WIDTHS[digits] == algorithm):
+            width = digits
         if body.startswith(tag_name + " (") and ") = " in body:
             target, _, want = body[len(tag_name) + 2 :].rpartition(") = ")
-        elif len(body) > width and body[width] in " \t":
+            width = hashlib.new(algorithm).digest_size * 2
+        elif width and len(body) > width and body[width] in " \t":
             want, target = body[:width], body[width + 1 :]
             if target[:1] in (" ", "*"):
                 target = target[1:]
@@ -1974,7 +2300,7 @@ def cmd_sum(argv, algorithm):
             want, target = parsed
             mark, shown = escaped(target)
             try:
-                got = digest_of(target)
+                got = digest_of(target, WIDTHS[len(want)])
             except FileNotFoundError as e:
                 if ignore_missing:
                     continue
@@ -2026,63 +2352,68 @@ def cmd_sum(argv, algorithm):
 # links counted once, and with more than one argument anything already
 # counted skipped — which is why `du -s dir dir/sub` prints one line.
 def cmd_du(argv):
-    summarise, all_files, total, null, max_depth, unit, paths = False, False, False, False, None, 1024, []
-    separate, one_fs = False, False
-    supported = "Supported: -s -a -c -h -k -m -b -0 -S -x -d N --apparent-size"
-    longs = {"--summarize": "s", "--all": "a", "--total": "c", "--human-readable": "h", "--bytes": "b",
-             "--null": "0", "--separate-dirs": "S", "--one-file-system": "x", "--apparent-size": ""}
-    i = 0
-    while i < len(argv):
-        a = argv[i]
-        if a == "--":
-            paths.extend(argv[i + 1 :])
-            break
-        if not a.startswith("-") or a == "-":
-            paths.append(a)
-            i += 1
-            continue
-        if a.startswith("--"):
-            key, eq, value = a.partition("=")
-            if key == "--max-depth":
-                if not eq:
-                    i += 1
-                    value = argv[i] if i < len(argv) else ""
-                flags = "d"
-            elif key in longs and not eq:
-                flags = longs[key]
-            else:
-                die("du", f"unsupported option '{a}'. {supported}")
-        else:
-            flags = a[1:]
-        for j, flag in enumerate(flags):
-            if flag == "s":
-                summarise = True
-            elif flag == "a":
-                all_files = True
-            elif flag == "c":
-                total = True
-            elif flag == "0":
-                null = True
-            elif flag == "S":
-                separate = True
-            elif flag == "x":
-                one_fs = True
-            elif flag in "hkmb":
-                unit = {"h": None, "k": 1024, "m": 1024 * 1024, "b": 1}[flag]
-            elif flag == "d":
-                if not a.startswith("--"):
-                    value = flags[j + 1 :]
-                    if not value:
-                        i += 1
-                        value = argv[i] if i < len(argv) else ""
-                if not value.isdigit():
-                    sys.stderr.write(f"du: invalid maximum depth '{value}'\nTry 'du --help' for more information.\n")
-                    return 1
-                max_depth = int(value)
-                break
-            else:
-                die("du", f"unsupported option '-{flag}'. {supported}")
-        i += 1
+    """usage: du [options] [FILE]...
+ -s  one line for each FILE     -a  files as well as folders   -c  and a total
+ -d N, --max-depth=N            no deeper than N               -S  folders without those in them
+ -h, --si, -k, -m, -b, -B SIZE  the unit      -0  NUL after each line
+ -t N, --threshold=N            only those of N or more, or of -N less
+ --exclude=PATTERN  -X FILE     --files0-from=FILE   --time   -x
+ -L  what links lead to; -D, -H those named here only
+Sizes are of what is in the files, there being no blocks here."""
+    import re
+    import time
+
+    L = {"summarize": (0, "s"), "all": (0, "a"), "total": (0, "c"), "human-readable": (0, "h"), "bytes": (0, "b"), "null": (0, "0"), "separate-dirs": (0, "S"),
+         "one-file-system": (0, "x"), "apparent-size": (0, ""), "max-depth": (1, "d"), "block-size": (1, "B"), "si": (0, "si"), "threshold": (1, "t"),
+         "exclude": (1, "exclude"), "exclude-from": (1, "X"), "dereference": (0, "L"), "dereference-args": (0, "D"), "no-dereference": (0, "P"), "time": (2, "time"),
+         "files0-from": (1, "files0"), "count-links": (0, "l")}
+    options, paths, _ = _getopt_long("du", argv, "sachkmb0SxlLPDHd:t:B:X:", L, code=1, prefix_try=False)
+    given = {key: value if value is not None else True for key, value in options}
+    summarise, all_files = "s" in given, "a" in given
+    max_depth, unit, letter, threshold, excludes = None, 1024, "", None, []
+
+    def size_of(text):
+        """SIZE as GNU takes one, and the letter shown after a number in it: K is 1024 and shown, 1K not."""
+        m = re.fullmatch(r"(\d*)([bcwkKMGTPE]?)(iB|B)?", text)
+        if not m or not text or (m[1] and not int(m[1])):
+            return None, ""
+        power = " KMGTPE".find(m[2].upper()) if m[2] not in ("b", "c", "w", "") else 0
+        plain = {"b": 512, "w": 2}.get(m[2], 1)
+        shown = "" if m[1] else m[2].upper() + (m[3] or "") if m[3] != "B" else ("k" if m[2] in "kK" else m[2]) + "B"
+        return int(m[1] or 1) * plain * (1000 if m[3] == "B" else 1024) ** power, shown
+
+    for key, value in options:
+        if key in ("h", "si"):
+            unit, letter = None, key
+        elif key in ("k", "m", "b"):
+            unit, letter = {"k": 1024, "m": 1024 ** 2, "b": 1}[key], ""
+        elif key == "B" and value in ("human-readable", "si"):
+            unit, letter = None, value
+        elif key == "B":
+            unit, letter = size_of(value)
+            if unit is None:
+                die("du", f"invalid --block-size argument '{value}'", 1)
+        elif key == "t":
+            threshold = size_of(value.lstrip("-"))[0]
+            if threshold is None or value == "-0":
+                die("du", f"invalid --threshold argument '{value}'", 1)
+            threshold *= -1 if value.startswith("-") else 1
+        elif key == "d":
+            if not value.isdigit():
+                sys.stderr.write(f"du: invalid maximum depth '{value}'\nTry 'du --help' for more information.\n")
+                return 1
+            max_depth = int(value)
+        elif key == "exclude":
+            excludes.append(value)
+        elif key == "X":
+            try:
+                with open(value, encoding="utf-8", errors="surrogateescape") as f:
+                    excludes += [line for line in f.read().split("\n") if line]
+            except OSError as e:
+                die("du", f"{value}: {e.strerror}", 1)
+        elif key == "time" and value not in (None, "mtime", "modification"):
+            die("du", f"--time={value} is not supported here: only the time of the last change", 1)
+    excludes = [_fnmatch_re(pattern) for pattern in excludes]
     if summarise and all_files:
         sys.stderr.write("du: cannot both summarize and show all entries\nTry 'du --help' for more information.\n")
         return 1
@@ -2093,74 +2424,110 @@ def cmd_du(argv):
         if max_depth == 0:
             sys.stderr.write("du: warning: summarizing is the same as using --max-depth=0\n")
         max_depth = 0
-    paths = paths or ["."]
-    hash_all = len(paths) > 1
-    seen, status, grand = set(), 0, 0
-    end = "\0" if null else "\n"
+    if "files0" in given:
+        if paths:
+            die("du", f"extra operand '{paths[0]}'\nfile operands cannot be combined with --files0-from", 1)
+        try:
+            if given["files0"] == "-":
+                raw = sys.stdin.buffer.read()
+            else:
+                with open(given["files0"], "rb") as f:
+                    raw = f.read()
+        except OSError as e:
+            die("du", f"cannot open '{given['files0']}' for reading: {e.strerror}", 1)
+        paths = [os.fsdecode(name) for name in raw.split(b"\0") if name]
+    else:
+        paths = paths or ["."]
+    hash_all = len(paths) > 1 and "l" not in given
+    seen, above, status, grand = set(), [], 0, [0, 0]
+    end = "\0" if "0" in given else "\n"
+    look = os.stat if "L" in given else os.lstat
 
-    def show(size, name):
-        amount = du_human(size) if unit is None else str(-(-size // unit))
-        sys.stdout.write(f"{amount}\t{name}{end}")
+    def show(size, when, name):
+        if threshold is not None and (size < threshold if threshold > 0 else size > -threshold):
+            return
+        amount = du_human(size, letter == "si") if unit is None else f"{-(-size // unit)}{letter}"
+        date = time.strftime("%Y-%m-%d %H:%M", time.localtime(when)) + "\t" if "time" in given else ""
+        sys.stdout.write(f"{amount}\t{date}{name}{end}")
+
+    def excluded(path):
+        # The whole of it, or from any / on, as GNU matches --exclude.
+        return any(rx.match(path[at:]) for rx in excludes for at in (0, *(k + 1 for k, c in enumerate(path) if c == "/")))
 
     def visit(path, st, depth, device):
-        nonlocal status, grand
+        nonlocal status
         is_dir = stat.S_ISDIR(st.st_mode)
-        if hash_all or (not is_dir and st.st_nlink > 1):
+        if hash_all or (not is_dir and st.st_nlink > 1 and "l" not in given):
             key = (st.st_dev, st.st_ino)
             if key in seen:
-                return 0
+                return 0, 0
             seen.add(key)
         size = st.st_size if stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode) else 0
-        grand += size
+        when = st.st_mtime
+        grand[:] = grand[0] + size, max(grand[1], when)
         if is_dir:
+            real = os.path.realpath(path)
+            if real in above:    # -L, and a link to a folder this is in
+                return 0, 0
+            above.append(real)
             try:
-                names = [entry.name for entry in os.scandir(path)]
+                names = [entry.name for entry in os.scandir(path) if entry.name != ".ajar"]    # the page's own notes, as find has it
             except OSError as e:
                 sys.stderr.write(f"du: cannot read directory '{path}': {e.strerror}\n")
                 status, names = 1, []
             for name in names:
                 child = os.path.join(path, name)
+                if excludes and excluded(child):
+                    continue
                 try:
-                    child_st = os.lstat(child)
+                    child_st = look(child)
                 except OSError as e:
-                    sys.stderr.write(f"du: cannot access '{child}': {e.strerror}\n")
-                    status = 1
+                    if os.path.islink(child):
+                        child_st = os.lstat(child)
+                    else:
+                        sys.stderr.write(f"du: cannot access '{child}': {e.strerror}\n")
+                        status = 1
+                        continue
+                if "x" in given and child_st.st_dev != device:
                     continue
-                if one_fs and child_st.st_dev != device:
-                    continue
-                inner = visit(child, child_st, depth + 1, device)
-                size += 0 if separate and stat.S_ISDIR(child_st.st_mode) else inner
+                inner, latest = visit(child, child_st, depth + 1, device)
+                size += 0 if "S" in given and stat.S_ISDIR(child_st.st_mode) else inner
+                when = max(when, latest)
+            above.pop()
         if (is_dir or all_files or depth == 0) and (max_depth is None or depth <= max_depth):
-            show(size, path)
-        return size
+            show(size, when, path)
+        return size, when
 
     for path in paths:
+        if excludes and excluded(path):
+            continue
         try:
-            st = os.lstat(path)
+            st = os.stat(path) if {"L", "D", "H"} & given.keys() else os.lstat(path)
         except OSError as e:
             sys.stderr.write(f"du: cannot access '{path}': {e.strerror}\n")
             status = 1
             continue
         visit(path, st, 0, st.st_dev)
-    if total:
-        show(grand, "total")
+    if "c" in given:
+        show(*grand, "total")
     return status
 
 
-def du_human(size):
-    """GNU's -h: powers of 1024, one decimal below 10, and always rounded up."""
-    if size < 1024:
+def du_human(size, si=False):
+    """GNU's -h: powers of 1024, one decimal below 10, and always rounded up. --si: of 1000."""
+    base = 1000 if si else 1024
+    if size < base:
         return str(size)
-    units, power, exponent = "KMGTPEZYRQ", 1024, 1
-    while exponent < len(units) and size >= power * 1024:
-        power, exponent = power * 1024, exponent + 1
+    units, power, exponent = "kMGTPEZYRQ" if si else "KMGTPEZYRQ", base, 1
+    while exponent < len(units) and size >= power * base:
+        power, exponent = power * base, exponent + 1
     if size * 10 < power * 100:
         tenths = -(-size * 10 // power)
         if tenths < 100:
             return f"{tenths // 10}.{tenths % 10}{units[exponent - 1]}"
         return f"10{units[exponent - 1]}"
     whole = -(-size // power)
-    if whole >= 1024 and exponent < len(units):
+    if whole >= base and exponent < len(units):
         return f"1.0{units[exponent]}"
     return f"{whole}{units[exponent - 1]}"
 
@@ -2203,12 +2570,15 @@ def shell_quote(name):
 
 
 def cmd_stat(argv):
-    """GNU stat on files: its default layout, -c, --printf, -t and -L, and its %-directives.
+    """usage: stat [-L] [-t] [-c FORMAT | --printf=FORMAT] FILE...
 
-    Without -L it describes a symlink rather than what the link points to, as
-    stat does. Python's stat has no birth time, so %w is '-' and %W is 0 —
-    what GNU prints where a system keeps none.
+    FORMAT is of %n name, %s size, %F type, %a and %A mode, %Y and %y when it was last changed, and the rest.
     """
+    # GNU stat on files: its default layout, -c, --printf, -t and -L, and its %-directives.
+    #
+    # Without -L it describes a symlink rather than what the link points to, as
+    # stat does. Python's stat has no birth time, so %w is '-' and %W is 0 —
+    # what GNU prints where a system keeps none.
     fmt, printf, terse, follow, files = None, False, False, False, []
 
     def usage_error(message):
@@ -2471,15 +2841,21 @@ def stat_type(st):
 
 # ---------------------------------------------------------------- split
 def cmd_split(argv):
-    """GNU split: -l, -b, -C and -n in all its forms, on bytes.
+    """usage: split [-l LINES | -b SIZE | -C SIZE | -n CHUNKS] [-a N] [-d | -x] [FILE [PREFIX]]
 
-    Read and written as bytes: a CR, or a byte that is not UTF-8, is data like
-    any other. The chunking is GNU's own code ported — split.c's
-    bytes_split, line_bytes_split, lines_chunk_split and lines_rr — so the
-    pieces come out the sizes GNU makes them, empty ones included. With no -a
-    the suffixes widen as GNU's do: after xyz comes xzaaa.
+    xaa, xab and so on, of 1,000 lines each unless told, or PREFIXaa.
+    -n  so many pieces (l/N whole lines, r/N by turns)    -a  letters in a name    -d, -x  digits, hex digits
+    --additional-suffix=TEXT  --filter=COMMAND  -e  --verbose
     """
+    # GNU split: -l, -b, -C and -n in all its forms, on bytes.
+    #
+    # Read and written as bytes: a CR, or a byte that is not UTF-8, is data like
+    # any other. The chunking is GNU's own code ported — split.c's
+    # bytes_split, line_bytes_split, lines_chunk_split and lines_rr — so the
+    # pieces come out the sizes GNU makes them, empty ones included. With no -a
+    # the suffixes widen as GNU's do: after xyz comes xzaaa.
     import re
+    import subprocess
 
     def fail(message, hint=False):
         sys.stderr.write(f"split: {message}\n" + ("Try 'split --help' for more information.\n" if hint else ""))
@@ -2505,6 +2881,7 @@ def cmd_split(argv):
 
     mode, amount, chunk = None, 1000, (0, 0)
     alphabet, width, width_given, extra, elide, verbose, sep = "abcdefghijklmnopqrstuvwxyz", 2, False, "", False, False, b"\n"
+    first, command = 0, None    # --numeric-suffixes=N, and --filter
     operands, i = [], 0
 
     def set_mode(new, value):
@@ -2526,7 +2903,7 @@ def cmd_split(argv):
         chunk = (int(k), n)
 
     longs = {"--bytes": "b", "--line-bytes": "C", "--lines": "l", "--number": "n", "--suffix-length": "a",
-             "--separator": "t", "--additional-suffix": "S"}
+             "--separator": "t", "--additional-suffix": "S", "--filter": "F"}
     while i < len(argv):
         a = argv[i]
         if a == "--":
@@ -2546,12 +2923,12 @@ def cmd_split(argv):
                         fail(f"option '{key}' requires an argument", hint=True)
                     value = argv[i]
                 pairs.append((longs[key], value))
-            elif key in ("--numeric-suffixes", "--hex-suffixes") and not eq:
-                pairs.append(("d" if key == "--numeric-suffixes" else "x", None))
+            elif key in ("--numeric-suffixes", "--hex-suffixes"):
+                pairs.append(("d" if key == "--numeric-suffixes" else "x", value if eq else None))
             elif key in ("--elide-empty-files", "--verbose", "--unbuffered") and not eq:
                 pairs.append(({"--elide-empty-files": "e", "--verbose": "V", "--unbuffered": "u"}[key], None))
             else:
-                die("split", f"unsupported option '{a}'. Supported: -l N -b SIZE -C SIZE -n CHUNKS -a N -d -x -e -t SEP -u --additional-suffix=SUF --verbose")
+                die("split", f"unsupported option '{a}'. Supported: -l N -b SIZE -C SIZE -n CHUNKS -a N -d -x -e -t SEP -u --numeric-suffixes=N --hex-suffixes=N --additional-suffix=SUF --filter=COMMAND --verbose")
         elif a[1:].isdigit():
             pairs.append(("l", a[1:]))  # the obsolete -NUM, which is -l NUM
         else:
@@ -2568,7 +2945,7 @@ def cmd_split(argv):
                     pairs.append((f, value))
                     break
                 if f not in "dexu":
-                    die("split", f"unsupported option '-{f}'. Supported: -l N -b SIZE -C SIZE -n CHUNKS -a N -d -x -e -t SEP -u --additional-suffix=SUF --verbose")
+                    die("split", f"unsupported option '-{f}'. Supported: -l N -b SIZE -C SIZE -n CHUNKS -a N -d -x -e -t SEP -u --numeric-suffixes=N --hex-suffixes=N --additional-suffix=SUF --filter=COMMAND --verbose")
                 pairs.append((f, None))
                 j += 1
         for f, value in pairs:
@@ -2584,10 +2961,14 @@ def cmd_split(argv):
                 if not value.isdigit():
                     fail(f"invalid suffix length: '{value}'")
                 width, width_given = (int(value), True) if int(value) else (2, False)
-            elif f == "d":
-                alphabet = "0123456789"
-            elif f == "x":
-                alphabet = "0123456789abcdef"
+            elif f in "dx":
+                alphabet = "0123456789" if f == "d" else "0123456789abcdef"
+                if value is not None:
+                    if not value or value.strip(alphabet):
+                        fail(f"'{value}': invalid start value for {'numerical' if f == 'd' else 'hexadecimal'} suffix", hint=True)
+                    first = int(value, len(alphabet))
+            elif f == "F":
+                command = value
             elif f == "e":
                 elide = True
             elif f == "V":
@@ -2610,9 +2991,12 @@ def cmd_split(argv):
     prefix = operands[1] if len(operands) > 1 else "x"
     mode = mode or "lines"
 
-    auto = not width_given and mode in ("lines", "bytes", "linebytes")
+    if command is not None and (chunk[0] or verbose):
+        fail("--filter does not process a chunk extracted to standard output" if chunk[0] else "--filter with --verbose is not supported here", hint=bool(chunk[0]))
+    # Counted from a number of your own, the suffixes keep to the width it has.
+    auto = not width_given and not first and mode in ("lines", "bytes", "linebytes")
     if mode in ("chunks", "linechunks", "rr"):
-        needed, last = 1, chunk[1] - 1
+        needed, last = 1, chunk[1] - 1 + (first if first < chunk[1] else 0)
         while last >= len(alphabet):
             needed, last = needed + 1, last // len(alphabet)
         if width_given and width < needed:
@@ -2626,7 +3010,7 @@ def cmd_split(argv):
         size, head = width, ""
         while True:
             count = (len(alphabet) - 1) * len(alphabet) ** (size - 1) if auto and size else len(alphabet) ** size
-            for k in range(count):
+            for k in range(first, count):
                 digits = []
                 for _ in range(size):
                     k, d = divmod(k, len(alphabet))
@@ -2650,9 +3034,32 @@ def cmd_split(argv):
     generated = names()
     current = [None]
 
-    def open_next():
-        name = next(generated)
-        return open_next_named(name, here, verbose)
+    def open_next(name=None):
+        name = name or next(generated)
+        return open_next_named(name, here, verbose) if command is None else Filter(name)
+
+    class Filter:
+        """What --filter's command reads, with the file's name in $FILE; one at a time, as split runs them."""
+
+        def __init__(self, name):
+            sys.stdout.flush()
+            self.run = subprocess.Popen(["bash", "-c", command], stdin=subprocess.PIPE, env={**os.environ, "FILE": name})
+            self.name = name
+
+        def write(self, piece):
+            try:
+                self.run.stdin.write(piece)
+            except BrokenPipeError:
+                pass
+
+        def close(self):
+            try:
+                self.run.stdin.close()
+            except BrokenPipeError:
+                pass
+            if self.run.wait():
+                sys.stderr.write(f"split: with FILE={self.name}, exit {self.run.returncode} from command: {command}\n")
+                raise SystemExit(self.run.returncode)
 
     def cwrite(new, piece):
         # split.c's cwrite(): a new file when asked for one (unless -e and it
@@ -2698,11 +3105,11 @@ def cmd_split(argv):
             for index, row in enumerate(rows):
                 which = index % n
                 if which not in outputs:
-                    outputs[which] = open_next_named(files[which], here, verbose)
+                    outputs[which] = open_next(files[which])
                 outputs[which].write(row)
             for which in range(n):
                 if which not in outputs and not elide:
-                    outputs[which] = open_next_named(files[which], here, verbose)
+                    outputs[which] = open_next(files[which])
             for f in outputs.values():
                 f.close()
     if current[0]:
@@ -2836,6 +3243,10 @@ def split_line_chunks(data, k, n, sep, cwrite, to_stdout):
 # its exit statuses 123 to 127, which scripts test. Splitting on whitespace,
 # as this did, turned "with space.txt" into two files under -I.
 def cmd_xargs(argv):
+    """usage: xargs [-0 | -d CHARACTER] [-I TEXT] [-n MOST] [-L LINES] [-P N] [-r] [-t] [-a FILE] [COMMAND [ARGUMENT]...]
+
+    COMMAND, or echo, with what is on stdin after its arguments, or in the place of TEXT.
+    """
     L = {"null": (0, "0"), "arg-file": (1, "a"), "delimiter": (1, "d"), "eof": (2, "e"), "replace": (2, "i"),
          "max-lines": (2, "l"), "max-args": (1, "n"), "open-tty": (0, "o"), "interactive": (0, "p"),
          "no-run-if-empty": (0, "r"), "max-chars": (1, "s"), "verbose": (0, "t"), "show-limits": (0, "S"),
@@ -3210,55 +3621,65 @@ def cmd_xargs(argv):
 
 # ------------------------------------------------------------ zip / unzip
 def cmd_zip(argv):
-    """Info-ZIP zip 3.0 as it is mostly used: add files to an archive, or update it.
+    """usage: zip [-r] [-q] [-j] [-u|-f|-FS|-d] [-m] [-0..-9] ARCHIVE FILE... [-x PATTERN...] [-i PATTERN...]
 
-    An archive that exists is added to: an entry of the same name is replaced
-    ("updating:") and the others are kept. -r adds each directory as an entry
-    of its own, so an empty one survives, and a directory named without -r is
-    added as that one entry, as zip adds it. Files are deflated at zip's level
-    6 and stored instead when that would not make them smaller, and reported
-    with zip's percentages. Python's deflate gives Info-ZIP's sizes for small
-    files and a few bytes fewer on large ones, so the percentage for a big
-    file can be a point or so higher than zip's. An archive named - goes to
-    standard output, and what zip says then goes to standard error.
-    """
+    Files into an archive, or into one that is there: an entry of the same name
+    is replaced ("updating:") and the others are kept.
+    -r  folders, with all in them    -j  without their folders    -y  links as links    -D  no entry for a folder
+    -u  only what is newer, or new    -f  only what is there already and newer    -FS  and drop what is gone
+    -d  take entries out    -m  remove the files after    -@  the names on stdin    -T  test it
+    An archive named - goes to stdout."""
+    # As Info-ZIP zip 3.0. -r adds each directory as an entry of its own, so an
+    # empty one survives, and a directory named without -r is added as that one
+    # entry, as zip adds it. Files are deflated at zip's level 6 and stored
+    # instead when that would not make them smaller, and reported with zip's
+    # percentages. Python's deflate gives Info-ZIP's sizes for small files and
+    # a few bytes fewer on large ones, so the percentage for a big file can be
+    # a point or so higher than zip's. What an archive on stdout has to say
+    # goes to standard error.
     import fnmatch
     import tempfile
-    import zlib
 
-    recurse = quiet = junk = no_dirs = symlinks = in_excludes = False
-    level, excludes, operands = 6, [], []
-    supported = "Supported: -r -q -j -D -y -X -0..-9 -x PATTERNS"
+    on, level, excludes, includes, operands = set(), 6, [], [], []
+    supported = "Supported: -r -q -j -D -y -X -u -f -FS -d -m -T -@ -0..-9 -x PATTERNS -i PATTERNS"
     longs = {"--recurse-paths": "r", "--quiet": "q", "--junk-paths": "j", "--no-dir-entries": "D",
-             "--symlinks": "y", "--no-extra": "X", "--exclude": "x"}
+             "--symlinks": "y", "--no-extra": "X", "--exclude": "x", "--include": "i", "--update": "u", "--freshen": "f",
+             "--filesync": "S", "--delete": "d", "--move": "m", "--test": "T", "--names-stdin": "@", "--grow": "g", "--verbose": "v"}
+
+    def patterns(word):
+        if not word.startswith("@"):
+            return [word]
+        try:
+            with open(word[1:], encoding="utf-8", errors="surrogateescape") as f:
+                return [line.strip() for line in f if line.strip()]
+        except OSError as e:
+            die("zip", f"{word[1:]}: {e.strerror}", 16)
+
+    into, only_names = operands, False
     for a in argv:
-        if a.startswith("-") and len(a) > 1:
-            in_excludes = False
+        if only_names or not a.startswith("-") or len(a) == 1:
+            if a == "@" and into is not operands:
+                into = operands    # what ends a list of patterns
+            else:
+                into += patterns(a) if into is not operands else [a]
+        elif a == "--":
+            only_names, into = True, operands
+        else:
+            into = operands
             if a.startswith("--") and a not in longs:
                 die("zip", f"unsupported option '{a}'. {supported}")
-            for f in [longs[a]] if a in longs else a[1:]:
-                if f == "r":
-                    recurse = True
-                elif f == "q":
-                    quiet = True
-                elif f == "j":
-                    junk = True
-                elif f == "D":
-                    no_dirs = True
-                elif f == "y":
-                    symlinks = True
-                elif f == "X":
-                    pass  # no extra attributes are written here anyway
-                elif f == "x":
-                    in_excludes = True
-                elif f.isdigit():
+            flags = longs[a] if a in longs else a[1:].replace("FS", "S")
+            for n, f in enumerate(flags):
+                if f in "xi":
+                    into = excludes if f == "x" else includes
+                    into += patterns(flags[n + 1:]) if flags[n + 1:] else []
+                    break
+                if f.isdigit():
                     level = int(f)
-                else:
+                elif f in "rqjDyufSdmT@":
+                    on.add(f)
+                elif f not in "Xgv":    # nothing here that they would change
                     die("zip", f"unsupported option '-{f}'. {supported}")
-        elif in_excludes:
-            excludes.append(a)
-        else:
-            operands.append(a)
     if not operands:
         die("zip", "needs an archive and files: zip [options] archive file ...")
     archive, targets = operands[0], operands[1:]
@@ -3269,7 +3690,14 @@ def cmd_zip(argv):
     # unless the archive is going there.
     say = (sys.stderr if to_stdout else sys.stdout).write
 
-    found, names = [], set()
+    def warn(message):
+        if "q" not in on:
+            say(f"\tzip warning: {message}\n")
+
+    if "@" in on:
+        targets += [name for name in sys.stdin.read().splitlines() if name]
+
+    found, names, status, left_out = [], {}, 0, False
     try:
         archive_stat = None if to_stdout else os.stat(archive)
     except OSError:
@@ -3282,19 +3710,23 @@ def cmd_zip(argv):
         while name.startswith("./"):
             name = name[2:]
         name = "" if name == "." else name
-        return os.path.basename(name) if junk else name
+        return os.path.basename(name) if "j" in on else name
 
     def add(path):
         name = arc_name(path)
+        link = os.path.islink(path)
+        if not os.path.exists(path) and not (link and "y" in on):
+            # Not there, or a link to what is not.
+            warn(f"name not matched: {name}")
+            return
         if archive_stat is not None and os.path.exists(path) and os.path.samestat(os.stat(path), archive_stat):
             return
-        link = os.path.islink(path)
-        if link and symlinks:
+        if link and "y" in on:
             kind = "link"
         elif os.path.isdir(path):
-            if name and not no_dirs and not junk:
+            if name and "D" not in on and "j" not in on:
                 keep(name + "/", path, "dir")
-            if recurse:
+            if "r" in on:
                 for entry in os.scandir(path):
                     # The sandbox's `~` is in there: a key `aws configure`
                     # was given must not leave in an archive of the folder.
@@ -3306,36 +3738,76 @@ def cmd_zip(argv):
         keep(name, path, kind)
 
     def keep(name, path, kind):
-        if name and name not in names and not any(fnmatch.fnmatchcase(name, p) for p in excludes):
-            names.add(name)
+        nonlocal left_out
+        if not name or any(fnmatch.fnmatchcase(name, p) for p in excludes) or (includes and not any(fnmatch.fnmatchcase(name, p) for p in includes)):
+            left_out = True
+            return
+        if name not in names:
+            names[name] = path
             found.append((name, path, kind))
+        elif names[name] != path:
+            warn(f"  first full name: {names[name]}\n                      second full name: {path}\n"
+                 f"                      name in zip file repeated: {name}"
+                 + ("\n                      this may be a result of using -j" if "j" in on else ""))
+            say("\nzip error: Invalid command arguments (cannot repeat names in zip file)\n")
+            raise SystemExit(16)
 
-    for target in targets:
-        if not os.path.lexists(target):
-            say(f"\tzip warning: name not matched: {target}\n")
-            continue
-        add(target.rstrip("/") or target)
-    if not found:
-        say(f"\nzip error: Nothing to do! ({archive})\n")
-        return 12
-
-    old_entries = []
+    old, old_entries = None, []
     if archive_stat is not None:
         try:
-            with zipfile.ZipFile(archive) as old:
-                old_entries = [(info, old.read(info)) for info in zip_names(old.infolist())]
+            old = zipfile.ZipFile(archive)
+            old_entries = zip_names(old.infolist())
         except (zipfile.BadZipFile, OSError):
-            say(
-                "\tzip warning: missing end signature--probably not a zip file (did you\n"
-                "\tzip warning: remember to use binary mode when you transferred it?)\n"
-                "\tzip warning: (if you are trying to read a damaged archive try -F)\n"
-                f"\nzip error: Zip file structure invalid ({archive})\n"
-            )
+            warn("missing end signature--probably not a zip file (did you")
+            warn("remember to use binary mode when you transferred it?)")
+            warn("(if you are trying to read a damaged archive try -F)")
+            say(f"\nzip error: Zip file structure invalid ({archive})\n")
             return 3
-    old_names = {info.filename for info, _ in old_entries}
+    elif "d" in on or ("f" in on and not to_stdout):
+        warn(f"{archive} not found or empty")
+        say(f"\nzip error: Nothing to do! ({archive})\n")
+        return 12
+    there = {info.filename: info for info in old_entries}
 
-    built = {}
-    for name, path, kind in found:
+    gone = set()
+    if "d" in on:
+        for target in targets:
+            hits = {name for name in there if fnmatch.fnmatchcase(name, target)}
+            if not hits:
+                warn(f"name not matched: {target}")
+            gone |= hits
+        if not gone:
+            say(f"\nzip error: Nothing to do! ({archive})\n")
+            return 12
+    else:
+        if "f" in on and not targets:
+            targets = [name for name in there if os.path.exists(name)]
+        for target in targets:
+            add(target.rstrip("/") or target)
+
+        def stale(name, path):
+            # A zip's own time is to two seconds.
+            return name not in there or os.lstat(path).st_mtime // 1 > zip_mtime(there[name]) + 1
+
+        if "S" in on:
+            gone = set(there) - set(names)
+            found = [e for e in found if stale(e[0], e[1]) or (e[2] == "file" and os.path.getsize(e[1]) != there[e[0]].file_size)]
+        elif "f" in on:
+            found = [e for e in found if e[0] in there and stale(e[0], e[1])]
+        elif "u" in on:
+            found = [e for e in found if stale(e[0], e[1])]
+        if not targets and "T" in on and there:
+            pass    # to test it as it is
+        elif not found and not gone and not (left_out and not there):
+            if names and on & {"u", "f", "S"}:
+                return 0 if "S" in on or "f" in on else 12
+            say(f"\nzip error: Nothing to do! ({archive})\n")
+            return 12
+
+    def pack(name, path, kind):
+        """The entry, and its bytes as they go in the archive; None when it cannot be read."""
+        import zlib
+
         if kind == "link":
             st = os.lstat(path)
             info = zipfile.ZipInfo(name, zip_time(st.st_mtime))
@@ -3345,33 +3817,70 @@ def cmd_zip(argv):
             info = zipfile.ZipInfo.from_file(path, name, strict_timestamps=False)
             data = b""
             if kind == "file":
-                try:
-                    with open(path, "rb") as f:
-                        data = f.read()
-                except OSError:
-                    say(f"\tzip warning: could not open for reading: {path}\n")
-                    continue
-        info.filename, info.create_system = name, 3
-        if kind == "dir" or not data or level == 0:
-            method, packed = zipfile.ZIP_STORED, len(data)
-        else:
+                with open(path, "rb") as f:
+                    data = f.read()
+        info.filename, info.create_system, info.compress_type = name, 3, zipfile.ZIP_STORED
+        info.CRC, info.file_size, packed = zlib.crc32(data), len(data), data
+        if kind != "dir" and data and level:
             squeeze = zlib.compressobj(level, zlib.DEFLATED, -15)
-            packed = len(squeeze.compress(data) + squeeze.flush())
-            method = zipfile.ZIP_DEFLATED if packed < len(data) else zipfile.ZIP_STORED
-        built[name] = (info, data, method)
-        if not quiet:
-            how = "stored 0%" if method == zipfile.ZIP_STORED else f"deflated {((200 * (len(data) - packed) // len(data)) + 1) // 2}%"
-            say(f"{'updating' if name in old_names else '  adding'}: {name} ({how})\n")
+            small = squeeze.compress(data) + squeeze.flush()
+            if len(small) < len(data):
+                info.compress_type, packed = zipfile.ZIP_DEFLATED, small
+        info.compress_size = len(packed)
+        return info, packed
+
+    def put(z, info, packed):
+        """An entry as it is, squeezed and perhaps encrypted already: zipfile has no way to be given one."""
+        if not info.flag_bits & 1:
+            info.flag_bits &= ~8    # its sizes are known, and go before it
+        info.header_offset = z.fp.tell()
+        z.fp.write(info.FileHeader(False))
+        z.fp.write(packed)
+        if info.flag_bits & 8:
+            z.fp.write(struct.pack("<4sLLL", b"PK\7\10", info.CRC, info.compress_size, info.file_size))
+        z.filelist.append(info)
+        z.NameToInfo[info.filename] = info
+        z.start_dir, z._didModify = z.fp.tell(), True
+
+    def raw(info):
+        old.fp.seek(info.header_offset + 26)
+        old.fp.seek(sum(struct.unpack("<HH", old.fp.read(4))), os.SEEK_CUR)
+        return old.fp.read(info.compress_size)
+
+    done = []
 
     def write(z):
-        for info, data in old_entries:
-            if info.filename in built:
-                new_info, new_data, method = built.pop(info.filename)
-                z.writestr(new_info, new_data, compress_type=method, compresslevel=level or None)
-            else:
-                z.writestr(info, data, compress_type=info.compress_type)
-        for new_info, new_data, method in built.values():
-            z.writestr(new_info, new_data, compress_type=method, compresslevel=level or None)
+        nonlocal status
+        waiting = {e[0]: e for e in found}
+
+        def one(entry):
+            nonlocal status
+            name, path, kind = entry
+            try:
+                info, packed = pack(name, path, kind)
+            except OSError:
+                warn(f"could not open for reading: {path}")
+                status = 18
+                return False
+            if "q" not in on:
+                size = info.file_size
+                how = "stored 0%" if info.compress_type == zipfile.ZIP_STORED else f"deflated {((200 * (size - len(packed)) // size) + 1) // 2}%"
+                say(f"{'updating' if name in there else '  adding'}: {name} ({how})\n")
+            put(z, info, packed)
+            done.append((path, kind))
+            return True
+
+        for info in old_entries:
+            if info.filename in gone:
+                if "q" not in on:
+                    say(f"deleting: {info.filename}\n")
+                continue
+            if info.filename not in waiting or not one(waiting.pop(info.filename)):
+                put(z, info, raw(info))
+        for entry in waiting.values():
+            one(entry)
+
+    import struct
 
     if to_stdout:
         import io
@@ -3380,19 +3889,37 @@ def cmd_zip(argv):
         with zipfile.ZipFile(buffer, "w") as z:
             write(z)
         sys.stdout.buffer.write(buffer.getvalue())
-        return 0
+        return status
     folder = os.path.dirname(os.path.abspath(archive))
     handle, temporary = tempfile.mkstemp(prefix=".zi", dir=folder)
     os.close(handle)
     try:
         with zipfile.ZipFile(temporary, "w") as z:
             write(z)
+            empty = not z.filelist
+        if "T" in on:
+            with zipfile.ZipFile(temporary) as z:
+                if z.testzip():
+                    say(f"\nzip error: Zip file invalid, could not spawn unzip, or wrong unzip (original files unmodified)\n")
+                    return 8
+            if "q" not in on:
+                say(f"test of {archive} OK\n")
+        if empty:
+            warn("zip file empty")
         keep_mode_and_times(temporary, stat.S_IMODE(archive_stat.st_mode) if archive_stat else 0o666 & ~zip_umask(), None)
         os.replace(temporary, archive)
     finally:
+        if old:
+            old.close()
         if os.path.exists(temporary):
             os.remove(temporary)
-    return 0
+    if "m" in on:
+        for path, kind in reversed(done):
+            try:
+                os.rmdir(path) if kind == "dir" else os.remove(path)
+            except OSError:
+                pass    # a folder with something left in it stays
+    return status
 
 
 def keep_mode_and_times(path, mode, times_ns):
@@ -3456,29 +3983,35 @@ def zip_names(infos):
 
 
 def cmd_unzip(argv):
-    """Info-ZIP unzip 6.0: extract, -l, -p, -t, -d, -o, -n, -q, -j and member names, as unzip says them.
+    """usage: unzip [-o|-n] [-u|-f] [-j] [-q] [-P PASSWORD] ARCHIVE [MEMBER]... [-x MEMBER...] [-d FOLDER]
+       unzip -l|-v|-Z1|-t|-p|-c ARCHIVE [MEMBER]...
 
-    Like unzip it asks before replacing a file, unless -o or -n, and reads the
-    answer from the terminal; with no answer to read it takes [N]one, as
-    unzip does. Options go before the archive: after it, only -d DIR and
-    -x NAMES are options, as for unzip, and anything else is a member name.
-    A name with ../ in it, or a leading /, is extracted inside the
-    destination with a warning, never outside it. An encrypted member needs
-    its password given with -P: with none, it is skipped as unzip skips it
-    when there is no terminal to ask on.
-    """
+    -l, -v  list it, -v with sizes    -Z1  the names alone    -t  test it    -p  to stdout    -c  to stdout, named
+    -o  over what is there    -n  never    -u  only what is newer or not there    -f  only what is there and older
+    -j  without folders    -d  into FOLDER"""
+    # As Info-ZIP unzip 6.0. It asks before replacing a file, unless -o or -n,
+    # and reads the answer from the terminal; with no answer to read it takes
+    # [N]one, as unzip does. Options go before the archive: after it, only -d
+    # DIR and -x NAMES are options, as for unzip, and anything else is a member
+    # name. A name with ../ in it, or a leading /, is extracted inside the
+    # destination with a warning, never outside it. An encrypted member needs
+    # its password given with -P: with none, it is skipped as unzip skips it
+    # when there is no terminal to ask on.
     import fnmatch
     import time
 
-    listing = pipe = testing = overwrite = never = junk = in_excludes = False
+    listing = pipe = testing = overwrite = never = junk = in_excludes = names_only = named = verbose = update = freshen = False
     quiet, dest, archive, includes, excludes, password = 0, None, None, [], [], None
     i = 0
     while i < len(argv):
         a = argv[i]
         if archive is None and a.startswith("-") and len(a) > 1:
             for j, f in enumerate(a[1:], start=1):
-                if f in "lptonjq":
-                    listing, pipe, testing = listing or f == "l", pipe or f == "p", testing or f == "t"
+                if f in "Z1" and (f == "Z" or names_only):
+                    names_only = True
+                elif f in "lptonjqcvuf":
+                    listing, pipe, testing = listing or f in "lv", pipe or f in "pc", testing or f == "t"
+                    named, verbose, update, freshen = named or f == "c", verbose or f == "v", update or f == "u", freshen or f == "f"
                     overwrite, never, junk = overwrite or f == "o", never or f == "n", junk or f == "j"
                     quiet += f == "q"
                 elif f in "dP":
@@ -3492,9 +4025,11 @@ def cmd_unzip(argv):
                         password = os.fsencode(value)
                     break
                 else:
-                    die("unzip", f"unsupported option '-{f}'. Supported: -l -p -t -o -n -q -j -d DIR -P PASSWORD, and -x NAMES after the archive")
+                    die("unzip", f"unsupported option '-{f}'. Supported: -l -v -Z1 -p -c -t -o -n -u -f -q -j -d DIR -P PASSWORD, and -x NAMES after the archive")
         elif archive is None:
             archive = a
+        elif names_only and a == "-1":
+            pass
         elif a == "-d" or (a.startswith("-d") and len(a) > 2):
             dest = a[2:]
             if not dest:
@@ -3506,13 +4041,13 @@ def cmd_unzip(argv):
             (excludes if in_excludes else includes).append(a)
         i += 1
     if archive is None:
-        sys.stdout.write("UnZip 6.00 (box.py). Usage: unzip [-lptonjq] [-P password] [-d exdir] file[.zip] [list] [-x xlist] [-d exdir]\n")
+        sys.stdout.write("UnZip 6.00 (box.py). Usage: unzip [-lvptcoufnjq] [-P password] [-d exdir] file[.zip] [list] [-x xlist] [-d exdir]\n")
         return 0
     path = next((p for p in (archive, archive + ".zip", archive + ".ZIP") if os.path.isfile(p)), None)
     if path is None:
         sys.stderr.write(f"unzip:  cannot find or open {archive}, {archive}.zip or {archive}.ZIP.\n")
         return 9
-    if not (quiet or pipe):
+    if not (quiet or names_only or (pipe and not named)):
         print(f"Archive:  {path}")
     try:
         z = zipfile.ZipFile(path)
@@ -3575,13 +4110,37 @@ def cmd_unzip(argv):
     def cautions():
         nonlocal status
         sys.stdout.flush()
+        said = sys.stdout if listing else sys.stderr
         for p in excludes:
             if p not in used_ex:
-                sys.stderr.write(f"caution: excluded filename not matched:  {p}\n")
+                said.write(f"caution: excluded filename not matched:  {p}\n")
         for p in includes:
             if p not in used_in:
-                sys.stderr.write(f"caution: filename not matched:  {p}\n")
+                said.write(f"caution: filename not matched:  {p}\n")
                 status = 11
+
+    if names_only:
+        for info in selected:
+            print(info.filename)
+        if includes and not selected:
+            cautions()
+        return status
+
+    if verbose:
+        def cut(info):
+            return f"{round(100 * (info.file_size - info.compress_size) / info.file_size) if info.file_size else 0:3d}%"
+
+        print(" Length   Method    Size  Cmpr    Date    Time   CRC-32   Name\n--------  ------  ------- ---- ---------- ----- --------  ----")
+        for info in selected:
+            stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(zip_mtime(info)))
+            how = {0: "Stored", 8: "Defl:" + "NXFS"[info.flag_bits >> 1 & 3], 12: "BZip2", 14: "LZMA"}.get(info.compress_type, "Unk:" + str(info.compress_type))
+            print(f"{info.file_size:8d}  {how:<6}  {info.compress_size:7d} {cut(info)} {stamp} {info.CRC:08x}  {info.filename}")
+        whole = zipfile.ZipInfo("")
+        whole.file_size, whole.compress_size = sum(m.file_size for m in selected), sum(m.compress_size for m in selected)
+        print(f"--------          -------  ---                            -------\n{whole.file_size:8d}         {whole.compress_size:8d} {cut(whole)}"
+              f"                            {len(selected)} file{'' if len(selected) == 1 else 's'}")
+        cautions()
+        return status
 
     if listing:
         print("  Length      Date    Time    Name\n---------  ---------- -----   ----")
@@ -3607,7 +4166,11 @@ def cmd_unzip(argv):
             if not info.is_dir():
                 data = member(info, info.filename)
                 if data is not None:
+                    if named and not quiet:
+                        print(f"{'extract' if info.compress_type == zipfile.ZIP_STORED else 'inflat':>8}ing: {info.filename:<22}  ", flush=True)
                     sys.stdout.buffer.write(data)
+                    if named and not quiet:
+                        sys.stdout.buffer.write(b"\n")
         cautions()
         return skipped_status() or status
 
@@ -3615,6 +4178,13 @@ def cmd_unzip(argv):
     if dest:
         os.makedirs(dest, exist_ok=True)
     answer_all, directories, links = None, [], []
+
+    def cannot(shown, e, code):
+        nonlocal status
+        sys.stdout.flush()
+        sys.stderr.write(f"error:  cannot create {shown}\n        {e.strerror}\n")
+        status = max(status, code)
+
     for info in selected:
         parts = info.filename.split("/")
         # unzip's own split: the first of these warnings on stdout, the second on stderr.
@@ -3638,15 +4208,33 @@ def cmd_unzip(argv):
         mode = info.external_attr >> 16 if info.create_system == 3 else 0
         if info.is_dir():
             if not os.path.isdir(target):
-                os.makedirs(target)
+                if freshen:
+                    continue
+                try:
+                    os.makedirs(target)
+                except OSError as e:
+                    cannot(shown, e, 2)    # a file of that name; the rest go on
+                    continue
                 if not quiet:
                     print(f"   creating: {shown}/")
             directories.append((target, info, mode))
             continue
+        there = os.path.lexists(target)
+        if freshen and not there:
+            continue
+        if (freshen or update) and there and os.lstat(target).st_mtime + 1 >= zip_mtime(info):
+            continue
         parent = os.path.dirname(target)
-        if parent and not os.path.isdir(parent):
-            os.makedirs(parent)
-        if os.path.lexists(target):
+        try:
+            if parent and not os.path.isdir(parent):
+                os.makedirs(parent)
+        except OSError as e:
+            cannot(shown, e, 2)
+            continue
+        if there and os.path.isdir(target) and not os.path.islink(target):
+            cannot(shown, IsADirectoryError(21, "Is a directory"), 50)
+            continue
+        if there:
             if never or answer_all is False:
                 continue
             if not overwrite and answer_all is None:
@@ -3679,8 +4267,12 @@ def cmd_unzip(argv):
         verb = "extract" if info.compress_type == zipfile.ZIP_STORED else "inflat"
         if not quiet:
             print(f"{verb:>8}ing: {shown:<22}  ")
-        with open(target, "wb") as f:
-            f.write(data)
+        try:
+            with open(target, "wb") as f:
+                f.write(data)
+        except OSError as e:
+            cannot(shown, e, 50)
+            continue
         stamp = int(zip_mtime(info) * 10**9)
         keep_mode_and_times(target, stat.S_IMODE(mode) & 0o777 or None, (stamp, stamp))
     if links and not quiet:
@@ -3753,6 +4345,11 @@ def unzip_ask(shown):
 # change: GNU says "patching file" and leaves it, or makes it empty when it
 # is new; here it is a skipped file and exit status 1.
 def cmd_patch(argv):
+    """usage: patch [-pN] [-R] [-N] [-F LINES] [-b] [-o FILE] [-d FOLDER] [--dry-run] [FILE] < PATCH
+
+    -pN  so many folders off the front of each name    -R  take it out again    -N  not one that is in already
+    -F  how much of what is around a change may differ: none unless told    -i PATCH  from a file, not stdin
+    """
     import re
 
     NL = b"\n"
@@ -3783,6 +4380,7 @@ def cmd_patch(argv):
     silent = verbose = noreverse = force = batch = make_backups = remove_empty = canon_ws = binary = False
     backup_if_mismatch, maxfuzz, fuzz_given, suffix, prefix = None, 0, False, None, None
     forced_type, reject_format = None, None
+    follow = False
     for key, value in options:
         if key == "p":
             if not re.fullmatch(r"\d+", value):
@@ -3844,7 +4442,9 @@ def cmd_patch(argv):
             if value not in ("context", "unified"):
                 fatal(f"unsupported reject format '{value}'")
             reject_format = value
-        elif key in ("quoting", "read-only", "follow-symlinks"):
+        elif key == "follow-symlinks":
+            follow = True
+        elif key in ("quoting", "read-only"):
             pass
         elif key == "help":
             print("Usage: patch [OPTION]... [ORIGFILE [PATCHFILE]]\n\n"
@@ -3886,9 +4486,17 @@ def cmd_patch(argv):
         say(prompt + "\n")
         out.flush()
 
-    def write_stdout_bytes(data):
-        out.flush()
-        sys.stdout.buffer.write(data)
+    root = os.path.realpath(".")
+
+    def safe_name(name):
+        """A name the patch gives, unless it is of a file outside this folder:
+        a patch is somebody else's, and says where it writes."""
+        if name is None or root == "/":
+            return name
+        if not name.startswith("/") and ".." not in name.split("/"):
+            return name
+        say(f"Ignoring potentially dangerous file name {name}\n")
+        return None
 
     output_stream = None
     if outfile is not None:
@@ -4522,6 +5130,8 @@ def cmd_patch(argv):
             say("(Stripping trailing CRs from patch; use --binary to disable.)\n")
         skip_rest = False
         inname = explicit
+        if inname is None:
+            names[:] = [safe_name(name) for name in names]
         if inname is None and move:
             source, outname = (names[1], names[0]) if reverse else (names[0], names[1])
             if source is not None and os.path.isfile(source) and outname is not None:
@@ -4624,6 +5234,13 @@ def cmd_patch(argv):
         # Read the file to patch.
         inlines, in_exists, in_size = [], False, 0
         outname = outfile if outfile is not None else outname if move else inname
+        have_outname = not skip_rest
+        if not skip_rest and not follow:
+            # Not through a symlink either, and not into a folder that is one to elsewhere.
+            folder = os.path.realpath(os.path.dirname(inname) or ".")
+            if os.path.islink(inname) or (explicit is None and folder != root and not folder.startswith(root.rstrip("/") + "/")):
+                say(f"File {inname} is not a regular file -- refusing to patch\n")
+                skip_rest = somefailed = True
         if not skip_rest:
             try:
                 with open(inname, "rb") as f:
@@ -4652,9 +5269,8 @@ def cmd_patch(argv):
                 if verbose:
                     say("Using Plan A...\n")
 
-        # Apply each hunk. Rejects are saved only when the file was known
-        # before the hunks were read; a patch skipped later still keeps them.
-        have_outname = not skip_rest
+        # Apply each hunk. Rejects are saved when it is known which file they
+        # are for; a patch skipped for what that file is still keeps them.
         result = []
         copied = 0            # input lines copied or deleted so far (last_frozen_line)
         in_offset = out_offset = 0
@@ -4874,15 +5490,14 @@ def cmd_patch(argv):
                     content = f.read()
             except FileNotFoundError:
                 content = None
+                if not nonexistent[reverse]:
+                    say(f"Cannot stat file {name}, skipping backup\n")
+                    return
             try:
                 with open(backup_name(name), "wb") as f:
                     f.write(content or b"")
             except OSError as e:
                 fatal(f"Can't create file {backup_name(name)} : {e.strerror}")
-            if content is None and not nonexistent[reverse]:
-                # A file named on the command line that is not there, for a
-                # patch that does not create it: GNU fails here, just so.
-                fatal(f"Can't reopen file {name} : No such file or directory")
 
         if not skip_rest and outfile is None:
             backup = make_backups or (backup_if_mismatch and (mismatch or failed))
@@ -4918,6 +5533,8 @@ def cmd_patch(argv):
                         if parent and not os.path.isdir(parent):
                             os.makedirs(parent, exist_ok=True)
                         try:
+                            if os.path.islink(outname):
+                                os.unlink(outname)
                             with open(outname, "wb") as f:
                                 f.write(body)
                         except OSError as e:
@@ -4971,6 +5588,10 @@ def _cmp_number(text):
 
 
 def cmp_files(argv):
+    """usage: cmp [-s] [-l] [-b] [-n LIMIT] [-i SKIP[:SKIP]] FILE [FILE [SKIP [SKIP]]]
+
+    Where two files first differ. Status 0 when they do not, 1 when they do, 2 for trouble.
+    """
     L = {"print-bytes": (0, "b"), "ignore-initial": (1, "i"), "verbose": (0, "l"), "bytes": (1, "n"),
          "quiet": (0, "s"), "silent": (0, "s"), "help": (0, "help"), "version": (0, "v")}
     options, operands, _ = _getopt_long("cmp", argv, "bci:ln:sv", L)
@@ -5189,21 +5810,24 @@ def write_all(fd, data):
 
 
 def cmd_hexdump(argv):
-    """util-linux hexdump: its canned formats, -n, -s and -v, over every file named.
+    """usage: hexdump [-bcCdox] [-e FORMAT] [-n LENGTH] [-s SKIP] [-v] [FILE]...
 
-    Each canned format is one of hexdump's format strings worked through: an
-    offset, then the units, the last unit of a line without its trailing space
-    — hexdump's rule for a repeated unit, which is why a full line ends on a
-    digit and a short one is padded to where a full one would end. Two-byte
-    units are little-endian, and a lone last byte is zero-padded. A block the
-    same as the one before it is a `*`, once, unless -v. The files are one
-    stream, as they are to hexdump, and -s skips into it.
+    -C  bytes and characters    -v  every line, with no * for those like the one before
     """
-    formats, length, skip, squeeze, files = [], None, 0, True, []
+    # util-linux hexdump: its canned formats, -n, -s and -v, over every file named.
+    #
+    # Each canned format is one of hexdump's format strings worked through: an
+    # offset, then the units, the last unit of a line without its trailing space
+    # — hexdump's rule for a repeated unit, which is why a full line ends on a
+    # digit and a short one is padded to where a full one would end. Two-byte
+    # units are little-endian, and a lone last byte is zero-padded. A block the
+    # same as the one before it is a `*`, once, unless -v. The files are one
+    # stream, as they are to hexdump, and -s skips into it.
+    formats, length, skip, squeeze, files, strings = [], None, 0, True, [], []
     longs = {"--one-byte-octal": "b", "--one-byte-char": "c", "--canonical": "C",
              "--two-bytes-decimal": "d", "--two-bytes-octal": "o", "--two-bytes-hex": "x",
              "--no-squeezing": "v"}
-    supported = "Supported: -b -c -C -d -o -x -n LENGTH -s OFFSET -v"
+    supported = "Supported: -b -c -C -d -o -x -e FORMAT -n LENGTH -s OFFSET -v"
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -5212,13 +5836,16 @@ def cmd_hexdump(argv):
             break
         if a.startswith("--"):
             key, eq, value = a.partition("=")
-            if key in ("--length", "--skip"):
+            if key in ("--length", "--skip", "--format"):
                 if not eq:
                     i += 1
                     if i >= len(argv):
                         die("hexdump", f"option '{key}' requires an argument", 1)
                     value = argv[i]
-                if key == "--length":
+                if key == "--format":
+                    strings.append(value)
+                    formats.append("e")
+                elif key == "--length":
                     length = hexdump_size(value, "length")
                 else:
                     skip = hexdump_size(value, "offset")
@@ -5236,16 +5863,20 @@ def cmd_hexdump(argv):
         for j, f in enumerate(flags):
             if f in "bcCdox":
                 formats.append(f)
+                strings += HEXDUMP[f]
             elif f == "v":
                 squeeze = False
-            elif f in "ns":
+            elif f in "nse":
                 value = flags[j + 1 :]
                 if not value:
                     i += 1
                     if i >= len(argv):
                         die("hexdump", f"option requires an argument -- '{f}'", 1)
                     value = argv[i]
-                if f == "n":
+                if f == "e":
+                    strings.append(value)
+                    formats.append("e")
+                elif f == "n":
                     length = hexdump_size(value, "length")
                 else:
                     skip = hexdump_size(value, "offset")
@@ -5255,19 +5886,22 @@ def cmd_hexdump(argv):
         i += 1
 
     status = 0
+    # As much as is shown and no more: /dev/urandom and `yes |` have no end.
+    needed = -1 if length is None else skip + length
     if not files:
         if skip:
             try:
                 os.lseek(0, 0, os.SEEK_CUR)
             except OSError as e:
                 die("hexdump", f"stdin: {e.strerror}", 1)
-        data = sys.stdin.buffer.read()
+        data = sys.stdin.buffer.read(needed)
     else:
         parts, opened = [], 0
         for name in files:
             try:
                 with open(name, "rb") as f:
-                    parts.append(f.read())
+                    parts.append(f.read(needed))
+                needed -= len(parts[-1]) if length is not None else 0
             except IsADirectoryError as e:
                 # hexdump opens a directory and fails to read it, which it
                 # reports without counting the file as one that failed.
@@ -5288,6 +5922,9 @@ def cmd_hexdump(argv):
 
     start = min(skip, len(data))
     shown = data[start:] if length is None else data[start : start + length]
+    if "e" in formats:
+        hexdump_format(strings, shown, start, squeeze)
+        return status
     formats = formats or ["default"]
     out = []
     previous, starred = None, False
@@ -5306,6 +5943,118 @@ def cmd_hexdump(argv):
         out.append(f"{end:08x}\n" if formats[-1] == "C" else f"{end:07x}\n")
     sys.stdout.write("".join(out))
     return status
+
+
+# hexdump's canned formats as the strings they stand for, for when -e is given too.
+HEXDUMP = {"b": ['"%07.7_Ax\n"', '"%07.7_ax " 16/1 "%03o " "\n"'], "c": ['"%07.7_Ax\n"', '"%07.7_ax " 16/1 "%3_c " "\n"'],
+           "C": ['"%08.8_Ax\n"', '"%08.8_ax  " 8/1 "%02x " "  " 8/1 "%02x "', '"  |" 16/1 "%_p" "|\n"'],
+           "d": ['"%07.7_Ax\n"', '"%07.7_ax " 8/2 "  %05u " "\n"'], "o": ['"%07.7_Ax\n"', '"%07.7_ax " 8/2 " %06o " "\n"'],
+           "x": ['"%07.7_Ax\n"', '"%07.7_ax " 8/2 "   %04x " "\n"']}
+
+
+def hexdump_format(strings, data, start, squeeze):
+    """-e: units of [iterations][/bytes] "format", every string read over each block of input, as hexdump's display() reads them."""
+    import re
+    import struct
+
+    def bad(text):
+        die("hexdump", f"bad format {{{text}}}", 1)
+
+    def parts_of(fmt, given, text):
+        """The format, divided after each conversion's own trailing text: (before %, flags and width, precision, conversion, after, bytes)."""
+        fmt = re.sub(r"\\(.)", lambda m: {"n": "\n", "t": "\t", "a": "\a", "b": "\b", "f": "\f", "r": "\r", "v": "\v", "0": "\0"}.get(m[1], m[1]), fmt)
+        found = list(re.finditer(r"%([-+ #0]*\d*)(\.\d+)?(_[aA][dox]|_[cpu]|[cdiouxXeEfgGs])", fmt))
+        if fmt.count("%") != len(found):
+            die("hexdump", "bad conversion character %" + re.search(r"%[-+ #0]*[\d.]*(?!_[aA][dox]|_[cpu]|[cdiouxXeEfgGs])(.?)", fmt)[1], 1)
+        parts, at, sized = [], 0, sum(m[3][:2] not in ("_a", "_A") for m in found)
+        if given and sized > 1:
+            die("hexdump", "byte count with multiple conversion characters", 1)
+        for m, after in zip(found, [*(m.start() for m in found[1:]), len(fmt)]):
+            kind = m[3]
+            size = 0 if kind[:2] in ("_a", "_A") else 1 if kind in ("c", "_c", "_p", "_u") else given or int((m[2] or ".0")[1:]) if kind == "s" else given or (8 if kind in "eEfgG" else 4)
+            if (kind in ("c", "_c", "_p", "_u") and given not in (0, 1)) or (kind in "diouxX" and size not in (1, 2, 4, 8)) or (kind in "eEfgG" and size not in (4, 8)) or (kind == "s" and not size):
+                die("hexdump", f"bad byte count for conversion character {kind[-1]}", 1)
+            parts.append([fmt[at:m.start()], m[1], m[2] or "", kind, fmt[m.end():after], size])
+            at = after
+        return parts or [[fmt, "", "", None, "", 0]]
+
+    programs = []
+    for text in strings:
+        units, at = [], 0
+        for m in re.finditer(r'\s*(?:(\d+)?(?:\s*/\s*(\d+))?\s*)"((?:[^"\\]|\\.)*)"\s*', text):
+            if m.start() != at:
+                bad(text)
+            at = m.end()
+            parts = parts_of(m[3], int(m[2] or 0), text)
+            units.append([int(m[1]) if m[1] else 1, bool(m[1]), parts, int(m[2] or 0) or sum(part[5] for part in parts)])
+        if at != len(text) or not units:
+            bad(text)
+        programs.append(units)
+    size = max(sum(times * wide for times, _, _, wide in units) for units in programs)
+    if not size:
+        die("hexdump", "a format has to read something, as 1/1 \"%02x\" does", 1)
+    ending = []
+    for units in programs:
+        # The last unit goes on to the end of the longest one's block, unless told how often.
+        times, told, parts, wide = units[-1]
+        if wide and not told:
+            units[-1][0] += (size - sum(t * w for t, _, _, w in units)) // wide
+        for unit in units:
+            if any((part[3] or "").startswith("_A") for part in unit[2]):
+                ending = unit[2]
+                unit[0] = 0
+    names = ["nul", "soh", "stx", "etx", "eot", "enq", "ack", "bel", "bs", "ht", "lf", "vt", "ff", "cr", "so", "si", "dle", "dcs", "dc1", "dc2", "dc3", "dc4", "nak", "syn",
+             "etb", "can", "em", "sub", "esc", "fs", "gs", "rs", "us"]
+    escapes = {0: "\\0", 7: "\\a", 8: "\\b", 9: "\\t", 10: "\\n", 11: "\\v", 12: "\\f", 13: "\\r"}
+
+    def shown(part, raw, address):
+        _, flags, precision, kind, _, wide = part
+        if kind[:2] in ("_a", "_A"):
+            return f"%{flags}{precision}{kind[2]}" % address
+        plain = f"%{flags.replace('0', '', 1) if flags[:1] == '0' else flags}s"
+        if kind in ("_c", "_p", "_u", "c", "s"):
+            b = raw[0]
+            if kind == "s":
+                return f"%{flags}{precision}s" % raw.split(b"\0")[0].decode("latin-1")
+            if kind == "_p":
+                return plain % (chr(b) if 32 <= b < 127 else ".")
+            if kind == "c" or 32 <= b < 127:
+                return plain % chr(b)
+            return plain % ((escapes.get(b) or f"{b:03o}") if kind == "_c" else names[b] if b < 32 else "del" if b == 127 else f"{b:02x}")
+        if kind in "eEfgG":
+            return f"%{flags}{precision}{kind}" % struct.unpack("=f" if wide == 4 else "=d", raw)[0]
+        return f"%{flags}{precision}{kind}" % int.from_bytes(raw, "little", signed=kind in "di")
+
+    out, previous, starred = [], None, False
+    for offset in range(0, len(data), size):
+        block = data[offset:offset + size]
+        if squeeze and block == previous:
+            if not starred:
+                out.append("*\n")
+                starred = True
+            continue
+        previous, starred, whole = block, False, block.ljust(size, b"\0")
+        for units in programs:
+            at = 0
+            for times, _, parts, wide in units:
+                for left in range(times, 0, -1):
+                    for part in parts:
+                        before, flags, precision, kind, after, count = part
+                        if left == 1 and times > 1 and part is parts[-1] and after[-1:].isspace():
+                            after = after[:-1]    # the last of a run goes without the space between them
+                        if kind is None:
+                            out.append(before)
+                        elif count and at >= len(block):
+                            # Past the end: the room it would have had. A precision cuts even that.
+                            width = re.sub(r"^[-+ #0]*", "", flags)
+                            out.append(before + " " * int(width or 0) + after)
+                        else:
+                            out.append(before + shown(part, whole[at:at + count], start + offset + at) + after)
+                        at += count
+    if data or start:
+        out += [before if kind is None else before + shown([before, flags, precision, kind, after, wide], b"", start + len(data)) + after
+                for before, flags, precision, kind, after, wide in ending]
+    sys.stdout.buffer.write("".join(out).encode("latin-1", "replace"))
 
 
 def hexdump_line(kind, address, block):
@@ -5328,15 +6077,17 @@ def hexdump_line(kind, address, block):
 
 
 def cmd_xxd(argv):
-    """vim's xxd (9.1): the dump, -p, -i, -b, -e, -r and -r -p, and its options.
-
-    The dump is laid out the way xxd.c lays it, column arithmetic and all, so
-    -c, -g and -e put things where xxd puts them. Options are read as xxd reads
-    them — by their first letter, so -ps and -plain are -p and -c8 is -c 8,
-    with C's numbers (0x10 is sixteen, 010 is eight). The one difference: a
-    cluster xxd would quietly read as its first letter alone — `-rp` is `-r`
-    to xxd, not `-r -p` — is refused here rather than half-done.
+    """usage: xxd [-p | -i | -b | -e] [-c COLUMNS] [-g BYTES] [-l LENGTH] [-s [-]SKIP] [-u] [FILE [OUTPUT]]
+       xxd -r [-p] [FILE [OUTPUT]]    the bytes back
     """
+    # vim's xxd (9.1): the dump, -p, -i, -b, -e, -r and -r -p, and its options.
+    #
+    # The dump is laid out the way xxd.c lays it, column arithmetic and all, so
+    # -c, -g and -e put things where xxd puts them. Options are read as xxd reads
+    # them — by their first letter, so -ps and -plain are -p and -c8 is -c 8,
+    # with C's numbers (0x10 is sixteen, 010 is eight). The one difference: a
+    # cluster xxd would quietly read as its first letter alone — `-rp` is `-r`
+    # to xxd, not `-r -p` — is refused here rather than half-done.
     hextype, autoskip, capitalize, decimal, upper, revert = "normal", False, False, False, False, False
     cols, group, length, seek, relseek, negseek, display, varname = None, None, -1, 0, False, False, 0, None
 
@@ -5460,7 +6211,8 @@ def cmd_xxd(argv):
             die("xxd", e.strerror)
         except OSError as e:
             die("xxd", f"{infile}: {e.strerror}")
-    data = source.read()
+    # No more than is asked for: /dev/urandom and `yes |` have no end.
+    data = source.read() if revert or length < 0 or negseek else source.read(seek + length)
 
     if outfile == "-":
         sys.stdout.flush()
@@ -5682,23 +6434,23 @@ def compressor(argv, tool, module, suffix):
     """
     xz = module.__name__ == "lzma"
     decompress = tool.startswith(("bun", "un"))
-    keep = force = to_stdout = testing = quiet = extreme = False
+    keep = force = to_stdout = testing = quiet = extreme = listing = verbose = False
     level, lzma_format, check, files, only_files = (6 if xz else 9), "xz", None, [], False
     if xz:
         longs = {"--decompress": "d", "--uncompress": "d", "--compress": "z", "--keep": "k", "--force": "f",
                  "--stdout": "c", "--to-stdout": "c", "--test": "t", "--quiet": "q", "--extreme": "e",
-                 "--fast": "0", "--best": "9"}
-        shorts, valued = "dzkfctqe0123456789", "TFC"
-        supported = "Supported: -d -z -k -f -c -t -q -0..-9 -e -T1 -F xz|lzma -C crc32|crc64|sha256|none"
+                 "--fast": "0", "--best": "9", "--list": "l", "--verbose": "v"}
+        shorts, valued = "dzkfctqelv0123456789", "TFC"
+        supported = "Supported: -d -z -k -f -c -t -l -q -v -0..-9 -e -T N -F xz|lzma -C crc32|crc64|sha256|none"
     else:
         longs = {"--decompress": "d", "--compress": "z", "--keep": "k", "--force": "f", "--stdout": "c",
-                 "--test": "t", "--quiet": "q", "--small": "s", "--fast": "1", "--best": "9"}
-        shorts, valued = "dzkfctqs123456789", ""
-        supported = "Supported: -d -z -k -f -c -t -q -s -1..-9"
+                 "--test": "t", "--quiet": "q", "--small": "s", "--fast": "1", "--best": "9", "--verbose": "v"}
+        shorts, valued = "dzkfctqsv123456789", ""
+        supported = "Supported: -d -z -k -f -c -t -q -s -v -1..-9"
     named = {"--threads": "T", "--format": "F", "--check": "C"} if xz else {}
 
     def option(flag, value=None):
-        nonlocal decompress, keep, force, to_stdout, testing, quiet, extreme, level, lzma_format, check
+        nonlocal decompress, keep, force, to_stdout, testing, quiet, extreme, level, lzma_format, check, listing, verbose
         if flag in "dz":
             decompress = flag == "d"
         elif flag == "k":
@@ -5715,9 +6467,15 @@ def compressor(argv, tool, module, suffix):
             extreme = True
         elif flag.isdigit():
             level = int(flag)
+        elif flag == "l":
+            listing = True
+        elif flag == "v":
+            verbose = True
         elif flag == "T":
-            if value not in ("1",):
-                die(tool, f"-T{value} is not supported here: the output is single-threaded, and xz's threaded output differs")
+            # There is one thread here, whatever is asked for. The file is as
+            # good: only how it is divided into blocks would differ.
+            if not value.lstrip("+").isdigit():
+                die(tool, f"{value}: Value is not a non-negative decimal integer", 1)
         elif flag == "F":
             if value not in ("xz", "lzma", "alone", "auto"):
                 die(tool, f"--format={value} is not supported here. Supported: xz lzma")
@@ -5837,6 +6595,8 @@ def compressor(argv, tool, module, suffix):
             return None
         return unpack(raw, label) if decompress else pack(raw)
 
+    if listing:
+        return xz_list(files, error, result)
     if not files:
         files = ["-"]
     for name in files:
@@ -5905,6 +6665,9 @@ def compressor(argv, tool, module, suffix):
         body = through(raw, name)
         if body is None:
             continue
+        if verbose:
+            packed, plain = (len(raw), len(body)) if decompress else (len(body), len(raw))
+            sys.stderr.write(f"{name}: {packed} / {plain} = {packed / plain if plain else 0:.3f}\n")
         if not in_place:
             sys.stdout.buffer.write(body)
             continue
@@ -5924,20 +6687,77 @@ def compressor(argv, tool, module, suffix):
     return result()
 
 
+def xz_list(files, error, result):
+    """xz -l: how many streams and blocks, and how large, from the index each stream ends with."""
+    import struct
+
+    def varint(data, at):
+        value = shift = 0
+        while True:
+            value |= (data[at] & 127) << shift
+            at, shift = at + 1, shift + 7
+            if not data[at - 1] & 128:
+                return value, at
+
+    def amount(n):
+        for unit in ("B", "KiB", "MiB", "GiB"):
+            if n < 10000 or unit == "GiB":
+                return f"{n} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+            n /= 1024
+
+    said = False
+    for name in files:
+        try:
+            with open(name, "rb") as f:
+                data = f.read()
+        except OSError as e:
+            error(f"{name}: {e.strerror}")
+            continue
+        end, streams, blocks, plain, checks = len(data), 0, 0, 0, set()
+        try:
+            while end:
+                while data[end - 4:end] == b"\0\0\0\0":
+                    end -= 4
+                if data[end - 2:end] != b"YZ":
+                    raise ValueError
+                index = end - 12 - (struct.unpack("<I", data[end - 8:end - 4])[0] + 1) * 4
+                checks.add({0: "None", 1: "CRC32", 4: "CRC64", 10: "SHA-256"}.get(data[end - 3] & 15, "Unknown"))
+                count, at = varint(data, index + 1)
+                end = index - 12
+                for _ in range(count):
+                    size, at = varint(data, at)
+                    end -= (size + 3) // 4 * 4
+                    size, at = varint(data, at)
+                    plain += size
+                if end < 0 or data[end:end + 6] != b"\xfd7zXZ\0":
+                    raise ValueError
+                streams, blocks = streams + 1, blocks + count
+            if not streams:
+                raise ValueError
+        except (ValueError, IndexError, struct.error):
+            error(f"{name}: File format not recognized")
+            continue
+        if not said:
+            print("Strms  Blocks   Compressed Uncompressed  Ratio  Check   Filename")
+        said, ratio = True, len(data) / plain if plain else 10
+        print(f"{streams:5d} {blocks:7d} {amount(len(data)):>12} {amount(plain):>12} {f'{ratio:.3f}' if ratio < 9.999 else '---':>6}  {','.join(sorted(checks)):7} {name}")
+    return result()
+
+
 # ---------------------------------------------------------------- cal / rev
 CAL_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September",
               "October", "November", "December"]
 
 
 def cmd_cal(argv):
-    """The cal of Debian's ncal: a month, a year, -3, -A and -B, -y, -m, -1 and -d, as it lays them out.
-
-    Each month is twenty columns and two of space, and six weeks high however
-    many it has. Months go three to a row; a run that starts a quarter and
-    fills a row gets the year as a heading of its own, as ncal gives it. The
-    calendar is Britain's, as cal's is: September 1752 lost eleven days, and
-    before them the year is Julian.
-    """
+    """usage: cal [-3 | -1 | -y] [-A AFTER] [-B BEFORE] [-m MONTH] [-d YYYY-MM] [[MONTH] YEAR]"""
+    # The cal of Debian's ncal: a month, a year, -3, -A and -B, -y, -m, -1 and -d, as it lays them out.
+    #
+    # Each month is twenty columns and two of space, and six weeks high however
+    # many it has. Months go three to a row; a run that starts a quarter and
+    # fills a row gets the year as a heading of its own, as ncal gives it. The
+    # calendar is Britain's, as cal's is: September 1752 lost eleven days, and
+    # before them the year is Julian.
     import datetime
 
     def usage(message=None):
@@ -6079,12 +6899,15 @@ def cal_weeks(year, month):
 
 
 def cmd_rev(argv):
-    """util-linux rev: each file on its own, and a last line with no newline left without one.
+    """usage: rev [FILE]...
 
-    Lines end at a newline and at nothing else — not at the form feeds and
-    carriage returns python's splitlines() also ends them at. Characters are
-    reversed, not bytes, as rev does in a UTF-8 locale.
+    Each line backwards.
     """
+    # util-linux rev: each file on its own, and a last line with no newline left without one.
+    #
+    # Lines end at a newline and at nothing else — not at the form feeds and
+    # carriage returns python's splitlines() also ends them at. Characters are
+    # reversed, not bytes, as rev does in a UTF-8 locale.
     sep, files, only_files = "\n", [], False
     for a in argv:
         if only_files or not a.startswith("-") or a == "-":
@@ -6115,12 +6938,12 @@ def cmd_rev(argv):
 
 # ---------------------------------------------------------------- which
 def cmd_which(argv):
-    """debianutils which: the first match on PATH for each name, or every match with -a.
-
-    A name with a slash in it is tested as it stands. An empty PATH entry is
-    the current directory, and a match there is written `./name`, as which
-    writes it. Like which, it knows nothing of aliases and functions.
-    """
+    """usage: which [-a] NAME..."""
+    # debianutils which: the first match on PATH for each name, or every match with -a.
+    #
+    # A name with a slash in it is tested as it stands. An empty PATH entry is
+    # the current directory, and a match there is written `./name`, as which
+    # writes it. Like which, it knows nothing of aliases and functions.
     every, silent, names, i = False, False, [], 0
     while i < len(argv):
         a = argv[i]
@@ -6158,6 +6981,74 @@ def cmd_which(argv):
     return status
 
 
+def gnu_date(text):
+    """A date as GNU writes them down: one, a time, `yesterday`, `2 days ago`, `last month`, or several of these together.
+    In nanoseconds, or None for what is not one."""
+    import calendar
+    import re
+    import time
+
+    rest = re.sub(r"(\d{4}-\d\d?-\d\d?)t(?=\d)", r"\1 ", text.strip().lower())
+    if m := re.fullmatch(r"@(-?\d+(?:\.\d+)?)", rest):
+        return int(float(m[1]) * 10 ** 9)
+    now = time.time_ns()
+    here = time.localtime(now // 10 ** 9)
+    then, moved, shifts = list(here[:6]), False, [0] * 6
+
+    def taken(pattern):
+        nonlocal rest
+        m = re.search(r"(?<![\w:.+-])" + pattern + r"(?![\w:])", rest)
+        if m:
+            rest = f"{rest[:m.start()]} {rest[m.end():]}"
+        return m
+
+    months = "jan feb mar apr may jun jul aug sep oct nov dec".split()
+    name = r"(jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\.?"
+    if m := taken(r"(\d{4})[-/](\d\d?)[-/](\d\d?)"):
+        date = int(m[1]), int(m[2]), int(m[3])
+    elif m := taken(r"(\d\d?)/(\d\d?)/(\d{4})"):
+        date = int(m[3]), int(m[1]), int(m[2])
+    elif m := taken(r"(\d\d?)[ -]" + name + r"[ -](\d{4})"):
+        date = int(m[3]), months.index(m[2][:3]) + 1, int(m[1])
+    elif m := taken(name + r" +(\d\d?),? +(\d{4})"):
+        date = int(m[3]), months.index(m[1][:3]) + 1, int(m[2])
+    else:
+        date = None
+    if date:
+        if not (1 <= date[1] <= 12 and 1 <= date[2] <= calendar.monthrange(*date[:2])[1]):
+            return None
+        then, moved = [*date, 0, 0, 0], True
+    if m := taken(r"(\d\d?):(\d\d)(?::(\d\d)(?:\.\d+)?)?(?: ?([ap])m|( ?z))?"):
+        hour = int(m[1]) % 12 + (12 if m[4] == "p" else 0) if m[4] else int(m[1])
+        then[3:], moved = [hour, int(m[2]), int(m[3] or 0)], True
+        if hour > 23 or then[4] > 59:
+            return None
+    utc = taken(r"(utc|gmt)") or (m and m[5])
+    units = {"year": (0, 1), "month": (1, 1), "fortnight": (2, 14), "week": (2, 7), "day": (2, 1), "hour": (3, 1), "min": (4, 1), "minute": (4, 1), "sec": (5, 1), "second": (5, 1)}
+    while m := re.match(r"\s*(?:(now|today)|(yesterday)|(tomorrow)|(?:([-+]?) *(\d+)|(last)|(next)|(this))? *(year|month|fortnight|week|day|hour|minute|min|second|sec)s?( +ago)?)(?![\w:])", rest):
+        rest = rest[m.end():]
+        if m[9]:
+            at, times = units[m[9]]
+            by = int(m[5]) * (-1 if m[4] == "-" else 1) if m[5] else -1 if m[6] else 0 if m[8] else 1
+            shifts[at] += by * times * (-1 if m[10] else 1)
+        else:
+            shifts[2] += -1 if m[2] else 1 if m[3] else 0
+    if rest.strip() or not text.strip():
+        return None
+    year, month, day, hour, minute, second = (a + b for a, b in zip(then, shifts))
+    year, month = year + (month - 1) // 12, (month - 1) % 12 + 1
+    try:
+        if utc and moved:
+            seconds = calendar.timegm((year, month, 1, 0, 0, 0)) + (day - 1) * 86400 + hour * 3600 + minute * 60 + second
+        else:
+            # Days by the calendar, so that one across a change of clocks is a day; hours by the clock.
+            seconds = int(time.mktime((year, month, day, then[3], then[4], then[5], 0, 0, -1 if moved else here.tm_isdst)))
+            seconds += (hour - then[3]) * 3600 + (minute - then[4]) * 60 + second - then[5]
+    except (ValueError, OverflowError):
+        return None
+    return seconds * 10 ** 9 + (0 if moved else now % 10 ** 9)
+
+
 # ------------------------------------------------------------------- find
 # The shipped findutils `find` works, with two faults it cannot be talked out
 # of: `-exec` produces nothing and exits 1 because the binary cannot spawn, and
@@ -6174,6 +7065,12 @@ def cmd_which(argv):
 # with GNU's own rounding. What it does not do it refuses, exit 1, as GNU
 # refuses a predicate it does not know.
 def cmd_find(argv):
+    """usage: find [-H|-L|-P] [FOLDER]... [EXPRESSION]
+
+    -name, -iname, -path, -regex PATTERN    -type f|d|l    -size [+-]N[ckMG]    -empty    -maxdepth, -mindepth N
+    -mtime, -mmin [+-]N    -newer FILE    -newermt DATE    -prune    ! ( ) -a -o
+    -print    -print0    -printf FORMAT    -ls    -delete    -exec COMMAND {} ;    -exec COMMAND {} +    -quit
+    """
     import errno
     import math
     import re
@@ -6294,18 +7191,10 @@ def cmd_find(argv):
         return lambda e: 0 < getattr(e.st, attr) - ref <= window
 
     def parse_date(text):
-        text = text.strip()
-        if text.startswith("@"):
-            try:
-                return int(float(text[1:]) * 10 ** 9)
-            except ValueError:
-                pass
-        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M", "%Y-%m-%d"):
-            try:
-                return int(time.mktime(time.strptime(text, fmt))) * 10 ** 9
-            except (ValueError, OverflowError):
-                continue
-        fatal(f"I cannot figure out how to interpret `{text}' as a date or time")
+        found = gnu_date(text)
+        if found is None:
+            fatal(f"I cannot figure out how to interpret `{text}' as a date or time")
+        return found
 
     def mode_bits(text, is_dir):
         """gnulib's mode_compile and mode_adjust, applied to 0 as -perm does."""
@@ -6751,11 +7640,11 @@ def cmd_find(argv):
         if t in ("-name", "-iname"):
             rx = _fnmatch_re(arg(t), icase=t == "-iname")
             seen_test.append(t)
-            return lambda e: bool(rx.match(os.fsencode(name_of(e.path))))
+            return lambda e: bool(rx.match(name_of(e.path)))
         if t in ("-path", "-ipath", "-wholename", "-iwholename"):
             rx = _fnmatch_re(arg(t), icase=t in ("-ipath", "-iwholename"))
             seen_test.append(t)
-            return lambda e: bool(rx.match(os.fsencode(e.path)))
+            return lambda e: bool(rx.match(e.path))
         if t in ("-lname", "-ilname"):
             rx = _fnmatch_re(arg(t), icase=t == "-ilname")
             seen_test.append(t)
@@ -6764,7 +7653,7 @@ def cmd_find(argv):
                 if not stat.S_ISLNK(e.st.st_mode):
                     return False
                 try:
-                    return bool(rx.match(os.fsencode(os.readlink(e.path))))
+                    return bool(rx.match(os.readlink(e.path)))
                 except OSError:
                     return False
             return lname
@@ -7330,9 +8219,17 @@ COMMANDS = {
     "unxz": lambda a: compressor(a, "unxz", __import__("lzma"), ".xz"),
 }
 
+for _name in ("sha256sum", "md5sum", "sha1sum"):
+    COMMANDS[_name].__doc__ = f"""usage: {_name} [-b] [-t] [-z] [--tag] [FILE]...
+   {_name} -c [--quiet | --status] [--ignore-missing] [--strict] [-w] [FILE]    check the files a list of them names"""
+for _name in ("bzip2", "bunzip2", "xz", "unxz"):
+    COMMANDS[_name].__doc__ = f"""usage: {_name} [-d] [-k] [-f] [-c] [-t] [-0..-9] [FILE]...
+
+Each FILE in place, or stdin to stdout.    -d  unpack    -k  keep FILE    -c  to stdout    -t  test it    -f  over what is there"""
+
+
 def main():
-    """The tool `sys.argv[1]` names, on the rest. Run through boxrun.py, which
-    imports this so that Python keeps it compiled (shell.ts BOXRUN)."""
+    """The tool `sys.argv[1]` names, on the rest: run.py's, which imports this so that Python keeps it compiled."""
     if len(sys.argv) < 2 or sys.argv[1] not in COMMANDS:
         sys.stderr.write(f"usage: box.py <{'|'.join(sorted(COMMANDS))}> [args...]\n")
         raise SystemExit(2)
