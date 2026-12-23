@@ -766,11 +766,14 @@ try {
 
   // Share from the dashboard is the pad's own dialog.
   const dialog = () => owner.locator("dialog.share-dialog");
-  // On CI's Ubuntu, 9 October, this found the pad's card twice, a moment
-  // after the check above found it once. Said with what was there, if again.
+  // On CI's Ubuntu, 9 October, this found two where there is one, and was read
+  // as the pad's card twice; most likely it was the pad's name, as below.
   const cards = await owner.locator(".pad-card").evaluateAll((els) => els.map((e) => `${e.dataset.name} in ${e.parentElement?.className} ${e.isConnected}`));
   if (cards.filter((c) => c.startsWith(`${name} `)).length !== 1) fail(`the dashboard shows each pad once — ${JSON.stringify(cards)}`);
-  await card().first().getByRole("button", { name: "Share" }).click();
+  // By its whole name: a pad called share-endorphin-periscope, as one was on
+  // 23 December, has the word on its Delete too, and `share` is in the list
+  // that names are made from.
+  await card().first().getByRole("button", { name: `Share ${name}` }).click();
   await dialog().waitFor();
   is(await dialog().getByLabel("Who can view").inputValue(), "code", "and in full, in the same dialog as the pad's");
 
