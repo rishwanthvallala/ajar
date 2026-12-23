@@ -37,11 +37,13 @@
  * handshake and this process relays ciphertext. It sees hostnames and byte
  * counts, never content.
  */
+import { lookup } from "node:dns/promises";
+import { realpathSync } from "node:fs";
 import { createServer } from "node:http";
-import { server as wisp } from "@mercuryworkshop/wisp-js/server";
-
-const PORT = Number(process.env.WISP_PORT ?? 8788);
-const HOST = process.env.WISP_HOST ?? "127.0.0.1";
+import { Socket } from "node:net";
+import { pathToFileURL } from "node:url";
+import { logging, packet, server as wisp } from "@mercuryworkshop/wisp-js/server";
+import { WebSocketServer } from "ws";
 
 // Anchored, because an unanchored `pypi\.org` also matches
 // `pypi.org.example.com`, which is a host somebody else controls.
@@ -51,6 +53,11 @@ const ALLOWED = [
   /^python-registry\.wasmer\.app$/,
 ];
 
+// The address each allowed name last resolved to. wisp-js checks what a name
+// resolves to before it lets a stream through, and this is that very answer,
+// so what is connected to is what was checked rather than a second lookup's.
+const addresses = new Map();
+
 Object.assign(wisp.options, {
   hostname_whitelist: ALLOWED,
   port_whitelist: [443],
@@ -59,37 +66,187 @@ Object.assign(wisp.options, {
   allow_loopback_ips: false,
   allow_udp_streams: false,
   allow_tcp_streams: true,
-  // A pad that opens hundreds of sockets is not installing a package.
-  //
-  // Only the total. `stream_limit_per_host` is broken in wisp-js 0.4.1: it does
+  dns_method: async (hostname) => {
+    addresses.delete(hostname);
+    const { address } = await lookup(hostname, { order: "verbatim" });
+    addresses.set(hostname, address);
+    return address;
+  },
+  // Its own stream limits are left alone. `stream_limit_total` counts by
+  // stream id, which one id named again and again got round; `Tunnel` below
+  // counts the sockets. `stream_limit_per_host` throws in 0.4.1: it does
   // `for (let stream of connection.streams)` over what the same file elsewhere
-  // reads with `Object.keys()`, so setting it throws `connection.streams is not
-  // iterable` on the first stream and takes the process down — which presents
-  // as a connection that opens and then cannot carry a byte.
-  stream_limit_total: 32,
-  // Caddy is the only thing that talks to this, so the client address worth
-  // logging is the one it forwards.
-  parse_real_ip: true,
-  parse_real_ip_from: ["127.0.0.1"],
+  // reads with `Object.keys()`, so the first stream took the process down.
 });
+
+// Its warnings repeat whatever name a stranger asked for, up to a message long.
+logging.set_level(logging.ERROR);
 
 // How many tunnels may be open at once, in total and from one address.
 //
-// `stream_limit_total` bounds the sockets inside one tunnel; nothing bounded the
-// tunnels. N connections x 32 streams was unlimited concurrent TCP out of this
-// instance's IP, which is the part that gets an address blocked rather than
-// merely busy.
+// N tunnels x 32 streams was unlimited concurrent TCP out of this instance's
+// IP, which is the part that gets an address blocked rather than merely busy.
 //
-// A pad opens exactly one tunnel while it installs something, so these are
-// generous by the standards of real use: eight tabs from one address, and sixty
-// four people installing at the same moment.
+// The SDK opens one tunnel when something in a tab first uses the network and
+// never closes it, so these counted tabs left open rather than people
+// installing — until a tunnel with nothing in it began to be closed after
+// IDLE_MS. The SDK opens another the next time it needs one.
 const MAX_TUNNELS = 64;
 const MAX_TUNNELS_PER_IP = 8;
+const IDLE_MS = 60_000;
+
+// A pad that opens hundreds of sockets is not installing a package.
+const MAX_STREAMS = 32;
+// The most one tunnel can have this process hold: a message being received
+// (the SDK sends at most 64 KiB in one; ws's own limit is 100 MiB, and four
+// of those half sent were this unit's whole memory), what the far side has
+// not yet taken, and what the browser has not.
+const MAX_MESSAGE = 1 << 20;
+const MAX_UNSENT = 2 << 20;
+const SEND_BUFFER = 1 << 20;
+
+const { ClosePayload, WispPacket, close_reasons, packet_types } = packet;
+
+/**
+ * One connection to the far side, in place of wisp-js's own.
+ *
+ * That one closed with `end()`, which leaves the far side to finish, and could
+ * not be closed at all until it had connected: 300 streams opened and closed
+ * at once left 300 sockets open after the tunnel had gone (23 December). It
+ * also read ahead 128 chunks a stream, and dropped what it had read when the
+ * far side finished first.
+ */
+class Outgoing {
+  unsent = 0;
+
+  constructor(hostname, port) {
+    this.hostname = hostname;
+    this.port = port;
+    this.socket = new Socket();
+    // Whoever waits is told by the "close" that follows.
+    this.socket.on("error", (e) => {
+      if (!this.chunks) console.warn(`could not reach ${hostname}: ${e.message}`);
+    });
+  }
+
+  async connect() {
+    const host = addresses.get(this.hostname);
+    // Its name led nowhere, and without a host connect() means this machine.
+    if (!host) throw new Error("no address");
+    // Closed while its name was being looked up; connect() would revive it.
+    if (this.socket.destroyed) throw new Error("closed before it connected");
+    await new Promise((resolve, reject) => {
+      this.socket.once("connect", resolve);
+      this.socket.once("close", () => reject(new Error("could not connect")));
+      this.socket.setNoDelay(true);
+      this.socket.connect({ host, port: this.port });
+    });
+    // Read as it is asked for, so a slow browser slows the far side down
+    // rather than filling this process.
+    this.chunks = this.socket[Symbol.asyncIterator]();
+  }
+
+  /** The next bytes, or null once there are no more. */
+  async recv() {
+    try {
+      const { done, value } = await this.chunks.next();
+      return done ? null : value;
+    } catch {
+      return null; // reset, or closed from here
+    }
+  }
+
+  async send(data) {
+    await new Promise((sent) => this.socket.write(data, sent));
+    this.unsent -= data.length;
+  }
+
+  close() {
+    this.socket.destroy();
+  }
+
+  pause() {}
+  resume() {}
+}
+
+/** One browser's tunnel: at most MAX_STREAMS sockets, and none after it. */
+class Tunnel extends wisp.ServerConnection {
+  usedAt = Date.now();
+  gone = false;
+
+  constructor(ws, path, version) {
+    // UDP is refused before it gets as far as a socket.
+    super(ws, path, { TCPSocket: Outgoing, UDPSocket: Outgoing, wisp_version: version });
+    this.ws.send_buffer_size = SEND_BUFFER;
+    // A message over MAX_MESSAGE is an error, and then a close.
+    ws.on("error", () => {});
+    ws.on("close", () => this.cleanup());
+  }
+
+  /** Close it, and everything open in it, saying why if there is a why. */
+  end(code, why) {
+    this.ws.close(code, why);
+    this.cleanup();
+  }
+
+  async cleanup() {
+    this.gone = true;
+    // A browser that does not answer the close has 30 seconds to go on sending.
+    this.ws.ws.onmessage = null;
+    // wisp-js waits for the send buffer to go down, which it now may never.
+    this.ws.send_buffer_size = Infinity;
+    await super.cleanup();
+  }
+
+  create_stream(id, type, hostname, port) {
+    // Messages that came with the close are still read after it.
+    if (this.gone) return;
+    // An id in use is somebody's stream. Taking it for another left the first
+    // one's socket open with nothing knowing of it: 400 of them through one
+    // tunnel, and still there when it had closed.
+    if (this.streams[id]) return;
+    if (Object.keys(this.streams).length >= MAX_STREAMS) {
+      const reason = close_reasons.ConnThrottled;
+      this.ws.send(new WispPacket({ type: ClosePayload.type, stream_id: id, payload: new ClosePayload({ reason }) }));
+      return;
+    }
+    super.create_stream(id, type, hostname, port);
+  }
+
+  route_packet(buffer) {
+    // wisp says how much a browser may send before it is told to go on, and
+    // wisp-js does not hold it to that.
+    const stream = buffer.size >= WispPacket.min_size && this.streams[buffer.view.getUint32(1, true)];
+    if (stream && buffer.bytes[0] === packet_types.DATA) {
+      stream.socket.unsent += buffer.size - WispPacket.min_size;
+      const unsent = Object.values(this.streams).reduce((sum, s) => sum + s.socket.unsent, 0);
+      if (unsent > MAX_UNSENT) return this.end(1008, "sent faster than it can be passed on");
+    }
+    super.route_packet(buffer);
+  }
+
+  /** Whether nothing has been open in it for `ms`, as of `now`. */
+  idle(now, ms) {
+    if (Object.keys(this.streams).length > 0) this.usedAt = now;
+    return now - this.usedAt >= ms;
+  }
+
+  async serve() {
+    try {
+      await this.setup();
+      if (this.gone) return this.cleanup(); // setup started its pings
+      await this.run();
+    } catch {
+      this.cleanup(); // not wisp, or closed before it had said so
+    }
+  }
+}
 
 let openTunnels = 0;
 const perIp = new Map();
+const tunnels = new Set();
 
-/** The address Caddy saw, which is the only one worth counting. */
+/** The address nginx saw, which is the only one worth counting. */
 function callerOf(req) {
   const forwarded = req.headers["x-forwarded-for"];
   if (typeof forwarded === "string" && forwarded.length > 0) {
@@ -101,7 +258,9 @@ function callerOf(req) {
   return req.socket.remoteAddress ?? "unknown";
 }
 
-const http = createServer((req, res) => {
+const sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE });
+
+export const http = createServer((req, res) => {
   // Nothing here serves HTTP. Answering the health probe and refusing the rest
   // keeps a stray request from looking like a working open proxy.
   if (req.url === "/healthz") {
@@ -113,51 +272,70 @@ const http = createServer((req, res) => {
 });
 
 http.on("upgrade", (req, socket, head) => {
+  // A refused tunnel's client may reset the connection while it is told so.
+  socket.on("error", () => {});
+  const refuse = (status) => socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
+
+  // Without its last slash wisp-js speaks a second protocol, one destination
+  // to a socket, which nothing here uses and none of the above bounds.
+  if (!req.url.endsWith("/")) return refuse("404 Not Found");
+
   const caller = callerOf(req);
   const mine = perIp.get(caller) ?? 0;
 
   if (openTunnels >= MAX_TUNNELS || mine >= MAX_TUNNELS_PER_IP) {
     // Refused before the WebSocket exists, so there is nothing to tear down and
-    // the client gets a status rather than a silent close.
+    // the client gets a status rather than a silent close. Whose address it is
+    // is in nginx's log, and not in this one.
     const why = openTunnels >= MAX_TUNNELS ? "server" : "address";
-    console.warn(`refusing a tunnel: ${why} limit reached (${caller}, ${openTunnels} open)`);
-    socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
-    return;
+    console.warn(`refusing a tunnel: ${why} limit reached (${openTunnels} open)`);
+    return refuse("503 Service Unavailable");
   }
 
   openTunnels += 1;
   perIp.set(caller, mine + 1);
-
-  // Once, whichever way the socket ends. Releasing twice hands out allowance
-  // nobody gave back; never releasing leaks the ceiling shut after enough
-  // churn, which is worse than having no ceiling because it arrives quietly.
-  let released = false;
-  const release = () => {
-    if (released) return;
-    released = true;
+  // Once, whichever way the socket ends: it closes once. Releasing twice hands
+  // out allowance nobody gave back; never releasing leaks the ceiling shut
+  // after enough churn, which is worse than having no ceiling because it
+  // arrives quietly.
+  socket.once("close", () => {
     openTunnels -= 1;
-    const left = (perIp.get(caller) ?? 1) - 1;
+    const left = perIp.get(caller) - 1;
     if (left > 0) perIp.set(caller, left);
     else perIp.delete(caller);
-  };
-  socket.on("close", release);
-  socket.on("error", release);
+  });
+
+  sockets.handleUpgrade(req, socket, head, (ws) => {
+    ws.binaryType = "arraybuffer";
+    // As wisp-js decides it: only version 2 names a protocol.
+    const tunnel = new Tunnel(ws, req.url, req.headers["sec-websocket-protocol"] ? 2 : 1);
+    tunnels.add(tunnel);
+    ws.on("close", () => tunnels.delete(tunnel));
+    tunnel.serve();
+  });
+});
+
+/** Close every tunnel that has had nothing open in it for `ms`. */
+export function closeIdle(ms = IDLE_MS, now = Date.now()) {
+  for (const tunnel of tunnels) if (tunnel.idle(now, ms)) tunnel.end(1000, "idle");
+}
+
+/** What scripts/check-egress.mjs lets it reach instead, so as to reach nobody. */
+export const options = wisp.options;
+
+// Run, as the unit runs it, and not imported by that check.
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+  const PORT = Number(process.env.WISP_PORT ?? 8788);
+  const HOST = process.env.WISP_HOST ?? "127.0.0.1";
 
   // A proxy that can be killed by one malformed request is a denial of service
   // with extra steps. systemd restarts it, but not losing every other pad's
   // connection in the meantime is worth the guard.
-  try {
-    wisp.routeRequest(req, socket, head);
-  } catch (e) {
-    console.error("upgrade failed:", e?.message ?? e);
-    release();
-    socket.destroy();
-  }
-});
+  process.on("uncaughtException", (e) => console.error("uncaught:", e?.stack ?? e));
+  process.on("unhandledRejection", (e) => console.error("unhandled:", e?.stack ?? e));
 
-process.on("uncaughtException", (e) => console.error("uncaught:", e?.stack ?? e));
-process.on("unhandledRejection", (e) => console.error("unhandled:", e?.stack ?? e));
-
-http.listen(PORT, HOST, () => {
-  console.log(`wisp on ${HOST}:${PORT}, allowing ${ALLOWED.map(String).join(" ")} on 443`);
-});
+  setInterval(closeIdle, 5_000);
+  http.listen(PORT, HOST, () => {
+    console.log(`wisp on ${HOST}:${PORT}, allowing ${ALLOWED.map(String).join(" ")} on 443`);
+  });
+}

@@ -1,0 +1,15 @@
+# What `docker build` is not sent. A folder's own node_modules and dist were
+# copied over what the image had just installed, and the rest is gigabytes of
+# builds and packages, or belongs to whoever ran a relay here: its accounts
+# and their key.
+**/node_modules
+**/dist
+.git
+target
+pad/public/packages
+ajar-pads
+ajar-accounts.db*
+ajar-usage.db*
+**/*.key
+**/*.pem
+**/.env*

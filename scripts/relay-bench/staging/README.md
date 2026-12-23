@@ -4,6 +4,8 @@ What `docs/dev/scaling.md`, "On the box's own hardware", was measured with on
 13 November 2026: a t4g.small like production's, set up as production runs —
 the relay with its flags, memory cap and limits, Caddy with production's
 Caddyfile and its logs — and a load generator beside it. Never production.
+Production's front has been nginx since the day after; this is kept as it was
+because those numbers cannot be measured again without it.
 
 1. `up.sh` — the two machines, in a security group that lets them reach
    only each other; prints their ids and private addresses. Costs cents an

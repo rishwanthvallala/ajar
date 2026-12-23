@@ -326,6 +326,9 @@ code.rishwanth.dev {
 	@wisp path /wisp /wisp/*
 	handle @wisp {
 		reverse_proxy 127.0.0.1:8788 {
+			# Its tunnels are counted by address; without this, by whatever
+			# address the visitor wrote.
+			header_up X-Forwarded-For {client_ip}
 			transport http {
 				read_timeout 24h
 				write_timeout 24h

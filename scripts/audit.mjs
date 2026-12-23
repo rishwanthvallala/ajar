@@ -7,10 +7,11 @@
 //   node scripts/audit.mjs --fresh       # and what the lockfiles moved to, since HEAD, that was published under a week ago
 //   node scripts/audit.mjs --fresh 14 --since v0.0.9
 //
-// Three lockfiles: Cargo.lock (the relay on the box, and the agent on a
+// Four lockfiles: Cargo.lock (the relay on the box, and the agent on a
 // host's machine), package-lock.json (what is bundled into the two pages, and
-// what builds them) and deploy/wisp/package-lock.json (what the egress server
-// runs on, on the box). What the box's own system holds — nginx, OpenSSL,
+// what builds them), deploy/wisp/package-lock.json (what the egress server
+// runs on, on the box) and pad/scripts/webc-trim/Cargo.lock (what takes the
+// packages apart as they are mirrored). What the box's own system holds — nginx, OpenSSL,
 // Node, the kernel — is not here and cannot be: docs/dev/dependencies.md,
 // "The box's own packages".
 //
@@ -47,6 +48,12 @@ const KNOWN = [
     path: "web/node_modules/dompurify",
     why: "the same, for Monaco 0.56",
   },
+  {
+    lock: "pad/scripts/webc-trim/Cargo.lock",
+    name: "memmap2",
+    id: "RUSTSEC-2026-0186",
+    why: "webc names the 0.6 line; the calls it is about are never made, and the trimmer reads packages on the machine that mirrors them",
+  },
 ];
 
 const argv = process.argv.slice(2);
@@ -82,6 +89,7 @@ const LOCKS = [
   { file: "Cargo.lock", ecosystem: "crates.io", read: crates },
   { file: "package-lock.json", ecosystem: "npm", read: packages },
   { file: "deploy/wisp/package-lock.json", ecosystem: "npm", read: packages },
+  { file: "pad/scripts/webc-trim/Cargo.lock", ecosystem: "crates.io", read: crates },
 ];
 
 async function json(url, init) {
@@ -109,15 +117,19 @@ for (const { file, ecosystem, read } of LOCKS) {
   const locked = read(readFileSync(file, "utf8"));
   const versions = [...new Map(locked.map((p) => [`${p.name}@${p.version}`, p])).values()];
   const found = new Map(); // name@version → ids
-  for (let i = 0; i < versions.length; i += 500) {
-    const chunk = versions.slice(i, i + 500);
+  const asking = versions.map((p) => ({ key: `${p.name}@${p.version}`, query: { package: { name: p.name, ecosystem }, version: p.version } }));
+  while (asking.length) {
+    const chunk = asking.splice(0, 500);
     const { results } = await json("https://api.osv.dev/v1/querybatch", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ queries: chunk.map((p) => ({ package: { name: p.name, ecosystem }, version: p.version })) }),
+      body: JSON.stringify({ queries: chunk.map((c) => c.query) }),
     });
-    chunk.forEach((p, n) => {
-      if (results[n].vulns?.length) found.set(`${p.name}@${p.version}`, results[n].vulns.map((v) => v.id));
+    chunk.forEach(({ key, query }, n) => {
+      const { vulns = [], next_page_token: more } = results[n];
+      if (vulns.length) found.set(key, [...(found.get(key) ?? []), ...vulns.map((v) => v.id)]);
+      // A long answer comes in pages, the first of which looks like all of it.
+      if (more) asking.push({ key, query: { ...query, page_token: more } });
     });
   }
 

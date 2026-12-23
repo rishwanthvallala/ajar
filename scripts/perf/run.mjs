@@ -47,6 +47,8 @@ const PROFILE = {
 };
 
 const results = {};
+/** The parts of the baseline this run set out to measure, each a prefix of its metrics' names. */
+const asked = [];
 const put = (key, value) => {
   if (value !== null && value !== undefined) results[key] = value;
 };
@@ -73,7 +75,9 @@ function aggregate(prefix, out) {
   for (const { scenario, run, ...metrics } of rows) {
     for (const [k, v] of Object.entries(metrics)) (by[`${prefix}.${scenario}.${k}`] ??= []).push(v);
   }
-  for (const [k, vs] of Object.entries(by)) put(k, typeof vs[0] === "number" ? median(vs) : vs.at(-1));
+  // A run that did not get there says null, and then there is no median to
+  // give: sorted among the others it was a 0, the best time there is.
+  for (const [k, vs] of Object.entries(by)) put(k, vs.includes(null) ? null : typeof vs[0] === "number" ? median(vs) : vs.at(-1));
 }
 
 // ---------------------------------------------------------------- the lab
@@ -84,6 +88,7 @@ if (want("lab")) {
     const { link, cpu } = PROFILE[profile];
     const scenarios = ONLY_SCENARIOS ?? PROFILE[profile].scenarios;
     say(`lab, ${profile}: ${scenarios}, ${RUNS} runs`);
+    asked.push(...scenarios.split(",").map((s) => `lab.${profile}.${s}.`));
     execFileSync(`${ROOT}scripts/perf/lab.sh`, ["start", link], { stdio: "inherit" });
     try {
       const out = await capture("node", ["scripts/perf/browser.mjs", "https://code.rishwanth.dev:18443", scenarios, String(RUNS)], { LAB: "1", ...(cpu ? { CPU_SLOWDOWN: String(cpu) } : {}) });
@@ -104,17 +109,20 @@ if (want("ajar")) {
   execFileSync("node", ["pad/scripts/compress-static.mjs", "web/dist"], { cwd: ROOT, stdio: "ignore" });
   for (const profile of AJAR_PROFILES) {
     say(`ajar, ${profile}: ${ONLY_SCENARIOS ?? "its scenarios"}, ${RUNS} runs`);
+    asked.push(...(ONLY_SCENARIOS?.split(",") ?? [""]).map((s) => `ajar.${profile}.${s && `${s}.`}`));
     aggregate(`ajar.${profile}`, await capture("node", ["scripts/perf/ajar-lab.mjs", profile, ONLY_SCENARIOS ?? "", String(RUNS)]));
   }
 }
 if (want("ajar-live")) {
   say("ajar, live: a session through production, once");
+  asked.push(...(ONLY_SCENARIOS?.split(",") ?? [""]).map((s) => `ajar.live.${s && `${s}.`}`));
   aggregate("ajar.live", await capture("node", ["scripts/perf/ajar-lab.mjs", "live", ONLY_SCENARIOS ?? "", "1"]));
 }
 
 // ---------------------------------------------------------------- the server
 
 if (want("server")) {
+  asked.push("server.");
   const bench = (mode) => {
     say(`server: relay-bench ${mode}`);
     const out = execFileSync(`${ROOT}scripts/relay-bench/run.sh`, [mode], { cwd: ROOT, encoding: "utf8", env: { ...process.env, DUR: "8" } });
@@ -169,6 +177,7 @@ if (want("server")) {
 
 if (want("live")) {
   say("live: a newcomer on production, once");
+  asked.push("live.");
   aggregate("live", await capture("node", ["scripts/perf/browser.mjs", "https://code.rishwanth.dev", "edit,run-now", "1"]));
   // DNS, cold: our provider's own answer, and a public resolver that has
   // never seen the name asked (a random one under the domain).
@@ -200,8 +209,13 @@ say(`written: ${file}`);
 /** Which way is better for a metric, by its name. */
 const better = (key) =>
   /(rps|per_second|mb_per_second|delivered)$/.test(key) ? "higher" : /(_ms|bytes|bytes_[a-z_]+|heap_mb|rss_mb|binary_mb|cpu_pct|requests|layout_shift|kb_per_save)$/.test(key) ? "lower" : null;
-/** Worse by more than noise: times by 15% and 40 ms, bytes by 2% and 4 KB, throughput by 10%, memory by 15%. */
+/**
+ * Worse by more than noise: times by 15% and 40 ms, bytes by 2% and 4 KB,
+ * throughput by 10%, memory by 15%. Not measured at all is worse than any of
+ * them: the page never got there.
+ */
 function worse(key, base, now) {
+  if (now === undefined || now === null) return true;
   if (typeof base !== "number" || typeof now !== "number") return base !== now && typeof base === "boolean" ? true : false;
   const dir = better(key);
   if (dir === "higher") return now < base * 0.9;
@@ -211,6 +225,8 @@ function worse(key, base, now) {
   // Long tasks come whole or not at all, a task being one only past 50 ms:
   // the sum jumps between 0 and 50-odd from one run to the next.
   if (/long_tasks/.test(key)) return now - base > 100;
+  // The server answers in a few milliseconds, so forty more is never noise there.
+  if (/^server\..*_ms$/.test(key)) return now > base * 1.25 && now - base > 5;
   if (/_ms$/.test(key)) return now > base * 1.15 && now - base > 40;
   if (/bytes|kb_per_save/.test(key)) return now > base * 1.02 && now - base > 4096;
   if (/heap_mb|rss_mb/.test(key)) return now > base * 1.15 && now - base > 5;
@@ -233,16 +249,16 @@ function improved(key, base, now) {
 if (existsSync(BASELINE)) {
   const base = JSON.parse(readFileSync(BASELINE, "utf8"));
   const rows = [];
-  for (const [key, now] of Object.entries(results)) {
-    if (!(key in base.metrics)) continue;
-    const was = base.metrics[key];
+  for (const [key, was] of Object.entries(base.metrics)) {
+    if (!(key in results) && !asked.some((part) => key.startsWith(part))) continue;
+    const now = results[key];
     const state = worse(key, was, now) ? "WORSE" : improved(key, was, now) ? "better" : "same";
     rows.push({ key, was, now, state });
   }
   const regressions = rows.filter((r) => r.state === "WORSE");
   const gains = rows.filter((r) => r.state === "better");
   console.log(`\nagainst the baseline (${base.commit}, ${base.at.slice(0, 10)}): ${rows.length} metrics compared, ${gains.length} better, ${regressions.length} worse`);
-  for (const r of [...regressions, ...gains]) console.log(`  ${r.state.padEnd(6)} ${r.key.padEnd(60)} ${String(r.was).padStart(10)} → ${r.now}`);
+  for (const r of [...regressions, ...gains]) console.log(`  ${r.state.padEnd(6)} ${r.key.padEnd(60)} ${String(r.was).padStart(10)} → ${r.now ?? "not measured"}`);
   if (regressions.length && !flag("--save")) process.exitCode = 1;
 } else {
   console.log("\nno baseline yet: --save makes this one it");

@@ -3,7 +3,7 @@
 # Install to /etc/systemd/system/ajar-wisp.service, then:
 #     systemctl daemon-reload && systemctl enable --now ajar-wisp
 #
-# It binds loopback only. Caddy is what faces the internet, at
+# It binds loopback only. nginx is what faces the internet, at
 # wss://code.rishwanth.dev/wisp.
 
 [Unit]
@@ -12,15 +12,21 @@ Documentation=https://github.com/rishwanthvallala/ajar/blob/main/docs/dev/networ
 After=network-online.target
 Wants=network-online.target
 
-# Rate limiting lives in [Unit]: systemd ignores these under [Service] and
-# says so in the journal, which is easy to miss and leaves the limit off.
-StartLimitIntervalSec=60
-StartLimitBurst=5
+# Started again however often it dies. It keeps nothing between runs, so there
+# is nothing a restart loop would lose, and a limit on starts let whoever could
+# kill it five times in a minute have it stopped for good.
+StartLimitIntervalSec=0
 
 [Service]
 Type=exec
-User=ajar
-Group=ajar
+# A user of its own, made when it starts, and no sight of what is the relay's:
+# this is the process that reads whatever a stranger's browser sends. As `ajar`
+# a flaw in it, or in the packages it runs on, could read every pad, the
+# accounts and their key, and the relay's environment with its secrets in it.
+DynamicUser=yes
+InaccessiblePaths=-/var/lib/ajar -/etc/ajar
+ProtectProc=invisible
+ProcSubset=pid
 ExecStart=/usr/bin/node /srv/ajar/wisp/wisp-server.mjs
 WorkingDirectory=/srv/ajar/wisp
 Environment=WISP_HOST=127.0.0.1
@@ -37,19 +43,21 @@ RestartSec=2s
 #
 # 169.254.169.254 hands out this instance's IAM credentials to anything that
 # can make an HTTP request from it, so it is denied at the kernel. Loopback is
-# allowed because Caddy reaches this service over it — and allow wins over
+# allowed because nginx reaches this service over it — and allow wins over
 # deny, which is why the loopback range is listed separately rather than being
 # left to fall through.
 IPAddressDeny=169.254.0.0/16 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fd00::/8 fe80::/10
 IPAddressAllow=127.0.0.0/8 ::1
 
 NoNewPrivileges=true
+CapabilityBoundingSet=
 PrivateTmp=true
 PrivateDevices=true
 ProtectSystem=strict
 ProtectHome=true
 ProtectKernelTunables=true
 ProtectKernelModules=true
+ProtectKernelLogs=true
 ProtectControlGroups=true
 ProtectClock=true
 ProtectHostname=true

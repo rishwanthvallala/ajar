@@ -12,8 +12,9 @@ export PATH="$HOME/.cargo/bin:$PATH"
 #   ./scripts/check.sh web           typecheck, every frontend build
 #   ./scripts/check.sh ajar          the agent, relay and guest page: smoke and UI
 #   ./scripts/check.sh pad           the pad's browser checks
+#   ./scripts/check.sh pad-more      the rest of them: accounts, paying, two places, suggestions, the preview
 #
-# `ajar` and `pad` need what `web` builds; CI runs `web` first in each job.
+# `ajar`, `pad` and `pad-more` need what `web` builds; CI builds it first in each job.
 
 # Skipping is deliberate and opt-in, never something a missing dependency
 # decides. Whatever is skipped is named in the summary, so "all green" keeps
@@ -59,6 +60,16 @@ part_web() {
     | while read -r src; do [ -e "$src" ] || echo "  $src"; done)
   if [ -n "$missing" ]; then
     echo "Dockerfile copies paths that do not exist:" >&2
+    echo "$missing" >&2
+    exit 1
+  fi
+  # And the other half: what the relay has built into it from outside crates/
+  # is copied. The guide for programs was not, from 9 December, and no image
+  # built. (What it reads from deploy/, only its tests do.)
+  missing=$(grep -rhoE 'include_(str|bytes)!\("(\.\./)+[^"]+' crates | sed 's|.*\.\./||' | grep -v '^deploy/' | sort -u \
+    | while read -r src; do grep -q "^COPY $src " Dockerfile || echo "  $src"; done)
+  if [ -n "$missing" ]; then
+    echo "the relay is built with files the Dockerfile does not copy:" >&2
     echo "$missing" >&2
     exit 1
   fi
@@ -128,6 +139,13 @@ part_ajar() {
   fi
 
   if [ "${AJAR_SKIP_UI:-}" = "1" ]; then
+    echo "── ui: what a guest's page does to the guest ─── skipped (AJAR_SKIP_UI=1) ──"
+  else
+    echo "── ui: what a guest's page does to the guest ─────────"
+    node scripts/check-guest-page.mjs
+  fi
+
+  if [ "${AJAR_SKIP_UI:-}" = "1" ]; then
     echo "── ui: a guest's terminal, key by key ─── skipped (AJAR_SKIP_UI=1) ──"
   else
     echo "── ui: a guest's terminal, key by key ────────────────"
@@ -140,6 +158,10 @@ part_ajar() {
   echo "── smoke: accounts — sign-in, and roles in the store and the room"
   node scripts/smoke-accounts.mjs
 
+  # On whichever Node this is; CI runs it on the box's as well (ci.yml).
+  echo "── the egress server: what one tunnel can do to it ───"
+  node scripts/check-egress.mjs
+
   echo "── smoke: abuse ──────────────────────────────────────"
   node scripts/smoke-abuse.mjs
 
@@ -150,6 +172,9 @@ part_ajar() {
 part_pad() {
   echo "── build for the pad's checks: the relay ─────────────"
   cargo build --quiet -p ajar-relay
+
+  echo "── the pad's shell commands, held to the real ones ───"
+  python3 pad/scripts/tools-check.py
 
   # The pad's own checks lived only in `npm run check` under pad/, which nothing
   # ran, and an error Run never showed went unnoticed for two weeks. These two
@@ -185,11 +210,17 @@ part_pad-more() {
     node pad/scripts/accounts-check.mjs
     echo "── ui: paying for the paid plan ──────────────────────"
     node pad/scripts/billing-check.mjs
+    echo "── ui: what the pad's pages do to the person at them ─"
+    node pad/scripts/page-check.mjs
     echo "── ui: two places in one pad ─────────────────────────"
     node pad/scripts/pair-check.mjs
-    # Skips without the model in pad/public/packages, which CI does not have.
+    echo "── ui: what is typed and made in a pad is kept ───────"
+    node pad/scripts/keep-check.mjs
+    # Skips without the model in pad/public/packages, which CI does not have,
+    # and is then named at the end with whatever else was.
     echo "── ui: suggestions as you type ───────────────────────"
     node pad/scripts/complete-check.mjs
+    [ -f pad/public/packages/ajar-complete.json ] || skipped="suggestions as you type, for want of the model"
     # Last, because it needs a build of its own: the preview origin is
     # compiled in, and this one is the check's local host. The dist it leaves
     # is that build; deploy.sh makes its own.
@@ -208,7 +239,7 @@ done
 
 echo
 if [ -n "$skipped" ]; then
-  echo "all green except $skipped — skipped on purpose, so this is not a full gate"
+  echo "all green except $skipped — skipped, so this is not a full gate"
 else
   echo "all green"
 fi

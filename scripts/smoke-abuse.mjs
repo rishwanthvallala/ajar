@@ -110,12 +110,12 @@ async function main() {
   const held = [];
   const opener = peer("opener", "floodme");
   const first = await tryConnect(opener);
-  if (!first.joined) return fail(`could not open the session at all: ${first.why}`);
+  if (!first.joined) throw new Error(`could not open the session at all: ${first.why}`);
   held.push(opener);
 
   let refusedAt = null;
-  // One past the ceiling: the opener spent an Open slot, not a Join one, so a
-  // full Join budget is still available behind it.
+  // Past the ceiling whichever budget the opener's own socket came out of: it
+  // was an Open slot until December, and is one of the joins since.
   for (let i = 0; i < MAX_JOINS + 1; i++) {
     const p = peer(`flood-${i}`, "floodme");
     const r = await tryConnect(p);
@@ -256,7 +256,7 @@ async function main() {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ writes: [{ path: "big.txt", content: "r".repeat(BIG) }] }),
   });
-  if (!put.ok) return fail(`could not store the pad the read checks need: ${put.status}`);
+  if (!put.ok) throw new Error(`could not store the pad the read checks need: ${put.status}`);
 
   await sleep(300);
   const before = rssMiB(relay.pid);
@@ -430,9 +430,11 @@ async function main() {
   finish(procs, "the relay refuses abuse and keeps serving");
 }
 
+// A relay that dies under the flood ends here, in a fetch it does not answer:
+// the very thing this suite is for, and until 23 December it was reported as
+// a pass, since `finish` was not told that anything had failed.
 main().catch((e) => {
-  console.error(e);
+  fail(e.stack ?? String(e));
   rmSync(padDir, { recursive: true, force: true });
-  finish(procs, null);
-  process.exit(1);
+  finish(procs, "");
 });

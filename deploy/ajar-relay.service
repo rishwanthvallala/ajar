@@ -3,7 +3,7 @@
 # Install to /etc/systemd/system/ajar-relay.service, then:
 #     systemctl daemon-reload && systemctl enable --now ajar-relay
 #
-# It binds loopback only. Caddy is what faces the internet.
+# It binds loopback only. nginx is what faces the internet (deploy/front).
 
 [Unit]
 Description=ajar relay
@@ -41,8 +41,12 @@ EnvironmentFile=-/etc/ajar/limits.env
 EnvironmentFile=-/etc/ajar/relay.env
 
 # Creates /var/lib/ajar owned by the service user, so the pad store needs no
-# step in the bootstrap script that someone can forget on a new box.
+# step in the bootstrap script that someone can forget on a new box. Nobody
+# else's to read, nor what is made in it: accounts.db holds names and addresses,
+# and SQLite made it readable by every user of the box.
 StateDirectory=ajar
+StateDirectoryMode=0700
+UMask=0077
 
 Restart=always
 RestartSec=2s
@@ -52,15 +56,20 @@ RestartSec=2s
 # The relay reads a directory of static files and talks to one socket. It has
 # no business doing anything else, and saying so costs nothing.
 NoNewPrivileges=true
+CapabilityBoundingSet=
 PrivateTmp=true
 PrivateDevices=true
 ProtectSystem=strict
 ProtectHome=true
 ProtectKernelTunables=true
 ProtectKernelModules=true
+ProtectKernelLogs=true
 ProtectControlGroups=true
 ProtectClock=true
 ProtectHostname=true
+ProtectProc=invisible
+ProcSubset=pid
+RemoveIPC=true
 RestrictNamespaces=true
 RestrictRealtime=true
 RestrictSUIDSGID=true

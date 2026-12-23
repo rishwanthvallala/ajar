@@ -30,11 +30,12 @@ RUN node pad/scripts/compress-static.mjs web/dist
 FROM rust:1-alpine AS build
 RUN apk add --no-cache musl-dev
 WORKDIR /src
-# Cache the dependency build across source changes.
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
 COPY install.sh ./
 COPY run.sh ./
+# What `GET /api/` answers, built in.
+COPY docs/use/pad-api.md docs/use/pad-api.md
 RUN cargo build --release -p ajar-relay
 
 FROM alpine:3

@@ -47,8 +47,16 @@ for target in $(candidates "${1:-}"); do
         echo "  skip  $target — unknown to this rustc"
         continue
     fi
-    if ! cargo build --release --target "$target" -p ajar 2>/dev/null; then
+    if [ ! -d "$(rustc --print sysroot)/lib/rustlib/$target/lib" ]; then
         echo "  skip  $target — no toolchain (rustup target add $target)"
+        continue
+    fi
+    # What cargo says is shown when it stops: a mistake in the code was a
+    # "no toolchain" here, and a release one tarball short.
+    if ! said=$(cargo build --locked --release --target "$target" -p ajar 2>&1); then
+        echo "$said" | grep -A 6 '^error' | head -n 30 >&2 || echo "$said" | tail -n 10 >&2
+        [ "$target" != "$(host_target)" ] || exit 1
+        echo "  skip  $target — cargo stopped, as above; it needs a linker for it"
         continue
     fi
 

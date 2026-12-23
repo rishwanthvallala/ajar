@@ -4,16 +4,27 @@ name: ci
 # another: a run is as long as its longest part, about half what the whole of
 # check.sh took on one machine. And a run that passes on main deploys
 # (`deploy`, at the end).
+#
+# Not for a change to the documents alone — but docs/use is not only that: it
+# is the pad's /help, ajar's, and what `GET /api/` answers, each built in. Until
+# 23 December a correction to one of those went nowhere, and said nothing.
 on:
   push:
     branches: [main]
-    paths-ignore: ["docs/**", "**.md"]
+    paths: ["**", "!docs/**", "!**.md", "docs/use/**"]
   pull_request:
-    paths-ignore: ["docs/**", "**.md"]
+    paths: ["**", "!docs/**", "!**.md", "docs/use/**"]
   # Run again by hand — a flaky check, or a deploy to retry — from the
-  # Actions tab. Not with an empty commit: with paths-ignore, a push that
+  # Actions tab. Not with an empty commit: with a list of paths, a push that
   # changes no file starts no run at all (c24d315, 16 October).
   workflow_dispatch:
+
+# All that a job which only checks needs of the repository; the deploy asks for
+# its own. The actions are named by commit, with the tag it was in a comment:
+# a tag is moved by whoever has the action's repository, and what it names runs
+# here (docs/dev/dependencies.md, "The actions").
+permissions:
+  contents: read
 
 # A pull request's older runs are superseded; main's are not, since each one
 # may end in a deploy.
@@ -51,8 +62,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: npm
@@ -74,11 +85,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: scripts/ci-annotate.sh "rust on ${{ matrix.os }}" ./scripts/check.sh rust
 
   # The agent, the relay and the guest's page: every smoke suite and their UI
@@ -91,10 +103,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: npm
@@ -102,7 +116,7 @@ jobs:
       - run: npm ci --no-audit --no-fund
       # The UI suite drives a real browser. Without this it would skip, and
       # a check that skips in the one place it has to run is not a check.
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.os == 'macOS' && '~/Library/Caches/ms-playwright' || '~/.cache/ms-playwright' }}
           key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
@@ -131,7 +145,7 @@ jobs:
       # The rate limits live in the Caddyfile, which nothing else here reads.
       # Built for the server too, so a plugin that stops compiling for arm64
       # fails here rather than halfway through a deploy.
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         if: matrix.os == 'ubuntu-latest'
         with:
           go-version-file: deploy/caddy/go.mod
@@ -157,9 +171,21 @@ jobs:
             docker run --rm -v "$PWD/deploy:/deploy:ro" ubuntu:24.04 bash -c '
               export DEBIAN_FRONTEND=noninteractive
               apt-get update -qq >/dev/null
-              apt-get install -y -qq nginx libnginx-mod-http-headers-more-filter libnginx-mod-http-brotli-static libnginx-mod-http-brotli-filter curl python3 >/dev/null
+              apt-get install -y -qq nginx libnginx-mod-http-headers-more-filter libnginx-mod-http-brotli-static libnginx-mod-http-brotli-filter ca-certificates curl python3 >/dev/null
               nginx -v
               /deploy/nginx/check.sh'
+      # The box's Node is Ubuntu 24.04's, 18, and nothing else here runs the
+      # egress server on it: the smoke suites have this job's own.
+      - name: What one tunnel can do to the egress server, on the box's Node
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          scripts/ci-annotate.sh "the egress server" \
+            docker run --rm -v "$PWD:/repo:ro" ubuntu:24.04 bash -c '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq >/dev/null
+              apt-get install -y -qq nodejs >/dev/null
+              node -v
+              node /repo/scripts/check-egress.mjs'
 
   # The pad's browser checks. The pad runs in a browser and its server on
   # Linux, so Linux alone: on a Mac they took a third of that job's time.
@@ -167,16 +193,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: package-lock.json
       - run: npm ci --no-audit --no-fund
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
@@ -194,16 +222,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: package-lock.json
       - run: npm ci --no-audit --no-fund
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
@@ -226,11 +256,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           targets: ${{ matrix.os == 'ubuntu-latest' && 'x86_64-unknown-linux-musl' || '' }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: musl's C compiler, and the shells a new user might have
         if: matrix.os == 'ubuntu-latest'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools zsh
@@ -251,7 +282,7 @@ jobs:
     outputs:
       ok: ${{ steps.files.outputs.ok }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - id: files
         run: |
           if [ -s deploy/ci-deploy.pub ] && [ -s deploy/known_hosts ]; then
@@ -276,39 +307,45 @@ jobs:
       id-token: write
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           # What changed since the commit the relay runs.
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: package-lock.json
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: deploy/caddy/go.mod
           cache-dependency-path: deploy/caddy/go.sum
       # No AWS keys in GitHub: the job's own token, exchanged for a role that
       # can do nothing but open ssh to the relay and read the deploy key.
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: arn:aws:iam::224399155801:role/ajar-deploy-github
           aws-region: ap-south-1
       - name: The AWS CLI and the Session Manager plugin, which ssh rides on
+        # By version and by hash: they are installed as root, in the job that
+        # holds the role.
         run: |
           aws --version || {
-            curl -fsSL https://awscli.amazonaws.com/awscli-exe-linux-aarch64.zip -o "$RUNNER_TEMP/awscli.zip"
+            curl -fsSL https://awscli.amazonaws.com/awscli-exe-linux-aarch64-2.44.1.zip -o "$RUNNER_TEMP/awscli.zip"
+            echo "a2ab353d6ce5db0eb89d5d79f01da5858f049074d9a8a79ebf0c6e070832c20c  $RUNNER_TEMP/awscli.zip" | sha256sum -c
             unzip -q "$RUNNER_TEMP/awscli.zip" -d "$RUNNER_TEMP"
             sudo "$RUNNER_TEMP/aws/install"
           }
-          curl -fsSL https://s3.amazonaws.com/session-manager-downloads/plugin/latest/ubuntu_arm64/session-manager-plugin.deb -o "$RUNNER_TEMP/ssm.deb"
+          curl -fsSL https://s3.amazonaws.com/session-manager-downloads/plugin/1.2.896.0/ubuntu_arm64/session-manager-plugin.deb -o "$RUNNER_TEMP/ssm.deb"
+          echo "914eeca87b18b55356c58be197080f73742b3ca60d3823f0a45670dc9056aa9c  $RUNNER_TEMP/ssm.deb" | sha256sum -c
           sudo dpkg -i "$RUNNER_TEMP/ssm.deb" >/dev/null
       # The pad's 1 GB of packages, kept between runs and topped up from the
       # relay (from-ci.sh), rather than fetched whole every time.
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: pad/public/packages
           key: pad-packages-${{ hashFiles('pad/src/runtime.ts', 'pad/src/toolchains.ts', 'pad/public/sw.js', 'pad/scripts/fetch-packages.mjs', 'pad/scripts/build-java.mjs', 'pad/scripts/build-cxx.mjs', 'pad/scripts/brotli-packages.mjs') }}

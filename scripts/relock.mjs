@@ -23,13 +23,14 @@ import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
 if (!args.length) {
   console.error("usage: node scripts/relock.mjs <npm arguments>, as in: update --before=2026-11-21 vite");
   process.exit(2);
 }
-const root = new URL("..", import.meta.url).pathname;
+const root = fileURLToPath(new URL("..", import.meta.url));
 const read = (path) => JSON.parse(readFileSync(path, "utf8"));
 
 // Every manifest npm reads: the root's and each workspace's.
@@ -53,7 +54,10 @@ try {
     cwd: work,
     stdio: "inherit",
   });
-  if (npm.status !== 0) process.exit(npm.status ?? 1);
+  if (npm.status !== 0) {
+    rmSync(work, { recursive: true, force: true }); // exit() does not come by the finally
+    process.exit(npm.status ?? 1);
+  }
 
   const before = read(join(root, "package-lock.json")).packages;
   const lock = read(join(work, "package-lock.json"));

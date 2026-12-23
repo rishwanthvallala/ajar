@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 # Build the relay for the server and ship it.
 #
-#     ./deploy/deploy.sh root@ajar.rishwanth.dev
+#     ./deploy/deploy.sh ajar-relay
+#
+# `ajar-relay` is ssh's name for the box, over SSM: nothing answers on its
+# address (docs/dev/operations.md, "Setting up a new machine").
 #
 # Cross-compiles for aarch64 Linux, builds the web client, copies both up,
 # and restarts the service. Idempotent: run it again for every deploy.
 #
 # First time on a fresh box, run `./deploy/deploy.sh <host> --bootstrap` to
-# create the user, install Caddy and the unit files.
+# create the relay's user and folders first, with Caddy, for going back to; the
+# rest of the deploy installs nginx, the units and everything else.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -53,7 +57,7 @@ push_nginx() {
     scp -q "$staged"/* "$HOST:/tmp/ajar-nginx/"
     rm -rf "$staged"
     if ! ssh "$HOST" "$SUDO env SITES='$SITES' bash -euo pipefail /tmp/ajar-nginx/switch.sh"; then
-        echo "  nginx was not updated; what was serving before is serving still" >&2
+        echo "  nginx was not updated; what was serving before is serving still, and its files are back" >&2
         return 1
     fi
 }
@@ -78,8 +82,10 @@ push_caddyfile() {
         printf '  the Caddyfile is unchanged; caddy left as it is\n'
         return 0
     fi
+    # The one it replaces is kept beside it, and put back if this one is not
+    # valid: left there, it was what the next restart would have read.
     printf '%s\n' "$rendered" \
-        | ssh "$HOST" "cat > /tmp/Caddyfile && $SUDO mv /tmp/Caddyfile /etc/caddy/Caddyfile"
+        | ssh "$HOST" "cat > /tmp/Caddyfile && $SUDO sh -c 'cp -p /etc/caddy/Caddyfile /etc/caddy/Caddyfile.before 2>/dev/null; mv /tmp/Caddyfile /etc/caddy/Caddyfile'"
     # Validated before it is loaded: a reload with a broken file leaves the old
     # config running, which looks like the deploy did nothing at all. By the binary
     # that will run it, named by path — the packaged one at /usr/bin rejects the
@@ -93,6 +99,7 @@ push_caddyfile() {
     if ! ssh "$HOST" "$VALIDATE" >/dev/null 2>&1; then
         echo "  the Caddyfile is not valid; nothing was reloaded" >&2
         ssh "$HOST" "$VALIDATE" >&2 || true
+        ssh "$HOST" "$SUDO sh -c '[ ! -f /etc/caddy/Caddyfile.before ] || mv /etc/caddy/Caddyfile.before /etc/caddy/Caddyfile'"
         return 1
     fi
     ssh "$HOST" "$SUDO chown -R caddy:caddy /var/log/caddy"
@@ -136,11 +143,16 @@ fi
 # toolchain will not. Three ways, in order of how little they assume (the
 # container's image already has the C compiler):
 BIN="target/$TARGET/release/ajar-relay"
+built=$(mktemp)
 if command -v cross >/dev/null 2>&1; then
     cross build --release --target "$TARGET" -p ajar-relay
-elif cargo build --release --target "$TARGET" -p ajar-relay 2>/dev/null; then
+elif cargo build --release --target "$TARGET" -p ajar-relay 2>"$built"; then
     :
 else
+    # Said, because a mistake in the code ends here as well as a machine with
+    # no linker, and thrown away it was ten minutes in a container to hear it.
+    echo "  cargo alone could not build it here:" >&2
+    { grep -m 3 -A 3 '^error' "$built" || tail -n 5 "$built"; } >&2
     # Borrow a Linux toolchain. On an arm64 host this is a native build
     # rather than a cross one, which is why no linker had to be found.
     runtime=""
@@ -161,6 +173,8 @@ else
         bash -c "CARGO_TARGET_DIR=/src/target/container cargo build --release -p ajar-relay"
     BIN="target/container/release/ajar-relay"
 fi
+
+rm -f "$built"
 
 say "installing the frontend workspace"
 npm ci --silent --no-audit --no-fund
@@ -217,9 +231,25 @@ fi
 # A brotli copy beside each package for nginx to send (brotli-packages.mjs):
 # made once, in a minute and a half for each 46 MB, and kept after that.
 node pad/scripts/brotli-packages.mjs
+# One address may have so many of the biggest packages, all of them counted
+# together, and nginx.conf names which those are. One it does not name — a
+# language moved to a new version, with a new hash — would be limited on its
+# own instead, on top of the rest (docs/dev/security.md, "At the edge").
+big=$(sed -nE 's/^ *"~\^(.*)" \$addr_key;$/\1/p' deploy/nginx/nginx.conf | paste -sd '|' -)
+unnamed=$(find pad/public/packages/ -name '*.gz' -size +15000000c | sed 's|^pad/public||; s|\.gz$||' | grep -vE "^($big)" || true)
+if [ -n "$unnamed" ]; then
+    echo "  over 15 MB as gzip, and not among the big packages in deploy/nginx/nginx.conf (\$big_key):" >&2
+    echo "$unnamed" | sed 's/^/      /' >&2
+    exit 1
+fi
 VITE_PREVIEW_ORIGIN="${AJAR_PREVIEW_ORIGIN:-https://preview.rishwanth.dev}" \
 VITE_WISP_URL="${AJAR_WISP_URL:-wss://code.rishwanth.dev/wisp}" \
     npm run build:pad --silent >/dev/null
+# Not the pages the repository's own checks open: check.html makes pads in
+# whichever store it is served beside, and probe.html runs what its link says.
+# Taken out of the build rather than left out of the copying, so the copies
+# already on the box go too: rsync's --exclude keeps --delete from them.
+rm -f pad/dist/{check,probe,net,wisp}.html
 # And of the build itself: a brotli and a gzip copy beside each script, style,
 # wasm and font, for nginx to send as stored (compress-static.mjs). Without
 # them the SDK's 4.6 MB of wasm went to every first visit uncompressed.
@@ -263,7 +293,6 @@ if [ "$MODE" = "--bootstrap" ]; then
 # A service account with no shell and no home. It only runs one binary.
 id -u ajar >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin ajar
 mkdir -p /srv/ajar/web /srv/ajar/pad
-chown -R ajar:ajar /srv/ajar
 
 if ! command -v caddy >/dev/null 2>&1; then
     apt-get update -qq
@@ -282,7 +311,6 @@ mkdir -p /var/log/caddy
 chown -R caddy:caddy /var/log/caddy
 BOOTSTRAP
 
-    ssh "$HOST" "$SUDO systemctl enable ajar-relay" 2>/dev/null || true
     say "bootstrapped — point $DOMAIN at this host's IP before the first request"
 fi
 
@@ -293,8 +321,11 @@ say "shipping to $HOST"
 # is invoked with, so a release that needs a new one starts against the old
 # arguments and fails — which is how this deploy took the relay down: a binary
 # that wanted --pad-dir met a unit that had never heard of it.
+#
+# Only as far as /tmp here, and the limits below. They are put in place with
+# the binary, once the gigabyte between has gone over: a deploy cut off in the
+# middle of that left an old binary to start against the new unit.
 scp -q deploy/ajar-relay.service "$HOST:/tmp/ajar-relay.service"
-ssh "$HOST" "$SUDO mv /tmp/ajar-relay.service /etc/systemd/system/ajar-relay.service && $SUDO systemctl daemon-reload"
 
 # Sign-in's settings. Made once, with the public origin and nothing secret;
 # the OAuth client ids and secrets are added on the box by hand (see
@@ -321,7 +352,6 @@ RELAYENV
 # deploy leaves alone. The relay's tests have read this file already, so a
 # value the relay would not take does not get here.
 scp -q deploy/limits.env "$HOST:/tmp/ajar-limits.env"
-ssh "$HOST" "$SUDO install -m 644 /tmp/ajar-limits.env /etc/ajar/limits.env && rm -f /tmp/ajar-limits.env"
 
 # The egress endpoint. Node only exists on the box for this — the relay is a
 # static binary — so it is installed on demand rather than in the bootstrap,
@@ -370,10 +400,13 @@ if ! cmp -s /tmp/ajar-wisp-package-lock.json /srv/ajar/wisp/package-lock.json \
 fi
 rm -f /tmp/ajar-wisp-package.json /tmp/ajar-wisp-package-lock.json /tmp/ajar-wisp-npm.log
 mv /tmp/wisp-server.mjs /srv/ajar/wisp/wisp-server.mjs
-chown -R ajar:ajar /srv/ajar/wisp
+# Root's, and everyone's to read: the unit runs it as a user made for the
+# occasion, who should not be able to write what it runs.
+chown -R root:root /srv/ajar/wisp
+chmod -R a+rX /srv/ajar/wisp
 mv /tmp/ajar-wisp.service /etc/systemd/system/ajar-wisp.service
 systemctl daemon-reload
-systemctl enable ajar-wisp >/dev/null 2>&1 || true
+systemctl enable --quiet ajar-wisp
 systemctl restart ajar-wisp
 # It was restarted and never asked: a tree it could not start on would have
 # shown as `pip install` hanging in somebody's pad, days later.
@@ -385,7 +418,8 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
     sleep 1
 done
 echo "  the egress server does not answer on 127.0.0.1:8788 after its restart. Its journal:" >&2
-journalctl -u ajar-wisp -n 30 --no-pager >&2 || true
+# From CI this is an annotation anybody can read, so nobody's address goes in.
+journalctl -u ajar-wisp -n 30 --no-pager | sed -E 's/([0-9]{1,3}\.){3}[0-9]{1,3}|([0-9a-f]{0,4}:){3,}[0-9a-f]{0,4}/(address)/g' >&2 || true
 exit 1
 WISP
 # To a temporary name first, then moved into place: a half-copied binary that
@@ -408,12 +442,29 @@ chmod 755 /tmp/ajar-relay.new
 # Moved rather than copied: a half-written binary systemd tries to exec is a
 # worse outage than the second of downtime a restart costs.
 mv /tmp/ajar-relay.new /usr/local/bin/ajar-relay
-rsync -a --delete /tmp/ajar-web/ /srv/ajar/web/
-mkdir -p /srv/ajar/pad
-rsync -a --delete /tmp/ajar-pad/ /srv/ajar/pad/
-# Caddy serves the pad directly, so it reads these rather than the relay user.
-chown -R ajar:ajar /srv/ajar
-chmod -R a+rX /srv/ajar/pad
+# What it is started with, in the same breath.
+mv /tmp/ajar-relay.service /etc/systemd/system/ajar-relay.service
+install -m 644 /tmp/ajar-limits.env /etc/ajar/limits.env
+rm -f /tmp/ajar-limits.env
+systemctl daemon-reload
+# Every time: on a new box the bootstrap used to enable it before the unit was
+# there, which failed without a word, and the first reboot left no relay.
+systemctl enable --quiet ajar-relay
+# What the pages name first, then the pages (and the copies nginx sends for
+# them), and only then is anything taken away, so whoever loads one meanwhile
+# gets a page whose scripts are there. The first is by content, as above: a
+# build gives every file a new time, and by time all 1.4 GB of the packages
+# was written again at every deploy.
+place() {
+    mkdir -p "$2"
+    rsync -a --checksum --exclude '*.html*' --exclude '/sw.js*' --exclude '/packages/*.json*' "$1/" "$2/"
+    rsync -a --delete-after "$1/" "$2/"
+}
+place /tmp/ajar-web /srv/ajar/web
+place /tmp/ajar-pad /srv/ajar/pad
+# Nobody's to write but the deploy's: the relay reads one and nginx the other.
+chown -R root:root /srv/ajar
+chmod -R a+rX /srv/ajar
 systemctl restart ajar-relay
 SWAP
 # Which commit is running, for a deploy from CI to measure itself against
@@ -477,6 +528,10 @@ for i in $(seq 1 20); do
     if [ "$code" = "200" ]; then
         printf '  healthz (deep): 200\n'
         printf '  version: %s\n' "$(ssh "$HOST" '/usr/local/bin/ajar-relay --version' 2>/dev/null || echo '?')"
+        # And everything else a visitor needs, on all three sites: a header or
+        # a route broken on one of the others was a deploy that ended green.
+        # A certificate near its end is the monitor's to say, not a deploy's.
+        AJAR_SITE="https://$DOMAIN" TRIES=3 WAIT=5 CERT_DAYS=0 scripts/sites-up.sh || exit 1
         printf '\n  share something at it:\n      ajar ~/some/project --relay https://%s\n\n' "$DOMAIN"
         exit 0
     fi
@@ -484,5 +539,6 @@ for i in $(seq 1 20); do
 done
 
 echo "  healthz?deep=1 never returned 200 (last: ${code:-none}): $(curl -s -m 10 "https://$DOMAIN/healthz?deep=1" || true)" >&2
-ssh "$HOST" "$SUDO systemctl status ajar-relay --no-pager -l | tail -20" >&2
+ssh "$HOST" "$SUDO systemctl status ajar-relay --no-pager -l | tail -20" \
+    | sed -E 's/([0-9]{1,3}\.){3}[0-9]{1,3}|([0-9a-f]{0,4}:){3,}[0-9a-f]{0,4}/(address)/g' >&2
 exit 1

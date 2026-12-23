@@ -14,7 +14,7 @@
 set -euo pipefail
 : "${SITES:?name the sites}"
 INSECURE="${INSECURE:-}"
-packages="nginx libnginx-mod-http-headers-more-filter libnginx-mod-http-brotli-static libnginx-mod-http-brotli-filter certbot"
+packages="nginx libnginx-mod-http-headers-more-filter libnginx-mod-http-brotli-static libnginx-mod-http-brotli-filter certbot openssl ca-certificates"
 if ! dpkg -s $packages >/dev/null 2>&1; then
     # Installed without being started: the package starts nginx on port 80,
     # which Caddy has, and the install would fail on it.
@@ -27,6 +27,19 @@ if ! dpkg -s $packages >/dev/null 2>&1; then
     trap - EXIT
     systemctl is-active --quiet nginx || systemctl disable --quiet nginx
 fi
+# What is there now, kept until nginx has taken the new files and put back if
+# it does not. The one running goes on with what it read when it started, so
+# the files it refused would have waited for the next restart — a nightly
+# package run, hours after the deploy — and that one would not have come up.
+before=$(mktemp -d)
+cp -a /etc/nginx/nginx.conf "$before/"
+if [ -d /etc/nginx/ajar ]; then cp -a /etc/nginx/ajar "$before/"; fi
+put_back() {
+    rm -rf /etc/nginx/ajar
+    cp -a "$before/." /etc/nginx/
+    rm -rf "$before"
+}
+trap put_back EXIT
 mkdir -p /etc/nginx/ajar /var/www/acme /etc/ajar/tls
 cd /tmp/ajar-nginx
 install -m 644 nginx.conf /etc/nginx/nginx.conf
@@ -35,7 +48,10 @@ for f in sites.conf proxy.conf code-headers.conf ajar-headers.conf preview-heade
 done
 install -m 755 tls-hook.sh /etc/ajar/tls-hook.sh
 # A certificate for each site where nginx reads them: certbot's if it has
-# one, or else Caddy's own, so the switch needs nothing issued first.
+# one, or else Caddy's own, so the switch needs nothing issued first. On a new
+# box there is neither, and certbot gets its first through nginx, which does
+# not start without one: so one made here, that no browser takes, until then.
+temporary=""
 for site in $SITES; do
     [ -s "/etc/ajar/tls/$site/fullchain.pem" ] && continue
     mkdir -p "/etc/ajar/tls/$site"
@@ -53,13 +69,19 @@ for site in $SITES; do
         key="${crt%.crt}.key"
     fi
     if [ -z "$crt" ] || [ ! -s "$crt" ] || [ ! -s "$key" ]; then
-        echo "  no certificate for $site, from certbot or from Caddy; nginx cannot serve it" >&2
-        exit 1
+        echo "  no certificate for $site, from certbot or from Caddy; one made here until certbot has issued it" >&2
+        (umask 077 && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 30 -subj "/CN=$site" \
+            -keyout "/etc/ajar/tls/$site/privkey.pem" -out "/etc/ajar/tls/$site/fullchain.pem" 2>/dev/null)
+        temporary="$temporary $site"
+        continue
     fi
     install -m 644 "$crt" "/etc/ajar/tls/$site/fullchain.pem"
     install -m 600 "$key" "/etc/ajar/tls/$site/privkey.pem"
 done
 nginx -t -q
+trap - EXIT
+rm -rf "$before"
+[ -z "$temporary" ] || INSECURE=1
 answers() {
     for i in $(seq 1 15); do
         if [ "$(curl -s ${INSECURE:+-k} -o /dev/null -m 5 -w '%{http_code}' --resolve "$1:443:127.0.0.1" "https://$1$2")" = 200 ]; then
@@ -106,7 +128,8 @@ fi
 # certbot from here on: each site's certificate issued once nginx answers its
 # challenges on port 80, and renewed by certbot's own timer, the hook copying
 # each new one for nginx. Until it is, nginx serves Caddy's, which lasts
-# weeks yet — said, not fatal.
+# weeks yet, or on a new box the one made above — said, not fatal, and asked
+# for again at the next deploy: the names have to lead here first.
 for site in $SITES; do
     [ -d "/etc/letsencrypt/live/$site" ] && continue
     if certbot certonly --webroot -w /var/www/acme -d "$site" --cert-name "$site" \

@@ -43,9 +43,10 @@ jobs:
       TITLE: "The sites are down"
       RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Ask each site
         id: ask
+        timeout-minutes: 5
         run: |
           if REPORT=report.txt scripts/sites-up.sh; then
             echo "up=yes" >> "$GITHUB_OUTPUT"
@@ -53,11 +54,16 @@ jobs:
             echo "up=no" >> "$GITHUB_OUTPUT"
             cat report.txt
           fi
+      # Whatever became of the step above, short of its never starting: one
+      # that was stopped, or broke, has found nothing up, and saying nothing
+      # then is how a box that had gone altogether was not told to anybody.
       - name: Say so, once
+        if: always() && steps.ask.outcome != 'skipped'
         run: |
+          [ -s report.txt ] || echo "- the check itself did not finish" > report.txt
           open=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')
           now=$(TZ=Asia/Kolkata date '+%d %b, %H:%M IST')
-          if [ "${{ steps.ask.outputs.up }}" = no ]; then
+          if [ "${{ steps.ask.outputs.up }}" != yes ]; then
             if [ -n "$open" ]; then
               gh issue comment "$open" --body "Still wrong at $now ($RUN):
           $(cat report.txt)"
