@@ -195,6 +195,18 @@ a store request ahead of it that stalled on the network. Store requests have
 had a deadline since 11 October, so a stall now fails and is retried rather
 than holding the queue; if it recurs, it was something else.
 
+**A browser whose packages were held back never listed its files, once, live.**
+On 24 December, in the one `app-check.mjs` run after a deploy, "and its sandbox,
+once that runtime arrives" failed, and the line after it, which reads the same
+listing. The rest of the run passed. The step alone, straight after, passed
+against production in 84.5 s, and against the build deployed and the one before
+it here, three times each. The check holds each package 25 s, and they are asked
+for in three rounds, one after another: 75 s of the 120 it waits are its own,
+and the SDK has been seen to give up on a package held for 40. A slow download on top is
+the likeliest reading, not a proven one: what that terminal showed is in the
+check's `note:` lines, printed before the last forty, and only those were kept.
+Keep all of its output.
+
 **A runner's browser install hung, once.** On 18 November
 `npx playwright install --with-deps webkit`, twenty seconds of a
 ninety-second job, sat for over half an hour in run 44410512915 while every
@@ -231,10 +243,25 @@ It is the same with python saving no modules (4 of 12) and in the version
 before that day's changes (3 of 6), so it is not in the pad's code. On the
 maintainer's Mac, not loaded like that, it was not seen.
 
+One of them was, on 24 December, after it had stopped CI's `pad` job (run
+51360231868): `awk '{print $1}' many.txt | head -1`, on the 100,000 lines of
+`check.ts`. Run over and over in headless Chromium on that Mac, the version
+then in production and the one about to replace it side by side, it did not end
+6 times in about 840 and 5 in about 760, so a loop shows it in about a minute.
+The line it prints was right each time, and Ctrl-C ended the shell with it.
+`cat`, `grep`, `sed` and `sort` on the same file always ended, and so did `awk`
+on a short one: so this one wants our own `awk`
+(`pad/scripts/build-awk.mjs`) with much left to write when `head` has closed
+the pipe. How it takes that is the first thing to look at, and is not known.
+
 Two other causes that looked the same are closed, both in
 [pad.md](dev/pad.md): two pythons saving the same module ("Two pythons at
 once"), and bash's stderr, unread until it was full. Next for this one: a
 reproduction outside the pad against the Wasmer SDK, to report upstream.
+
+**A pad's shell exits after some 600 commands in a row.** Seen on 24 December
+in the measurement above, in both versions: the terminal says "the shell has
+exited". Not looked into.
 
 **CI's `pad` job stopped for its whole hour on 02243d6 (22 December), and where
 is not known**: a job that GitHub cancels leaves no annotation. Since then

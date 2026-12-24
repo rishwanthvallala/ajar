@@ -676,7 +676,7 @@ was built.
 tag in the download URL. That is how to reproduce a report against an older
 agent. A release is a `v*` tag on `main`: `.github/workflows/release.yml`
 builds the four targets and publishes them. The current release is v0.0.10
-(23 December).
+(24 December).
 
 The Linux targets are musl, statically linked, and the workflow fails one
 that is not. Built against the runner's glibc, as they were up to 0.0.7, the
