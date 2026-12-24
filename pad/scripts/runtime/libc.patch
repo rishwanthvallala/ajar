@@ -1,0 +1,314 @@
+diff --git a/libc-top-half/musl/src/internal/wasix_groups.h b/libc-top-half/musl/src/internal/wasix_groups.h
+new file mode 100644
+index 0000000..40c6dd7
+--- /dev/null
++++ b/libc-top-half/musl/src/internal/wasix_groups.h
+@@ -0,0 +1,12 @@
++#ifndef WASIX_GROUPS_H
++#define WASIX_GROUPS_H
++/* Process groups, which the published engine does not have: these four are
++ * the pad's own (engine.patch). */
++#include <stdint.h>
++#include <sys/types.h>
++#define WASIX_IMPORT(name) __attribute__((__import_module__("wasix_32v1"), __import_name__(name)))
++int32_t __wasix_proc_group_get(int32_t pid, pid_t *group) WASIX_IMPORT("proc_group_get");
++int32_t __wasix_proc_group_set(int32_t pid, int32_t group) WASIX_IMPORT("proc_group_set");
++int32_t __wasix_tty_group_get(pid_t *group) WASIX_IMPORT("tty_group_get");
++int32_t __wasix_tty_group_set(int32_t group) WASIX_IMPORT("tty_group_set");
++#endif
+diff --git a/libc-top-half/musl/src/misc/getrusage.c b/libc-top-half/musl/src/misc/getrusage.c
+index b816545..c9bc616 100644
+--- a/libc-top-half/musl/src/misc/getrusage.c
++++ b/libc-top-half/musl/src/misc/getrusage.c
+@@ -42,12 +42,11 @@ int getrusage(int who, struct rusage *ru)
+ #else
+ 	switch (who) {
+ 		case RUSAGE_SELF: {
+-			__wasi_timestamp_t now = 0;
+-    		(void)__wasi_clock_time_get(__WASI_CLOCKID_MONOTONIC, 0, &now);
+-
++			/* What it has used is not known here, only how long it has run */
++			long long now = __clock();
++			*ru = (struct rusage) {};
+ 			ru->ru_utime.tv_sec = now / 1000000000;
+-			ru->ru_utime.tv_usec = (now % 1000000000) * 1000;
+-			ru->ru_stime = ru->ru_utime;
++			ru->ru_utime.tv_usec = (now % 1000000000) / 1000;
+ 			return 0;
+ 		}
+ 		case RUSAGE_CHILDREN:
+diff --git a/libc-top-half/musl/src/signal/kill.c b/libc-top-half/musl/src/signal/kill.c
+index ca43eb8..062383e 100644
+--- a/libc-top-half/musl/src/signal/kill.c
++++ b/libc-top-half/musl/src/signal/kill.c
+@@ -1,4 +1,5 @@
+ #include <signal.h>
++#include <errno.h>
+ #ifdef __wasilibc_unmodified_upstream
+ #include "syscall.h"
+ #else
+@@ -11,6 +12,10 @@ int kill(pid_t pid, int sig)
+ 	return syscall(SYS_kill, pid, sig);
+ #else
+ 	int r = __wasi_proc_signal(pid, (__wasi_signal_t)sig);
+-	return r;
++	if (r) {
++		errno = r;
++		return -1;
++	}
++	return 0;
+ #endif
+ }
+\ No newline at end of file
+diff --git a/libc-top-half/musl/src/signal/setitimer.c b/libc-top-half/musl/src/signal/setitimer.c
+index c126453..64c2714 100644
+--- a/libc-top-half/musl/src/signal/setitimer.c
++++ b/libc-top-half/musl/src/signal/setitimer.c
+@@ -29,9 +29,14 @@ int setitimer(int which, const struct itimerval *restrict new, struct itimerval
+ 	}
+ 	return syscall(SYS_setitimer, which, new, old);
+ #else
+-	__wasi_timestamp_t ts = (new->it_interval.tv_sec * (time_t)1000000000) + (new->it_interval.tv_usec * 1000);
++	/* One time and no more unless there is an interval, which is then the
++	 * time to the first one too: the engine has no other. */
++	int repeat = new->it_interval.tv_sec || new->it_interval.tv_usec;
++	const struct timeval *tv = repeat && (new->it_value.tv_sec || new->it_value.tv_usec) ? &new->it_interval : &new->it_value;
++	__wasi_timestamp_t ts = (tv->tv_sec * (time_t)1000000000) + (tv->tv_usec * 1000);
++	if (old) *old = (struct itimerval){0};
+ 
+-	int ret = __wasi_proc_raise_interval((__wasi_signal_t)__WASI_SIGNAL_ALRM, ts, __WASI_BOOL_TRUE);
++	int ret = __wasi_proc_raise_interval((__wasi_signal_t)__WASI_SIGNAL_ALRM, ts, repeat ? __WASI_BOOL_TRUE : __WASI_BOOL_FALSE);
+ 	if (ret != 0) {
+ 		errno = ret;
+ 		return -1;
+diff --git a/libc-top-half/musl/src/signal/sigaction.c b/libc-top-half/musl/src/signal/sigaction.c
+index 5adc742..ab0f341 100644
+--- a/libc-top-half/musl/src/signal/sigaction.c
++++ b/libc-top-half/musl/src/signal/sigaction.c
+@@ -25,20 +25,16 @@ void __get_handler_set(sigset_t *set)
+ 
+ _Noreturn
+ static void core_handler(int sig) {
+-    fprintf(stderr, "Program recieved fatal signal: %s\n", strsignal(sig));
+     abort();
+ }
+ 
+ _Noreturn
+ static void terminate_handler(int sig) {
+-    fprintf(stderr, "Program recieved termination signal: %s\n", strsignal(sig));
+     abort();
+ }
+ 
+-_Noreturn
+ static void stop_handler(int sig) {
+-    fprintf(stderr, "Program recieved stop signal: %s\n", strsignal(sig));
+-    abort();
++    // the engine stops a program itself
+ }
+ 
+ static void continue_handler(int sig) {
+diff --git a/libc-top-half/musl/src/time/times.c b/libc-top-half/musl/src/time/times.c
+index f8affe1..6fc60d8 100644
+--- a/libc-top-half/musl/src/time/times.c
++++ b/libc-top-half/musl/src/time/times.c
+@@ -3,6 +3,7 @@
+ #include "syscall.h"
+ #else
+ #include <wasi/api.h>
++clock_t __clock(void);
+ #endif
+ #include <errno.h>
+ 
+@@ -13,25 +14,14 @@ clock_t times(struct tms *tms)
+ #ifdef __wasilibc_unmodified_upstream
+ 	return __syscall(SYS_times, tms);
+ #else
++	/* In ticks, 100 a second (sysconf) */
+ 	__wasi_timestamp_t ts;
+-	__wasi_errno_t error = __wasi_clock_time_get(__WASI_CLOCKID_REALTIME, 1, &ts);
++	__wasi_errno_t error = __wasi_clock_time_get(__WASI_CLOCKID_MONOTONIC, 1, &ts);
+ 	if (error != 0) {
+ 		errno = error;
+ 		return -1;
+ 	}
+-	tms->tms_stime = ts / NSEC_PER_SEC;
+-	tms->tms_utime = (ts % NSEC_PER_SEC) / 1000;
+-	
+-	__wasi_timestamp_t cts;
+-	error = __wasi_clock_time_get(__WASI_CLOCKID_PROCESS_CPUTIME_ID, 1, &cts);
+-	if (error != 0) {
+-		errno = error;
+-		tms->tms_cstime = tms->tms_stime;
+-		tms->tms_cutime = tms->tms_utime;
+-	} else {
+-		tms->tms_cstime = ts / NSEC_PER_SEC;
+-		tms->tms_cutime = (ts % NSEC_PER_SEC) / 1000;
+-	}
+-	return ts;
++	if (tms) *tms = (struct tms){ .tms_utime = __clock() / 10000000 };
++	return ts / 10000000;
+ #endif
+ }
+diff --git a/libc-top-half/musl/src/unistd/getpgid.c b/libc-top-half/musl/src/unistd/getpgid.c
+index 382f251..59e8823 100644
+--- a/libc-top-half/musl/src/unistd/getpgid.c
++++ b/libc-top-half/musl/src/unistd/getpgid.c
+@@ -1,24 +1,14 @@
+ #include <unistd.h>
+ #include <errno.h>
+-#ifdef __wasilibc_unmodified_upstream
+-#include "syscall.h"
+-#endif
+-
+-#ifdef __wasilibc_unmodified_upstream
+-#else
+-extern int __wasilibc_pgrp;
+-#endif
++#include "wasix_groups.h"
+ 
+ pid_t getpgid(pid_t pid)
+ {
+-#ifdef __wasilibc_unmodified_upstream
+-	return syscall(SYS_getpgid, pid);
+-#else
+-	if (pid == 0) {
+-		return __wasilibc_pgrp;
+-	} else {
+-		errno = EINVAL;
++	pid_t group;
++	int e = __wasix_proc_group_get(pid, &group);
++	if (e) {
++		errno = e;
+ 		return -1;
+ 	}
+-#endif
++	return group;
+ }
+diff --git a/libc-top-half/musl/src/unistd/getpgrp.c b/libc-top-half/musl/src/unistd/getpgrp.c
+index 6ab111e..a31e4a3 100644
+--- a/libc-top-half/musl/src/unistd/getpgrp.c
++++ b/libc-top-half/musl/src/unistd/getpgrp.c
+@@ -1,19 +1,6 @@
+ #include <unistd.h>
+-#include <errno.h>
+-#ifdef __wasilibc_unmodified_upstream
+-#include "syscall.h"
+-#endif
+-
+-#ifdef __wasilibc_unmodified_upstream
+-#else
+-int __wasilibc_pgrp = 0;
+-#endif
+ 
+ pid_t getpgrp(void)
+ {
+-#ifdef __wasilibc_unmodified_upstream
+-	return __syscall(SYS_getpgid, 0);
+-#else
+-	return __wasilibc_pgrp;
+-#endif
++	return getpgid(0);
+ }
+diff --git a/libc-top-half/musl/src/unistd/setpgid.c b/libc-top-half/musl/src/unistd/setpgid.c
+index 2fa834f..9481cee 100644
+--- a/libc-top-half/musl/src/unistd/setpgid.c
++++ b/libc-top-half/musl/src/unistd/setpgid.c
+@@ -1,25 +1,13 @@
+ #include <unistd.h>
+ #include <errno.h>
+-#ifdef __wasilibc_unmodified_upstream
+-#include "syscall.h"
+-#endif
+-
+-#ifdef __wasilibc_unmodified_upstream
+-#else
+-extern int __wasilibc_pgrp;
+-#endif
++#include "wasix_groups.h"
+ 
+ int setpgid(pid_t pid, pid_t pgid)
+ {
+-#ifdef __wasilibc_unmodified_upstream
+-	return syscall(SYS_setpgid, pid, pgid);
+-#else
+-	if (pid == 0) {
+-		__wasilibc_pgrp = pgid;
+-		return 0;
+-	} else {
+-		errno = EINVAL;
++	int e = __wasix_proc_group_set(pid, pgid);
++	if (e) {
++		errno = e;
+ 		return -1;
+ 	}
+-#endif
++	return 0;
+ }
+diff --git a/libc-top-half/musl/src/unistd/tcgetpgrp.c b/libc-top-half/musl/src/unistd/tcgetpgrp.c
+index 15fc0c3..1ef9e7c 100644
+--- a/libc-top-half/musl/src/unistd/tcgetpgrp.c
++++ b/libc-top-half/musl/src/unistd/tcgetpgrp.c
+@@ -1,23 +1,15 @@
+ #include <unistd.h>
+ #include <termios.h>
+ #include <errno.h>
+-#ifdef __wasilibc_unmodified_upstream
+-#include <sys/ioctl.h>
+-#endif
+-
+-#ifdef __wasilibc_unmodified_upstream
+-#else
+-extern int __wasilibc_pgrp;
+-#endif
++#include "wasix_groups.h"
+ 
+ pid_t tcgetpgrp(int fd)
+ {
+-#ifdef __wasilibc_unmodified_upstream
+-	int pgrp;
+-	if (ioctl(fd, TIOCGPGRP, &pgrp) < 0)
++	pid_t group;
++	int e = __wasix_tty_group_get(&group);
++	if (e) {
++		errno = e;
+ 		return -1;
+-	return pgrp;
+-#else
+-	return __wasilibc_pgrp;
+-#endif
++	}
++	return group;
+ }
+diff --git a/libc-top-half/musl/src/unistd/tcsetpgrp.c b/libc-top-half/musl/src/unistd/tcsetpgrp.c
+index 1afb473..4f9c836 100644
+--- a/libc-top-half/musl/src/unistd/tcsetpgrp.c
++++ b/libc-top-half/musl/src/unistd/tcsetpgrp.c
+@@ -1,22 +1,14 @@
+ #include <unistd.h>
+ #include <termios.h>
+ #include <errno.h>
+-#ifdef __wasilibc_unmodified_upstream
+-#include <sys/ioctl.h>
+-#endif
+-
+-#ifdef __wasilibc_unmodified_upstream
+-#else
+-extern int __wasilibc_pgrp;
+-#endif
++#include "wasix_groups.h"
+ 
+ int tcsetpgrp(int fd, pid_t pgrp)
+ {
+-#ifdef __wasilibc_unmodified_upstream
+-	int pgrp_int = pgrp;
+-	return ioctl(fd, TIOCSPGRP, &pgrp_int);
+-#else
+-	__wasilibc_pgrp = pgrp;
++	int e = __wasix_tty_group_set(pgrp);
++	if (e) {
++		errno = e;
++		return -1;
++	}
+ 	return 0;
+-#endif
+ }

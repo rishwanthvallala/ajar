@@ -4113,7 +4113,7 @@ export class App {
       if (!front?.busy) return void this.run();
       // Run becomes Stop as soon as it is pressed, so the second click of a
       // double-click would stop what the first one started.
-      if (performance.now() - this.runPressed > 500) front.console.stop();
+      if (performance.now() - this.runPressed > 500) front.console.stop(true);
     };
     this.el.share.onclick = () => void this.share();
     // A viewer's changes exist nowhere but this tab. Browsers write their own

@@ -434,12 +434,11 @@ It hides `.ajar/` from a walk — found by running it against live, where `find 
 **Its `-exec` runs every command since 22 December**, and so do `xargs`, a
 script and a program's `subprocess`: what the pad adds is on `PATH` now rather
 than an alias ([pad.md](dev/pad.md#commands-that-come-from-python), which has
-what else that day's look at the terminal mended). What is left cannot be mended
-from the pad, and would be for the runtime: `isatty` true for everything,
-arguments and environment passed as lines, no process substitution, `mkfifo` or
-job control, `PIPESTATUS` holding only a pipeline's last status, and exit
-statuses over 78 becoming 79. To report upstream, with the pipe that does not
-end.
+what else that day's look at the terminal mended). What could not be
+mended from the pad is, in the runtime and bash built here
+([runtime](../pad/scripts/runtime/README.md), 25 December), but for `mkfifo` and
+a pipe that now and then does not end. To report upstream, with the rest that
+folder's patches mend.
 
 **`git` works and needs `--no-pager`.** `git log` alone spawns a pager that
 does not exist and exits 79 with no output, which is indistinguishable from a
@@ -531,12 +530,6 @@ helper on their own machine that the page reaches at `localhost` — is not
 built. The pinned
 binary set is still what keeps the network off the critical path — nothing in
 the pad needs it to work.
-
-**Ctrl-C does not reach a program whose child is still running.** The runtime
-delivers it to the child. The pad ends the shell after a second and a half
-and says so, but the program goes on, holding whatever port it had, until the
-page is reloaded: nothing on the page can end a process the shell did not
-start. Flask's debug mode was the common case, and no longer starts one.
 
 ---
 

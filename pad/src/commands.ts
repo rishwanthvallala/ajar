@@ -29,7 +29,6 @@ import PADFETCH_PY from "./tools/_padfetch.py?raw";
 import CURL_PY from "./tools/curl.py?raw";
 import GO_PY from "./tools/go.py?raw";
 import CXX_PY from "./tools/cxx.py?raw";
-import LINES_SH from "./tools/lines.sh?raw";
 // Built by scripts/build-awk.mjs, and committed: a URL to it in the build, so
 // its bytes are one fetch the browser caches rather than part of the bundle.
 import AWK_WASM from "./tools/awk.wasm?url";
@@ -77,75 +76,54 @@ export const PYTHON_COMMANDS = [
   "tput", "stty", "bc", "sqlite3",
 ] as const;
 
-/**
- * Which of a program's stdin, stdout and stderr are the terminal: bits 1, 2
- * and 4 of its exit status. `isatty` — and so `[ -t 1 ]` — says all of them
- * always are here, a pipe and a file too, which is why `ls | wc -l` counted
- * one line however many files there were and `gzip | …` refused to write
- * "compressed data to a terminal". `fd_filestat_get` tells them apart.
- *
- * 229 bytes, assembled by hand, 3 ms to run:
- *
- *   (func (export "_start") (local $r i32)
- *     ;; for each fd of 0, 1 and 2, at a = 1024 + 64 * fd
- *     (if (i32.and (i32.eqz (call $fd_filestat_get (fd) (a)))
- *                  (i32.eq (i32.load8_u offset=16 (a)) (i32.const 2)))  ;; a character device
- *       (then (local.set $r (i32.or (local.get $r) (i32.shl (i32.const 1) (fd))))))
- *     (call $proc_exit (local.get $r)))
- */
-const TERMINALS = "AGFzbQEAAAABDgNgAn9/AX9gAX8AYAAAAk0CFndhc2lfc25hcHNob3RfcHJldmlldzEPZmRfZmlsZXN0YXRfZ2V0AAAWd2FzaV9zbmFwc2hvdF9wcmV2aWV3MQlwcm9jX2V4aXQAAQMCAQIFAwEAAQcTAgZtZW1vcnkCAAZfc3RhcnQAAgpeAVwBAX9BAEGACBAARUGACC0AEEECRnEEQCAAQQFyIQALQQFBwAgQAEVBwAgtABBBAkZxBEAgAEECciEAC0ECQYAJEABFQYAJLQAQQQJGcQRAIABBBHIhAAsgABABCw==";
-
 /** In place of a native command that is right except for something: each a script that puts that right and runs it. */
 const SCRIPTS: Record<string, string> = {
-  // One name a line, and no colour by "auto", when nobody is looking.
-  ls: `${LIB}/terminals
-(( $? & 2 )) && exec /usr/bin/ls "$@"
-for a; do
-  shift
-  case $a in --color|--color=auto|--color=tty|--color=if-tty) a=--color=never ;; esac
-  set -- "$@" "$a"
-done
-exec /usr/bin/ls -1 "$@"`,
   // The runtime's cannot remove a folder with much in it, nor copy one, and
   // `cp` with any option at all is the Python one's: it knows them all.
   rm: `for a; do case $a in --) break ;; --recursive|--dir|-[!-]*[rRd]*|-[rRd]*) exec /usr/bin/python3 ${LIB}/run.py rm "$@" ;; esac; done
 exec /usr/bin/rm "$@"`,
   cp: `for a; do case $a in --) break ;; -?*) exec /usr/bin/python3 ${LIB}/run.py cp "$@" ;; esac; done
 exec /usr/bin/cp "$@"`,
-  // Given no program but one on stdin, bash too takes itself to be at a
-  // terminal: `curl … | bash -`, `bash -x < s.sh`. So it is told where from,
-  // unless a program is named, given (-c), or a prompt asked for (-i). `sh` is
-  // bash by its own name, which reads BASH_ENV: by the other it does not, and
-  // an awk program of several lines in `sh s.sh` lost all but the first.
-  ...Object.fromEntries(["bash", "sh"].map((name) => [name, `options=() all=("$@") stdin=
+  // The runtime's own hands a program its arguments as lines, so one with a
+  // line break in it arrives as two: `env X=1 python3 -c` of several lines.
+  env: `[[ "$*" == *$'\\n'* ]] || exec /usr/bin/env "$@"
+while [[ $1 == -* ]]; do
+  case $1 in
+    -|-i|--ignore-environment) for v in $(compgen -e); do export -n "$v"; done ;;
+    -u) unset "$2"; shift ;;
+    -u*) unset "\${1#-u}" ;;
+    --unset=*) unset "\${1#*=}" ;;
+    --) shift; break ;;
+    *) exec /usr/bin/env "$@" ;;
+  esac
+  shift
+done
+while [[ $1 == [A-Za-z_]*=* ]]; do export "$1"; shift; done
+exec "$@"`,
+  // awk reads the escapes in a value it is given, and will not have a line
+  // break in one; other awks take it, and \\n is the same to this one.
+  awk: `[[ "$*" == *$'\\n'* ]] || exec ${LIB}/awk "$@"
+args=() given=
 while (( $# )); do
   case $1 in
-    -|--) shift; break ;;
-    --rcfile|--init-file) options+=("$1" "$2"); shift; shift ;;
-    --*) options+=("$1"); shift ;;
-    -*[ci]*) exec /bin/bash "\${all[@]}" ;;
-    [-+]*)
-      words=\${1//[!oO]/}
-      if [[ $1 == -*s* ]]; then stdin=1 a=\${1//s/}; [[ $a == - ]] || options+=("$a"); else options+=("$1"); fi
-      shift
-      while [[ $words ]]; do options+=("$1"); shift; words=\${words#?}; done ;;
+    --) args+=(--); shift; break ;;
+    -v|-F) args+=("$1" "\${2//$'\\n'/\\\\n}"); shift; shift ;;
+    -f) given=1; args+=("$1" "$2"); shift; shift ;;
+    -f*) given=1; args+=("$1"); shift ;;
+    -?*) args+=("\${1//$'\\n'/\\\\n}"); shift ;;
     *) break ;;
   esac
 done
-if [[ $stdin || $# == 0 ]]; then
-  ${LIB}/terminals
-  (( $? & 1 )) || exec /bin/bash "\${options[@]}" /dev/stdin "$@"
-fi
-exec /bin/bash "\${all[@]}"`])),
-  // Colour by default, into a file as well: `jq . > b.json` was not JSON.
-  jq: `${LIB}/terminals
-(( $? & 2 )) || set -- -M "$@"
-exec /usr/bin/jq "$@"`,
-  // And with its program on stdin node takes that for a person at a prompt.
-  node: `${LIB}/terminals; t=$?
-(( t & 2 )) || export NO_COLOR=1
-if (( ! (t & 1) )) && [[ $# == 0 || $1 == - ]]; then shift; exec /usr/bin/node /dev/stdin "$@"; fi
-exec /usr/bin/node "$@"`,
+[[ $given ]] || (( ! $# )) || { args+=("$1"); shift; }
+for a; do
+  [[ $a == [A-Za-z_]*=* ]] && a=\${a//$'\\n'/\\\\n}
+  args+=("$a")
+done
+exec ${LIB}/awk "\${args[@]}"`,
+  // As they are where gzip is installed. Called by those names itself, this one
+  // takes both for `gzip -cdf`, which copies out what is not gzip, status 0.
+  gunzip: `exec /usr/bin/gzip -d "$@"`,
+  zcat: `exec /usr/bin/gzip -cd "$@"`,
   egrep: `exec grep -E "$@"`,
   fgrep: `exec grep -F "$@"`,
   // Everything here is root already: what its options say is passed over, and
@@ -172,37 +150,6 @@ if [[ $shell ]]; then (( $# )) && exec bash -c "$*"; exec bash; fi
   // twelve warnings about the package's own linker options came with it.
   ...Object.fromEntries(["clang", ...CLANG_ALIASES.map(([name]) => name)].map((name) => [name, `exec /usr/bin/clang -resource-dir /lib/clang/16 -fno-integrated-cc1 -Qunused-arguments "$@"`])),
 };
-// gzip asks `isatty` before writing to stdout or reading stdin, and refuses:
-// -f where it is not a terminal after all. Not to unpack what is on stdin:
-// with -f gzip copies what is not gzip, so an error page in place of the file
-// came out of `curl … | gunzip` as its contents (23 December). Python does that.
-for (const name of ["gzip", "gunzip", "zcat"]) {
-  SCRIPTS[name] = `unpack=${name === "gzip" ? "" : 1} out= files= force=
-for a; do
-  case $a in
-    --) files=1 ;;
-    --decompress|--uncompress|--test) unpack=1 ;;
-    --list) unpack=l ;;
-    --force) force=1 ;;
-    --stdout|--to-stdout) out=1 ;;
-    --*) ;;
-    -?*) [[ $a == *[dt]* && $unpack != l ]] && unpack=1; [[ $a == *l* ]] && unpack=l; [[ $a == *c* ]] && out=1; [[ $a == *f* ]] && force=1 ;;
-    -) ;;
-    *) files=1 ;;
-  esac
-done
-if [[ ! $force && ( ! $files || ( $out && ! $unpack ) ) ]]; then
-  ${LIB}/terminals; t=$?
-  if [[ ! $unpack ]]; then (( t & 2 )) || force=-f
-  elif (( ! (t & 1) )); then
-    [[ $unpack == l ]] || exec /usr/bin/python3 ${LIB}/run.py gunzip "$@"
-    force=-f
-  fi
-fi
-[[ $force == -f ]] || force=
-exec /usr/bin/${name} $force "$@"`;
-}
-
 /**
  * What to say for a command there is not, where something better than "not
  * found" can be said: bash calls `command_not_found_handle` with the line.
@@ -210,7 +157,6 @@ exec /usr/bin/${name} $force "$@"`;
 const MISSING: readonly (readonly [string, string])[] = [
   ["git", "there is no git in the pad yet. Files are saved as you go, and Download takes them all as a zip"],
   ["vi|vim|nvim|emacs|view", "use `nano FILE`, or open the file in the editor"],
-  ["jobs|fg|bg|disown", "this shell has no job control. `cmd &` runs in the background, `wait` waits for it and `kill -9 $!` ends it; + opens another terminal"],
   ["ps|top|htop|pgrep|pkill|killall|lsof|free|df|uptime|dmesg|mount", "a pad's programs cannot see each other or the machine"],
   ["ssh|scp|sftp|rsync|ping|telnet|nc|ncat|dig|nslookup|host|traceroute|ftp|ifconfig|ip|netstat|ss", "a pad has no network of its own. `curl` works for sites that answer web pages, and `pip` for packages"],
   ["apt|apt-get|yum|dnf|apk|brew|snap|dpkg", "nothing can be installed this way. `pip install` works, and C, C++, Go, Java, Node, PHP are fetched when first used"],
@@ -231,23 +177,31 @@ const NOT_FOUND = `command_not_found_handle() { case $1 in ${MISSING
 
 /**
  * Read by the terminal's shell, and by every bash script it starts (BASH_ENV).
- *
- * The runtime hands a program its arguments as lines, so one with a line
- * break in it arrives as two. For the commands that are given such things,
- * and for a few that turn up with one, tools/lines.sh finds another way in,
- * or refuses. It is read only then: this is read at every start of a bash,
- * and what is defined in the terminal's is said again after every command
- * (shell.ts, afterEach). It turns `-x` off for itself, or `bash -x s.sh` would
- * begin with forty lines of it. /bin/sh by its path does not read this, nor
- * does a program that is not one of these.
+ * It turns `-x` off for itself, or `bash -x s.sh` would begin with it.
+ * /bin/sh by its path does not read this.
  */
 const FUNCTIONS = `{ __x=$-; set +x; } 2>/dev/null
 ${NOT_FOUND}
-for __n in awk sed jq grep egrep fgrep tr paste cut expr bash sh node php go java env sudo python python3 curl wget aws find xargs sqlite3 envsubst watch timeout; do
-  eval "$__n() { if [[ \\"\\$*\\" == *\\$'\\\\n'* ]]; then (source ${LIB}/lines.sh; __pad_lines $__n \\"\\$@\\"); else command $__n \\"\\$@\\"; fi; }"
-done
-unset __n
 { [[ $__x == *x* ]] && set -x; unset __x; } 2>/dev/null
+`;
+
+/**
+ * What readline does with the keys it has nothing for, in Python. It gives the
+ * line up by a jump that Python's build of it cannot make, so ctrl-g, F5, or
+ * any other such key ended Python there and then. They draw the line again.
+ */
+const UNUSED_KEYS = [
+  ..."cgoz\\^".split("").map((key) => `\\C-${key === "\\" ? "\\\\" : key}`),
+  "\\e\\e", "\\e\\C-g", "\\C-x\\C-g", "\\e[Z", "\\e[E",
+  ..."PQRS".split("").map((key) => `\\eO${key}`),
+  ...[2, 5, 6, 11, 12, 13, 14, 15, 17, 18, 19, 20, 21, 23, 24].map((key) => `\\e[${key}~`),
+  ...[2, 3, 4, 5, 6].flatMap((held) => [..."ABCDHFPQRS"].filter((key) => held !== 5 || !"CD".includes(key)).map((key) => `\\e[1;${held}${key}`)),
+];
+const INPUTRC = `$if python
+${UNUSED_KEYS.map((key) => `"${key}": redraw-current-line`).join("\n")}
+"\\e[1;5C": forward-word
+"\\e[1;5D": backward-word
+$endif
 `;
 
 let awkFetched: Promise<Uint8Array> | null = null;
@@ -357,12 +311,12 @@ export async function installCommands(rt: Runtime, run: (command: string) => Pro
   const steps = [
     `/usr/bin/mkdir -p ${BIN} ${LIB} ${SITE} ${KEPT} ${HOME} /etc`,
     `/usr/bin/cp /workspace/${setup}/lib/* ${LIB}/`,
-    ...(awk ? [`/usr/bin/cp /workspace/${setup}/awk ${BIN}/awk`] : []),
+    ...(awk ? [`/usr/bin/cp /workspace/${setup}/awk ${LIB}/awk`] : []),
     file(`${SITE}/sitecustomize.py`, FIRST_PY),
     file(`${SITE}/_padsite.py`, SITE_PY),
     file(`${SITE}/_padfetch.py`, PADFETCH_PY),
     file(`${LIB}/functions.sh`, FUNCTIONS),
-    file(`${LIB}/lines.sh`, LINES_SH),
+    file("/etc/inputrc", INPUTRC),
     ...Object.entries(SCRIPTS).map(([name, text]) => command(name, `#!/bin/bash\n${text}\n`)),
     ...PYTHON_COMMANDS.map((name) => command(name, `#!/usr/bin/python3 ${LIB}/run.py\n`)),
     // Who uid 0 is: python's getpass, pathlib and pip ask, and there was no answer.
@@ -370,7 +324,6 @@ export async function installCommands(rt: Runtime, run: (command: string) => Pro
   ];
   await Promise.all([
     ...Object.entries(modules).map(([name, text]) => rt.write(`${setup}/lib/${name}`, text)),
-    rt.writeBytes(`${setup}/lib/terminals`, Uint8Array.from(atob(TERMINALS), (c) => c.charCodeAt(0))),
     ...(awk ? [rt.writeBytes(`${setup}/awk`, awk)] : []),
     rt.write(`${setup}/install.sh`, `${steps.join("\n")}\n`),
   ]);

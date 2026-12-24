@@ -33,48 +33,17 @@ never uses them pays nothing for them:
   site that answers web pages. pip keeps its sockets: it has its own copy of
   requests, which is left alone.
 
-And three about the terminal (22 December):
-
-- `isatty` is true of everything here, a pipe and a file too, as the runtime
-  answers it for the terminal without looking at which descriptor was asked
-  about. So a traceback piped into a file had its colours in it. What a
-  descriptor is, `fstat` does say.
-- For the same reason `python` given its program on stdin — `python - <<'PY'`,
-  `echo '…' | python` — took itself to be at a terminal and ran it as a
-  session, `>>>` and all. It is read and run here, at the end of this file.
-- pip, installing into a folder (`--target`) with --upgrade, replaces a folder
-  that several packages share with the newest one's: `.deps/bin`, where their
-  commands are, and namespaces like `google/`. They are merged.
-
-And an argument with a line break in it, which the runtime splits in two: the
-shell puts them all in a file, and names it in PAD_ARGS (lines.sh). They are
-put back in sys.argv here, and a `-c` program run. One that a program here
-gives another goes the other way, through the shell that knows how: of a
-command of several lines in `subprocess.run(..., shell=True)` only the first
-was run, and of `xargs bash -c` and `timeout 5 bash -c` the same.
+And one about pip (22 December): installing into a folder (`--target`) with
+--upgrade, it replaces a folder that several packages share with the newest
+one's: `.deps/bin`, where their commands are, and namespaces like `google/`.
+They are merged.
 
 And a program that ends for want of a package says how to have it.
 """
 
 import os
-import re
-import stat
 import sys
 import threading
-
-
-def _terminal(fd):
-    try:
-        return stat.S_ISCHR(os.fstat(fd).st_mode)
-    except (OSError, TypeError, ValueError):
-        return False
-
-
-os.isatty = _terminal
-for _stream in (sys.stdin, sys.stdout, sys.stderr):
-    # `sys.stdout.isatty()` asks C, not os.isatty; an instance's own attribute comes first.
-    if _stream is not None and not _terminal(_stream.fileno()):
-        _stream.isatty = lambda: False
 
 
 def _refuse(self, *args, **kwargs):
@@ -137,52 +106,6 @@ class _Finder:
 
 
 sys.meta_path.insert(0, _Finder)
-
-
-_given = 0
-
-
-def _through_the_shell(line, shell=False):
-    """A command with a line break in it, as one without: a bash script that runs it with what lines.sh knows."""
-    import atexit
-    import shlex
-
-    global _given
-    _given += 1
-    path = f"/tmp/.pad/given.{os.getpid()}.{_given}"
-    os.makedirs("/tmp/.pad", exist_ok=True)
-    with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
-        f.write("source /ajar/lib/functions.sh\n")
-        f.write(line[0] if shell else f"source /ajar/lib/lines.sh\n__pad_hand {shlex.join(line)}\n")
-    atexit.register(lambda: os.path.exists(path) and os.unlink(path))
-    return ["/bin/bash", path, *(line[1:] if shell else [])]
-
-
-@_when_imported("subprocess")
-def _lines_kept_together(subprocess):
-    original = subprocess.Popen._execute_child
-
-    def execute(self, args, executable, preexec_fn, close_fds, pass_fds, cwd, env, startupinfo, creationflags, shell, *rest):
-        line = [os.fsdecode(a) for a in ([args] if isinstance(args, (str, bytes, os.PathLike)) else args)]
-        if any("\n" in a for a in line):
-            if executable and not shell:
-                line[0] = os.fsdecode(executable)
-            args, executable, shell = _through_the_shell(line, shell), None, False
-        return original(self, args, executable, preexec_fn, close_fds, pass_fds, cwd, env, startupinfo, creationflags, shell, *rest)
-
-    subprocess.Popen._execute_child = execute
-
-
-def _system(command, _original=os.system):
-    if "\n" not in os.fsdecode(command):
-        return _original(command)
-    import subprocess
-
-    status = subprocess.call(command, shell=True)
-    return status << 8 if status >= 0 else -status
-
-
-os.system = _system
 
 
 # What to install for a name that is not the package's own.
@@ -402,52 +325,3 @@ def _shared_folders_kept(install):
         return original(self, target_dir, target_temp_dir, upgrade)
 
     install.InstallCommand._handle_target_dir = handle
-
-
-def _run_and_end(source, name):
-    """Run `source` as the program this python was started for, and end."""
-    import __main__
-
-    code = 0
-    sys.path.insert(0, "")
-    try:
-        exec(compile(source, name, "exec"), __main__.__dict__)
-    except SystemExit as e:
-        if e.code is not None and not isinstance(e.code, int):
-            print(e.code, file=sys.stderr)
-        code = e.code if isinstance(e.code, int) else 0 if e.code is None else 1
-    except BaseException as e:
-        # From the program's own frame on, not this one.
-        e = e.with_traceback(e.__traceback__.tb_next)
-        sys.excepthook(type(e), e, e.__traceback__)
-        code = 1
-    import atexit
-
-    atexit._run_exitfuncs()
-    for stream in (sys.stdout, sys.stderr):
-        try:
-            stream.flush()
-        except (OSError, ValueError):
-            pass
-    os._exit(code & 0xFF)
-
-
-_args = os.environ.pop("PAD_ARGS", None)
-if _args:
-    try:
-        with open(_args, encoding="utf-8", errors="surrogateescape", newline="") as _f:
-            _args = _f.read().split("\0")[:-1]
-        os.unlink(_f.name)
-    except OSError:
-        _args = []
-    _n = min(len(_args), len(sys.argv) - 1)
-    if _n:
-        sys.argv[-_n:] = _args[-_n:]
-    if sys.argv[:1] == ["-c"]:
-        # Its program is the argument before the ones it was left.
-        _code = _args[len(_args) - _n - 1]
-        _run_and_end(_code[_code.index("c") + 1:] if re.match(r"-[A-Za-z]*c.", _code) else _code, "<string>")
-
-# `''` is python with no program named, and `-` is one named as stdin.
-if sys.argv[:1] in ([""], ["-"]) and not sys.flags.interactive and not _terminal(0) and not os.environ.get("PYTHONINSPECT"):
-    _run_and_end(sys.stdin.buffer.read(), "<stdin>")

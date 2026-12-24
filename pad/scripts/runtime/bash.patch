@@ -1,0 +1,144 @@
+diff --git a/Makefile b/Makefile
+index 972fcc7..6b8bdaf 100644
+--- a/Makefile
++++ b/Makefile
+@@ -108,7 +108,7 @@ SRC = alias \
+       locale \
+       mailcheck \
+       make_cmd \
+-      nojobs \
++      jobs \
+       pathexp \
+       pcomplete \
+       pcomplib \
+diff --git a/builtins/wait.c b/builtins/wait.c
+index 06919f2..08f3d80 100644
+--- a/builtins/wait.c
++++ b/builtins/wait.c
+@@ -255,7 +255,7 @@ wait_builtin (
+    jobs we found. */
+ static int
+ set_waitlist (
+-     WORD_LIST *list
++     WORD_LIST *list)
+ {
+   sigset_t set, oset;
+   int job, r, njob;
+diff --git a/config.h b/config.h
+index 8f03688..49efd0e 100644
+--- a/config.h
++++ b/config.h
+@@ -42,7 +42,7 @@
+ 
+ /* Define JOB_CONTROL if your operating system supports
+    BSD-like job control. */
+-/* #undef JOB_CONTROL */
++#define JOB_CONTROL 1
+ 
+ /* Define ALIAS if you want the alias features. */
+ #define ALIAS 1
+@@ -520,7 +520,7 @@
+ 
+ /* #undef OPENDIR_NOT_ROBUST */
+ 
+-#define PGRP_PIPE 1
++/* #undef PGRP_PIPE */
+ 
+ #define NO_MAIN_ENV_ARG
+ 
+@@ -811,7 +811,7 @@
+ #define HAVE_SBRK 1
+ 
+ /* Define if you have the select function.  */
+-/* #undef HAVE_SELECT */
++#define HAVE_SELECT 1
+ 
+ /* Define if you have the setdtablesize function.  */
+ /* #undef HAVE_SETDTABLESIZE */
+@@ -820,7 +820,7 @@
+ #define HAVE_SETENV 1
+ 
+ /* Define if you have the setitimer function.  */
+-/* #undef HAVE_SETITIMER */
++#define HAVE_SETITIMER 1
+ 
+ /* Define if you have the setlinebuf function.  */
+ /* #undef HAVE_SETLINEBUF */
+@@ -1159,7 +1159,7 @@
+ /* #undef SVR4 */
+ 
+ /* Define if job control is unusable or unsupported. */
+-#define JOB_CONTROL_MISSING 1
++/* #undef JOB_CONTROL_MISSING */
+ 
+ /* Do we need to define _KERNEL to get the RLIMIT_* defines from
+    <sys/resource.h>? */
+diff --git a/findcmd.c b/findcmd.c
+index e4b26ca..d2b20c0 100644
+--- a/findcmd.c
++++ b/findcmd.c
+@@ -132,6 +132,13 @@ file_status (
+ 
+   r = FS_EXISTS;
+ 
++#if defined (__wasi__)
++  /* Files here have no modes: whatever there is to read can be run.  By the
++     mode, `type -a' found no command at all. */
++  if (S_ISREG (finfo.st_mode))
++    return (r | FS_READABLE | (exec_name_should_ignore (name) ? 0 : FS_EXECABLE));
++#endif
++
+ #if defined (HAVE_EACCESS)
+   /* Use eaccess(2) if we have it to take things like ACLs and other
+      file access mechanisms into account.  eaccess uses the effective
+diff --git a/jobs.c b/jobs.c
+index 96d91d3..b98421d 100644
+--- a/jobs.c
++++ b/jobs.c
+@@ -317,6 +317,21 @@ static int statsize;
+ static int sigchld;
+ static int queue_sigchld;
+ 
++/* The engine sends no SIGCHLD, so what the handler for it would have found is
++   looked for: before a prompt, and before the jobs are listed. */
++static void
++poll_children ()
++{
++  int oerrno;
++
++  if (queue_sigchld)
++    return;
++  oerrno = errno;
++  waitchld (-1, 0);
++  errno = oerrno;
++}
++
++
+ #define QUEUE_SIGCHLD(os)	(os) = sigchld, queue_sigchld++
+ 
+ /* We set queue_sigchld around the call to waitchld to protect data structures
+@@ -2160,6 +2175,7 @@ list_running_jobs (
+      int format
+ )
+ {
++  poll_children ();
+   cleanup_dead_jobs ();
+   map_over_jobs (print_job, format, (int)JRUNNING);
+ }
+@@ -2171,6 +2187,7 @@ list_all_jobs (
+      int format
+ )
+ {
++  poll_children ();
+   cleanup_dead_jobs ();
+   map_over_jobs (print_job, format, -1);
+ }
+@@ -3436,6 +3453,8 @@ notify_and_cleanup ()
+   if (jobs_list_frozen)
+     return;
+ 
++  poll_children ();
++
+   if (interactive || interactive_shell == 0 || sourcelevel)
+     notify_of_job_status ();
+ 

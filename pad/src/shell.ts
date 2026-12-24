@@ -244,6 +244,13 @@ export class Shell {
   private typed = false;
   /** Set by `interrupt()` until the command it interrupted is over. */
   private interrupted = false;
+  /** The Stop button's doing, and not ctrl-c's: `interrupt`. */
+  private stopping = false;
+  /** The last line typed was an `exit`. */
+  private left = false;
+  private watching = false;
+  /** Bash gave the line up by itself, and has been asked: `noticeAbandoned`. */
+  private abandoned = false;
   /** Set when an interrupt was not enough and the shell was ended for it. */
   private forced = false;
   /** Set by `close()`; nothing this shell says afterwards is shown. */
@@ -267,6 +274,9 @@ export class Shell {
   /** When bash's line editor last drew, and whether that left a prompt. */
   private drewAt = 0;
   private prompting = false;
+  /** The end of what it drew. */
+  private drawn = "";
+  private readonly drawing = new TextDecoder();
   /** Output since `interrupt` asked, shown only if the program ends by itself. */
   private asked: string | null = null;
   /** What this shell was after its last command, for bash to read back: `afterEach`. */
@@ -403,39 +413,19 @@ export class Shell {
    * the next shell has a /tmp of its own, and in the folder those keys would
    * be one `zip -r` from being shared. 2 ms, all of it bash's own builtins.
    *
-   * And it mends what an `export` can break. The runtime hands a program its
-   * environment as lines, so one value with a line break in it — a key pasted
-   * into a variable, or any `export -f` — stopped every program after it from
-   * starting, `ls` included, with "exit 28" and not a word (22 December). Such
-   * a variable stays in the shell and is no longer exported, and says so; a
-   * function goes to a file each bash started from here reads (BASH_ENV),
-   * which is what exporting it was for.
+   * And of the jobs that have ended or stopped since it last did, as bash does
+   * before its own prompt, which is not shown here.
    */
   private afterEach(): string {
     return `__pad_after() {
       __pad_s=$1
       unset __pad_c
       [[ $PS1 ]] || PS1='$ '
-      local __l __n= __v
-      export -p > ${KEPT}/env
-      while IFS= read -r __l; do [[ $__l == 'declare -'* ]] || { __n=1; break; }; done < ${KEPT}/env
-      if [[ $__n ]]; then
-        compgen -e > ${KEPT}/env
-        while IFS= read -r __v; do
-          [[ \${!__v} == *$'\\n'* ]] || continue
-          declare -g +x "$__v"
-          printf '\\e[90m(%s has a line break in it, which programs here cannot be given: it stays in this shell, and is not exported)\\e[0m\\n' "$__v"
-        done < ${KEPT}/env
-      fi
-      declare -Fx > ${KEPT}/env
-      while read -r _ _ __v; do
-        [[ -e ${KEPT}/functions ]] || echo 'source ${LIB}/functions.sh' > ${KEPT}/functions
-        declare -f "$__v" >> ${KEPT}/functions
-        export -nf "$__v"
-        BASH_ENV=${KEPT}/functions
-      done < ${KEPT}/env
+      local __l
+      jobs -n > ${KEPT}/jobs
+      while IFS= read -r __l; do [[ $__l == *' Running '* ]] || printf '%s\\n' "$__l"; done < ${KEPT}/jobs
       printf '\\001${this.token}='
-      shopt -p; declare -p; declare -f; alias; printf 'cd %q\\n' "$PWD"
+      shopt -p; declare -p; declare -f; declare -Fx; alias; printf 'cd %q\\n' "$PWD"
       printf '\\001'
     }`.replace(/\n\s*/g, "\n");
   }
@@ -468,10 +458,40 @@ export class Shell {
         if (!drawn.length) continue;
         this.drewAt = performance.now();
         this.prompting = drawn[drawn.length - 1] !== 10;
+        this.drawn = (this.drawn + this.drawing.decode(drawn, { stream: true })).slice(-600);
+        this.noticeAbandoned();
       }
     } catch {
       // Gone with the shell.
     }
+  }
+
+  /**
+   * Bash gives a whole line up, the sentinel with it, for more than a ctrl-c:
+   * a program in a loop that ended by SIGINT, `${name:?}`, a name that is not
+   * set under `set -u`. The terminal then waited for good. Its editor drew the
+   * line, which ends in the number of the command, so what it draws after that
+   * is the next prompt; and with no sentinel by then, it is asked for.
+   */
+  private noticeAbandoned(): void {
+    const { waiting, runs } = this;
+    if (!waiting || !this.ready || !this.prompting || this.interrupted) return;
+    const plain = this.drawn.replace(/\x1b\[[0-9;?]*[A-Za-z]|[ \r]/g, "");
+    if (!plain.includes(`'#${runs}'\n`)) return;
+    setTimeout(() => {
+      if (this.waiting !== waiting || this.runs !== runs || !this.alive || !this.prompting || this.interrupted || this.abandoned) return;
+      this.abandoned = true;
+      this.ask("$?");
+    }, 100);
+  }
+
+  /** Bash, back at its prompt, is asked what the line it gave up would have said. */
+  private ask(status: string): void {
+    const first = ASKED + this.runs * 256;
+    const line = this.ready
+      ? `__pad_after ${status} 2>/dev/null || :; printf '\\001${this.token}:%s\\001' $((${first} + __pad_s))`
+      : `printf '\\001${this.token}:${first + 130}\\001'`;
+    this.proc.stdin!.write(`${line}\n`).catch(() => {});
   }
 
   /** Everything the shell says, with the sentinel taken out of it. */
@@ -499,6 +519,8 @@ export class Shell {
       // Exiting badly is still exiting.
     }
     this.alive = false;
+    // What it left running goes with it: the shell after it knows no such jobs.
+    this.proc.terminate().catch(() => {});
     const waiting = this.waiting;
     this.waiting = null;
     if (this.interrupted) this.lost = true;
@@ -522,12 +544,13 @@ export class Shell {
       if (!found) break;
       // The answer to `interrupt`'s question, which can come after the command
       // has ended by itself, and then says nothing — about this one or the next.
-      const asking = Number(found[1]) >= ASKED;
-      if (asking && (!this.interrupted || Number(found[1]) - ASKED !== this.runs)) {
+      const answer = Number(found[1]) - ASKED;
+      const asking = answer >= 0;
+      if (asking && (!(this.interrupted || this.abandoned) || answer >> 8 !== this.runs)) {
         this.buffer = this.buffer.slice(found.index + found[0].length);
         continue;
       }
-      const exitCode = asking ? 130 : Number(found[1]);
+      const exitCode = asking ? answer & 255 : Number(found[1]);
       const kept = this.asked;
       this.asked = null;
       // Without the question, which the terminal echoed if a program was up.
@@ -544,10 +567,12 @@ export class Shell {
       this.echoed = "";
       const done = this.waiting;
       this.waiting = null;
-      const interrupted = this.interrupted;
+      // A program may take ctrl-c for something else and end as it likes later.
+      const interrupted = (this.interrupted && this.stopping) || ((this.interrupted || this.abandoned) && exitCode === 130);
+      this.abandoned = false;
       if (this.typed) this.status = exitCode;
-      if (interrupted) {
-        this.interrupted = false;
+      if (this.interrupted) {
+        this.interrupted = this.stopping = false;
         // Before anything else is written: see `interrupt()`.
         void this.proc.stdin!.write("\n").catch(() => {});
       }
@@ -811,7 +836,13 @@ export class Shell {
       // A person's command (`typed`) goes by way of a variable, so that it is
       // written once and bash's history has it as well. `||` and `&&` because
       // `__pad_status 1` on its own would end a shell under `set -e`.
-      const text = command?.trimEnd() ?? "";
+      let text = command?.trimEnd() ?? "";
+      // `exit` says there are stopped jobs, and a second one straight after is
+      // meant. Bash cannot tell that it is: what runs after each command here
+      // came in between.
+      const leaves = /^\s*(exit|logout)\b/.test(text);
+      if (typed && leaves && this.left && this.status === 1) text = `disown -a; ${text}`;
+      if (typed) this.left = leaves;
       let set = `__pad_c=${word(text)}`;
       // A terminal's line is 4,096 bytes and no more: past that it hung. So a
       // long command — a pasted script — goes by way of a file.
@@ -821,7 +852,8 @@ export class Shell {
         filed = this.rt.write(file, text);
         set = `IFS= read -rd '' __pad_c < /workspace/${file}; /usr/bin/rm -f /workspace/${file}`;
       }
-      const after = `__pad_after $? 2>/dev/null || :; printf '\\001${this.token}:%s\\001' "$__pad_s"`;
+      // The number for `noticeAbandoned`; `printf` has no use for it.
+      const after = `__pad_after $? 2>/dev/null || :; printf '\\001${this.token}:%s\\001%.0s' "$__pad_s" '#${this.runs}'`;
       const line = command === null
         ? `\x05\x15printf '\\001${this.token}?\\001'; IFS= read -r __pad_l; printf %s "$__pad_l"; ${after}`
         : typed && this.ready
@@ -840,64 +872,55 @@ export class Shell {
   }
 
   /**
-   * Stop the command in the foreground the way a terminal does: ctrl-c
-   * through the pty, which signals the program and leaves bash standing.
+   * Ctrl-c, through the pty: the signal goes to the job in front, as in any
+   * terminal, and what comes of it is the program's to say. Python's prompt
+   * goes on to another; most programs end.
    *
-   * This used to end the shell instead, and that never stopped anything but
-   * bash. Measured on 27 September: after `terminate()` or `kill()`, a python
-   * loop was still printing into the terminal a minute later, and one that did
-   * not print went on burning a core unseen. The signal stopped every program
-   * tried within 30 ms — a pure spin, `time.sleep`, `input()`, a print loop,
-   * `cat`, `sleep` — and bash kept its directory and variables.
+   * When it lands on bash itself — a builtin such as `read`, a loop — or ends
+   * the job of a line, bash abandons the whole line, sentinel included, and
+   * nothing would ever say the command ended. Bash is back at its prompt then,
+   * which `discard` sees it draw, and is asked for the sentinel again.
    *
-   * A program killed in the middle of reading leaves its read pending on the
-   * terminal, and that read takes the next line written: the command after a
-   * ctrl-c at `input()` was swallowed and never ran. So once the interrupted
-   * command is over, one newline goes first, to be taken instead — harmless to
-   * bash when nothing was reading.
-   *
-   * When the signal lands on bash itself, in a builtin such as `read` or a
-   * `while` loop, or in a function, bash abandons the whole line, sentinel
-   * included, and nothing would ever say the command ended. Until 22 December
-   * that ended the shell, with everything in it; but bash is there, reading
-   * the next line, so after a moment it is asked for the sentinel again. What
-   * answers is the shell as it was. A program still running reads the
-   * question as input, and does not answer it: anything still going after a
-   * second and a half is ended the old way, with the shell, and what it made
-   * of the question is not shown. A program that took no notice of the signal —
-   * `nano`, which has the terminal raw — outlives that, and `close()` stops
-   * listening to it.
-   * So does one with a process of its own still running: the signal goes to
-   * that one here, not to the program (measured on 16 October, with
-   * `subprocess.Popen(["sleep", "100"])`). The program goes on unseen, and a
-   * server goes on holding its port, so the console says so (`forced`).
+   * With `insist`, the Stop button: a program that is still there after a
+   * second and a half is sent ctrl-\\, which few have an answer to, and a
+   * second later the shell is ended, and it with it (`forced`). `nano`, which
+   * has the terminal raw, takes both for keys.
    */
-  interrupt(): void {
-    if (this.catchingUp && this.alive) {
-      const before = this.drewAt;
-      this.readPending = true;
-      this.proc.stdin!.write("\x03").catch(() => {});
-      // Not a prompt since, nor the next line: as below.
-      setTimeout(() => {
-        if (this.catchingUp && this.drewAt === before) this.close().catch(() => {});
-      }, 1500);
-      return;
-    }
+  interrupt(insist = false): void {
     const waiting = this.waiting;
-    if (!waiting || !this.alive || this.interrupted) return;
-    this.interrupted = true;
+    if (!this.alive || (!waiting && !this.catchingUp)) return;
+    const at = performance.now();
+    const over = (): boolean => !this.alive || this.waiting !== waiting || (!waiting && !(this.catchingUp && this.drewAt < at));
+    if (waiting) {
+      this.interrupted = true;
+      this.stopping ||= insist;
+    } else {
+      this.readPending = true;
+    }
     void this.sent.then(() => this.proc.stdin!.write("\x03")).catch(() => {});
-    setTimeout(() => {
+    if (insist) {
+      setTimeout(() => {
+        if (!over()) this.proc.stdin!.write("\x1c").catch(() => {});
+      }, 1500);
+      setTimeout(() => {
+        if (over()) return;
+        this.forced = true;
+        this.close().catch(() => {});
+      }, 2500);
+    }
+    if (!waiting || this.watching) return;
+    // One question for however many ctrl-c: `watching`.
+    this.watching = true;
+    const watch = setInterval(() => {
+      const now = performance.now();
+      const back = this.prompting && this.drewAt > at && now - this.drewAt > 60;
+      if (this.waiting === waiting && this.alive && !back) return;
+      clearInterval(watch);
+      this.watching = false;
       if (this.waiting !== waiting || !this.alive) return;
-      const line = `${this.ready ? "__pad_after 130 2>/dev/null || :; " : ""}printf '\\001${this.token}:${ASKED + this.runs}\\001'`;
       this.asked = "";
-      this.proc.stdin!.write(`\n${line}\n`).catch(() => {});
-    }, 300);
-    setTimeout(() => {
-      if (this.waiting !== waiting) return;
-      this.forced = true;
-      this.close().catch(() => {});
-    }, 1500);
+      this.ask("130");
+    }, 30);
   }
 
   /**
@@ -908,7 +931,8 @@ export class Shell {
    */
   async type(data: string): Promise<void> {
     if (data.includes("\n")) this.ahead = true;
-    this.loose = !data.endsWith("\n");
+    // Ctrl-z and ctrl-\\ leave nothing on the line, as ctrl-c does.
+    this.loose = !/[\n\x03\x1a\x1c]$/.test(data);
     await this.sent;
     await this.proc.stdin!.write(data);
   }
@@ -929,12 +953,9 @@ export class Shell {
   }
 
   /**
-   * End the shell, and stop listening to it.
-   *
-   * `terminate()` ends bash and not what bash started, and whatever it leaves
-   * behind still writes into this shell's output: a stopped `nano` repainted
-   * itself over the fresh prompt for as long as the page was open. By the time
-   * this is called the page has moved on, so none of it is shown.
+   * End the shell and everything it started, as closing a terminal does, and
+   * stop listening to it. By the time this is called the page has moved on, so
+   * nothing a program says as it ends is shown.
    */
   close(): Promise<void> {
     this.closed = true;

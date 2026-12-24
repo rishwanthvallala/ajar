@@ -359,15 +359,25 @@ try {
   await wait(300);
   const sameShell = (await typed("echo kept=$KEPT")) && (await shows(/kept=yes/));
   expect("ctrl-c stops a program holding a multiprocessing lock, in the same shell", lockStopped && sameShell, await tail(4));
-  // One whose child is still running cannot be stopped from here at all: the
-  // signal goes to the child. Ended with the shell, it is said so.
+  // One whose child was still running could not be stopped at all: the signal
+  // went to the child alone. A terminal's goes to both.
   await clear();
   await run("import subprocess, time\nchild = subprocess.Popen(['sleep', '60'])\nprint('with a child', flush=True)\ntime.sleep(30)\n", { wait: false });
   await shows(/with a child/, 20_000);
   await wait(600);
   await focus(); await page.keyboard.press("Control+c");
-  await idle(5000);
-  expect("a program ctrl-c cannot reach is ended with the shell, and that is said, port and all", await shows(/did not stop at ctrl-c.*holding its port/), await tail(3));
+  const withChild = await idle(3000);
+  expect("ctrl-c stops a program with a child running, and the child, in the same shell", withChild && (await typed("echo kept=$KEPT; jobs")) && (await shows(/kept=yes/)), await tail(4));
+  // What will not hear of it goes on, as it would anywhere; Stop is for that.
+  await clear();
+  await run("import signal, time\nsignal.signal(signal.SIGINT, signal.SIG_IGN)\nsignal.signal(signal.SIGQUIT, signal.SIG_IGN)\nprint('not listening', flush=True)\nwhile True: time.sleep(1)\n", { wait: false });
+  await shows(/not listening/, 20_000);
+  await wait(600);
+  await focus(); await page.keyboard.press("Control+c");
+  const deaf = !(await idle(3000));
+  await page.click("#run");
+  const ended = await idle(6000);
+  expect("a program that ignores ctrl-c runs on, and Stop ends it with the shell, and says so", deaf && ended && (await shows(/did not stop when asked, so the shell was ended/)), `ran on=${deaf}, ended=${ended} | ${await tail(3)}`);
   await typed("export KEPT=yes");
   await clear();
   await run("import time\nprint('sleeping', flush=True)\ntime.sleep(30)\n", { wait: false });

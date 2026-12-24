@@ -154,7 +154,7 @@ try {
   await prints("no colour codes in a file", "python -c '1/0' 2> e; cat -v e | grep -c '\\^\\['; echo '{\"a\":1}' | jq . | cat -v | head -1", "0\n{");
   await prints("a program on stdin is run, not talked to", "echo 'print(6*7)' | python; echo 'echo in $1' | bash -s x", "42\nin x");
   await prints("gzip and tar take a pipe", "gzip < three | zcat | wc -l; tar czf - three | tar tzf -", "3\nthree");
-  await prints("what is not gzip's is refused from a pipe", "echo x | gunzip; echo $?; echo x | gzip -t; echo $?; gzip < three | gzip -t; echo $?", /^gzip: stdin: not in gzip format\n1\ngzip: stdin: not in gzip format\n1\n0$/);
+  await prints("what is not gzip's is refused from a pipe", "echo x | gunzip; echo $?; echo x | gzip -t; echo $?; gzip < three | gzip -t; echo $?", /^\n?gzip: stdin: not in gzip format\n1\n\n?gzip: stdin: not in gzip format\n1\n0$/);
   await prints("bash given a script on stdin with options, and by sudo, runs it too", "echo 'case $- in *i*) echo at a prompt ;; *) echo ran $1 ;; esac' > i.sh; bash - < i.sh; bash -e < i.sh; cat i.sh | sudo -E bash - ; cat i.sh | bash -s -- it; echo 'echo $A' | sudo A=5 bash; sudo -s echo 6; rm i.sh", "ran\nran\nran\nran it\n5\n6");
   await prints("a device with no end is read as far as it is asked", "xxd -l 4 /dev/zero; hexdump -n 16 /dev/urandom | wc -l", /^00000000: 0000 0000 +\.\.\.\.\n2$/);
   await prints("a folder is copied and removed whole", "mkdir -p d/e; for i in {1..60}; do echo $i > d/e/$i; done; cp -r d f; ls f/e | wc -l; rm -rf d f; ls -d d f 2>&1 | wc -l", "60\n2");
@@ -169,7 +169,7 @@ try {
   await prints("a line break in an argument stays one argument", "python -c 'import sys; print(sys.argv[1:])' $'a\\nb' c", "['a\\nb', 'c']");
   await prints("…and is not taken for the program", "M=$'one\\ntwo'; echo 'echo \"<$1>\" $#' > m.sh; bash m.sh \"$M\" x; bash -c 'echo \"<$1>\"' _ \"$M\"; jq -nc --arg b \"$M\" '{b:$b}' | cat; awk '{print v}' v=\"$M\" <<< x; sudo bash -c $'echo 3\\necho 4'", '<one\ntwo> 2\n<one\ntwo>\n{"b":"one\\ntwo"}\none\ntwo\n3\n4');
   await prints("…nor split by what starts a program", "timeout 9 bash -c $'echo 1\\necho 2'; echo x | xargs -I{} bash -c $'echo {}\\necho 3'; echo 'import subprocess; subprocess.run(\"echo 4\\necho 5\", shell=True)' > p.py; python p.py", "1\n2\nx\n3\n4\n5");
-  await prints("…and is refused where it cannot be given", "cut -d $'\\n' -f1 three; echo $?; ls /tmp/.pad | grep -c program", /^cut: an argument here has a line break in it.*\n[1-9]\d*\n0$/);
+  await prints("…to any command there is", "cut -d $'\\n' -f2 three; tr $'\\n' + < three; echo; /usr/bin/env printf '<%s>' \"$M\"", "a\nb+a+c+\n<one\ntwo>");
   await prints("a pipe between two programs of several lines", "for i in 1 2 3 4 5; do awk $'{\\nprint $1\\n}' three | awk $'{\\nprint \"x\" $1\\n}' | tr $'\\n' ' '; done", "xb xa xc ".repeat(5).trim());
   await prints("a line of 30,000 characters", `echo ${"x".repeat(30_000)} | wc -c`, "30001");
   await page.keyboard.type("for i in 5 6; do");
@@ -188,15 +188,31 @@ try {
   await prints("$? is the last command's, on the next line", "echo $?", "3");
   await prints("!! is the last command", "!!", "0");
   await prints("history has what was typed, and no more", "history | tail -2 | sed 's/^ *[0-9]* *//'", "echo $?\nhistory | tail -2 | sed 's/^ *[0-9]* *//'");
-  await prints("a variable with a line break in it can be exported, and says it is not", "export KEY=$'a\\nb'", /KEY has a line break/);
-  await prints("…and programs still start", "ls three; echo \"$KEY\" | wc -l; unset KEY", "three\n2");
+  await prints("a variable with line breaks in it is exported whole, one like a variable of its own too", "export KEY=$'a\\nb=c\\nd'; python -c 'import os; print(repr(os.environ[\"KEY\"]), \"b\" in os.environ)'", "'a\\nb=c\\nd' False");
+  await prints("…through a program that starts another, too", "python -c 'import subprocess; subprocess.run([\"/usr/bin/env\", \"bash\", \"-c\", \"echo \\\"$KEY\\\"\"])'; ls three", "a\nb=c\nd\nthree");
   await run("greet() { echo hello $1; }; export -f greet");
   await prints("an exported function is there in a script", "echo 'greet you' > g.sh; bash g.sh; ls three", "hello you\nthree");
   await prints("set -e ends the shell at a failure, and not before", "set -e; true", "");
   await prints("…with set +e to go back", "set +e; false; echo on", "on");
 
+  // ---- what a shell without processes of its own could not do ----
+  await prints("a pipe's failures are told", "false | true | (exit 4); echo ${PIPESTATUS[@]}; set -o pipefail; false | true; echo $?; set +o pipefail", "1 0 4\n1");
+  await prints("a command's output as a file, and a command as one to write to", "diff <(echo a) <(echo a) && echo same; cat <(echo one) <(echo two); echo gone > >(cat); sleep .3", "same\none\ntwo\ngone");
+  await prints("a file held open by number", "exec 3< three; read -r x <&3; read -r y <&3; exec 3<&-; echo $x $y; exec 4> four; echo in >&4; exec 4>&-; cat four; rm four", "b a\nin");
+  await prints("a program beside the shell, talked to", "coproc CAT { cat; }; echo there >&${CAT[1]}; read -r x <&${CAT[0]}; echo $x; kill $CAT_PID; wait $CAT_PID 2>/dev/null; echo $?", /(^|\n)there\n(.*\n)*143$/);
+  await prints("read gives up when told to", "read -t 1 x; echo $((($?) > 128))", "1");
+  await prints("a trap runs", "bash -c 'trap \"echo caught\" TERM; trap \"echo bye\" EXIT; kill $$; echo on'", "caught\non\nbye");
+  await prints("a signal's end is the status it is anywhere", "for s in TERM KILL HUP; do bash -c \"kill -$s \\$\\$\"; echo $?; done 2>/dev/null", "143\n137\n129");
+  // Bash gives up the rest of the line for these, and so what the page ends each with.
+  await prints("a loop ends with a program that ctrl-c ended", "for i in 1 2 3; do echo $i; bash -c 'kill -INT $$'; done", "1");
+  await prints("…and says so, and the shell goes on", "echo $?", "130");
+  await prints("a name that is not set is an error under set -u, and no more", "set -u; echo ${nowhere} never", /nowhere: unbound variable$/);
+  await prints("…by ${name:?} too", "set +u; echo ${nowhere:?is nowhere}; echo never", /nowhere: is nowhere$/);
+  await prints("…and the shell goes on", "echo $? on", /^[1-9]\d* on$/);
+  await prints("type -a finds every one there is", "type -a sort | head -2", "sort is /ajar/bin/sort\nsort is /usr/bin/sort");
+
   // ---- what goes on until it is told ----
-  await prints("tail -f follows what a command in the background writes", "echo 1 > log; { (sleep 2; echo 2 >> log; sleep 2; mv log old; echo 3 > log) & } 2>/dev/null; timeout 8 tail -F log 2>/dev/null; wait", /^(\d+\n)?1\n2\n3$/);
+  await prints("tail -f follows what a command in the background writes", "echo 1 > log; { (sleep 2; echo 2 >> log; sleep 2; mv log old; echo 3 > log) & } 2>/dev/null; timeout 8 tail -F log 2>/dev/null; wait", /^(\d+\n)?1\n2\n3(\n\[1\]\+ +Done .*)?$/);
   await paste("bc"); await press("Enter"); await settle(2500);
   await page.keyboard.type("2^70"); await press("Enter"); await settle(800);
   const answer = await lastLine();
@@ -226,11 +242,33 @@ try {
   await press("Control+d");
   await idle(10_000);
   await prints("one ctrl-d ended comes back as it was", as, "7 8\n/workspace/t\nhey\nyo\na");
-  await paste("sleep 2; echo slept"); await press("Enter"); await settle(700);
+  // ---- jobs ----
+  await paste("sleep 3"); await press("Enter"); await settle(800);
   await press("Control+z");
-  expect("ctrl-z leaves the command running", (await idle(10_000)) && /slept/.test(await screen()), await lastLine());
+  await idle(10_000);
+  await prints("ctrl-z stops a command, and jobs has it", "echo $?; jobs", /^148\n\[1\]\+ +Stopped +sleep 3$/);
+  await prints("…bg goes on with it, and wait waits", "bg; wait %1; echo $?; jobs", /^\[1\]\+ sleep 3 &\n(\[1\]\+ +Done .*\n)?0(\n\[1\]\+ +Done .*)?$/);
+  await paste("sleep 2; echo after"); await press("Enter"); await settle(700);
+  await press("Control+z"); await idle(10_000);
+  await prints("…fg too, to its end", "fg; echo $?", "sleep 2\n0");
+  await prints("one in the background is told of once, when it is over", "sleep 1 & sleep 1.5", /^\[1\] \d+\n\[1\]\+ +Done +sleep 1$/);
+  await prints("…and not again", "jobs", "");
+  await prints("a job is ended by its number", "sleep 30 & kill %1; wait %1; echo $?", /^\[1\] \d+\n(\[1\]\+ +Terminated .*\n)?143/);
+  await paste("sleep 30"); await press("Enter"); await settle(700);
+  await press("Control+z"); await idle(10_000);
+  await prints("exit says a stopped job is there", "exit", /There are stopped jobs/);
   await run("exit");
-  await prints("exit is a fresh start", "echo [$N]; pwd", "[]\n/workspace");
+  await prints("…and a second one is a fresh start", "echo [$N]; pwd; jobs", "[]\n/workspace");
+
+  // Python's prompt reads by the character, and its readline jumps where the
+  // C library it is built with cannot: ctrl-c ended it, and so did a stray F5.
+  await paste("python -q"); await press("Enter"); await settle(2500);
+  await press("Control+c"); await settle(300);
+  await press("Control+g"); await settle(300);
+  await page.keyboard.type("6*7"); await press("Enter"); await settle(500);
+  const python = await lastLine() === ">>>" && /\nKeyboardInterrupt\n/.test(await screen()) && /\n42\n/.test(await screen());
+  await page.keyboard.type("exit()"); await press("Enter"); await idle(10_000);
+  expect("ctrl-c at python's prompt gives the line up, and not python", python, await screen());
 
   // Bash's line editor draws what it is sent on a stderr the page did not
   // read, and stopped for good when that was full: 43 lines like these.
@@ -287,6 +325,7 @@ try {
   if (LANGUAGES) {
     await run("N=9; printf 'node -p 6*7 | sort\\n' > n.sh");
     await prints("a script's languages are fetched, and the pad's commands stay", "bash n.sh; echo $N; which sort", "42\n9\n/ajar/bin/sort", 180_000);
+    await prints("node writes to a pipe, and reads one", "node -e 'console.log(1); console.error(2)' 2>&1 | sort; echo $(echo in | node -e 'process.stdin.on(\"data\", d => console.log(String(d)))')", "1\n2\nin");
     await run("printf 'int puts(const char*);int main(){puts(\"c\");}' > m.c; echo 'gcc -c m.c && gcc m.o -o m && ./m' > c.sh"); await prints("gcc compiles, in a script too", "bash c.sh", "c", 180_000);
   }
 

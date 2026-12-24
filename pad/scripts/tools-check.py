@@ -231,22 +231,6 @@ def fetch(url, method="GET", headers=(), body=None, timeout=None, follow=True):
 '''
 
 
-# In place of the runtime, which hands a program its arguments as lines.
-SPLIT = """#!/bin/bash -p
-args=()
-for a; do while [[ $a == *$'\\n'* ]]; do args+=("${a%%$'\\n'*}"); a=${a#*$'\\n'}; done; args+=("$a"); done
-set -- "${args[@]}"
-"""
-# And of `terminals`, a program for the sandbox.
-TERMINALS = """#!/bin/sh
-r=0
-[ -c /dev/stdin ] && r=1
-[ -c /dev/stdout ] && r=$((r + 2))
-[ -c /dev/stderr ] && r=$((r + 4))
-exit $r
-"""
-
-
 class Shell:
     """commands.ts's own functions and scripts, taken from it as they are."""
 
@@ -255,23 +239,16 @@ class Shell:
         with open(os.path.join(TOOLS, "..", "commands.ts"), encoding="utf-8") as f:
             self.source = f.read()
 
-    def text(self, found, name=""):
+    def text(self, found):
         """A template literal, with what it is given here in it."""
-        said = found[1].replace("${LIB}", self.lib).replace("${NOT_FOUND}", "").replace("${name}", name)
-        said = re.sub(r'\$\{name === "(\w+)" \? "" : 1\}', lambda m: "" if m[1] == name else "1", said)
+        said = found[1].replace("${LIB}", self.lib).replace("${NOT_FOUND}", "")
         return re.sub(r"\\(.)", r"\1", said)
 
     def functions(self):
         return self.text(re.search(r"const FUNCTIONS = `(.*?)\n`;", self.source, re.S)) + "\n"
 
-    def names(self):
-        return re.search(r"for __n in ([^;]*);", self.source)[1].split()
-
     def scripts(self):
-        script = {"sudo": r"\n  sudo: `(.*?)`,\n", "bash": r'\["bash", "sh"\]\.map\(\(name\) => \[name, `(.*?)`\]'}
-        found = {name: self.text(re.search(asked, self.source, re.S)) for name, asked in script.items()}
-        gzip_ = re.search(r'SCRIPTS\[name\] = `(.*?)`;\n', self.source, re.S)
-        return {**found, "sh": found["bash"], **{name: self.text(gzip_, name) for name in ("gzip", "gunzip", "zcat")}}
+        return {name: self.text(re.search(rf"\n  {name}: `(.*?)`,\n", self.source, re.S)) for name in ("awk", "sudo")}
 
 
 class Bench:
@@ -311,9 +288,9 @@ class Bench:
         os.chmod(path, 0o755)
 
     def shell(self):
-        """What a bash of the pad's is given, with programs that take their arguments as the sandbox's do."""
+        """What a bash of the pad's is given."""
         shell = Shell(self.lib)
-        for name in ("lines.sh", "sitecustomize.py", "cxx.py"):
+        for name in ("sitecustomize.py", "cxx.py"):
             path = os.path.join(self.lib, name)
             with open(path, encoding="utf-8") as f:
                 text = f.read()
@@ -321,17 +298,14 @@ class Bench:
         os.mkdir(os.path.join(self.top, "pad"))
         self.write(f"{self.top}/cxx/uncaught.o", "")    # or it would be made first
         self.write(f"{self.lib}/functions.sh", shell.functions())
-        self.write(f"{self.lib}/terminals", TERMINALS)
-        split = f"{self.top}/split"
         for name, text in shell.scripts().items():
-            text = text.replace("/usr/bin/python3", sys.executable).replace("/usr/bin/", f"{split}/").replace("/bin/bash ", f"{split}/bash ")
-            self.write(f"{self.top}/sh/{name}", f"{SPLIT}{text}\n")
-        for name in shell.names() + ["gzip", "gunzip", "zcat"]:
-            program = sys.executable if name in ("python", "python3") else shutil.which(name, path="/usr/bin:/bin") or shutil.which(name)
-            if name in self.commands():
-                program = f'{sys.executable} {self.lib}/run.py {name}'
-            if program:
-                self.write(f"{split}/{name}", f'{SPLIT}exec {program} "$@"\n')
+            self.write(f"{self.top}/sh/{name}", f"#!/bin/bash\n{text}\n")
+        for name in ("python", "python3"):
+            self.write(f"{self.top}/sh/{name}", f'#!/bin/bash\nexec {sys.executable} "$@"\n')
+        self.write(f"{self.lib}/awk", '#!/bin/bash\nexec /usr/bin/awk "$@"\n')
+        for name in ("node", "php", "jq"):    # which may be nowhere on the PATH the lines are given
+            if program := shutil.which(name):
+                self.write(f"{self.top}/sh/{name}", f'#!/bin/bash\nexec {program} "$@"\n')
 
     @staticmethod
     def commands():
@@ -355,7 +329,7 @@ class Bench:
             subprocess.run(["bash", "-c", setup], cwd=where, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
         env["PATH"] = self.path
         if section == "shell" and not self.real:
-            env.update(PATH=f"{self.top}/sh:{self.top}/split:/usr/bin:/bin", BASH_ENV=f"{self.lib}/functions.sh", PYTHONPATH=env["SITE"])
+            env.update(PATH=f"{self.top}/sh:{self.path}", BASH_ENV=f"{self.lib}/functions.sh", PYTHONPATH=env["SITE"])
         return where, env
 
     def run(self, setup, line, section=""):

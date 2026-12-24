@@ -286,6 +286,7 @@ The terminal's keys are bash's:
 | Ctrl-L, `clear` | clear the screen |
 | `!!`, `!$`, `!grep` | the last command, its last word, the last one that began with `grep` |
 | Ctrl-C | abandon the line, or stop a running command — so does **Stop**, which Run becomes while anything runs |
+| Ctrl-Z | stop a running command where it is; `fg` goes on with it, `jobs` lists them |
 | Ctrl-Enter (⌘⏎ on a Mac) | Run, from anywhere on the page — the editor and the terminal too |
 | F6, Shift-F6 | to the next part of the page and back — the header, the files, the editor, the terminal: the way out of the terminal by keyboard, where Tab completes; the terminal says so under the first command you type |
 | Ctrl-D | end the input a program is waiting for: `input()` raises `EOFError`, `cat > notes.txt` finishes |
@@ -724,20 +725,7 @@ already there never does.
 It is bash, on a sandbox that is not quite a computer. Not here, with what to
 do instead:
 
-- **`jobs`, `fg`, `bg` and Ctrl-Z.** `command &` runs in the background,
-  `kill -9 $!` ends it, and **New terminal** is a second shell.
-- **`<( … )`, `>( … )`, `mkfifo`, `exec 3< file`.** Use a file in `/tmp`.
-- **`set -o pipefail`** sees nothing, and `${PIPESTATUS[@]}` holds only the last
-  command's status: a pipeline has failed when its last command has. Write the
-  first one's output to a file when it matters.
-- **An exit status over 78** arrives as 79: 127, 130 and 200 all do.
-- **A variable with a line break in it cannot be exported** to programs. It
-  stays in the shell, which says so. (`export -f` works, from the next line on.)
-- **An argument with a line break in it** reaches the commands that are often
-  given one — `python`, `node`, `php`, `bash`, `awk`, `sed`, `jq`, `grep`,
-  `curl`, `sqlite3` — and the rest that notice refuse it and say so. A script
-  run by its own name gets it as two: `bash s.sh "$text"`, and not
-  `./s.sh "$text"`.
+- **`mkfifo`.** `<( … )` and `>( … )` are here, and `coproc`.
 - **Permissions and times.** `chmod` succeeds and changes nothing — any file can
   be run — and `touch -d` cannot set a time.
 - **A pipe, on a busy computer,** now and then finishes its work and never
@@ -752,14 +740,13 @@ do instead:
 
 Ctrl-C stops it, or press **Stop**. The shell carries on where it was.
 
-If Ctrl-C was not enough — a loop around `sleep`, or a program that ignores it —
-the shell restarts after a moment instead, with your folder, variables,
-functions and aliases as they were before that command. A program that started
-another program that is still running cannot be stopped from the terminal at
-all: Ctrl-C reaches the other one. The terminal says so, and the program goes on — a
-server keeps its port ("Address in use" next time) — until you reload the
-page. Ctrl-D, which ends a program's input, does
-the same once the program finishes.
+A program may ignore Ctrl-C, as it may anywhere, and then **Stop** is what ends
+it: after a couple of seconds the shell is ended and the program with it, and
+the next one has your folder, variables, functions and aliases as they were
+before that command. Closing a terminal ends whatever it was running, a server
+in the background too. Ctrl-Z stops a command where it is: `fg` goes on with
+it, `bg` does so behind the prompt, and `kill %1` ends it. Ctrl-D ends a
+program's input, and most programs with it.
 
 The first command is slow — that is the 19 MB arriving. After that it is
 instant, and a later visit is free. Run pressed while the pad is still

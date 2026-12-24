@@ -111,7 +111,6 @@ export class Console {
   private asking: "line" | "word" | null = null;
   /** Whether what is being read was pasted, where a tab is a tab. */
   private pasting = false;
-  private saidNoStop = false;
 
   private get prompt(): string {
     return this.begun ? MORE : PROMPT;
@@ -194,13 +193,6 @@ export class Console {
       }
       if (data === "\x04" && !fullScreen) {
         void this.shell?.closeStdin().catch(() => {});
-        return;
-      }
-      // ctrl-z: this runtime has no stopped programs. Given one it ended the
-      // shell under it, a dozen "Aborted"s down the screen (22 December).
-      if (data === "\x1a" && !fullScreen) {
-        if (!this.saidNoStop) this.screen.write(`${this.freshRow()}\x1b[90m(nothing can be paused here: ctrl-c stops it, + opens another terminal, and \`&\` after a command runs it in the background)\x1b[0m\r\n`);
-        this.saidNoStop = true;
         return;
       }
       // Refused after a ctrl-d, by an input that is closed.
@@ -572,12 +564,13 @@ export class Console {
   // --------------------------------------------------------------- running
 
   /**
-   * Stop whatever is running: ctrl-c, and the Stop button.
+   * Stop whatever is running: ctrl-c, and with `insist` the Stop button, which
+   * does not leave it to the program.
    *
    * The pending command resolves as the program goes, so the prompt comes back
    * on its own, in the same shell.
    */
-  stop(): void {
+  stop(insist = false): void {
     if (!this.running && this.asking !== "line") return;
     this.queued = "";
     this.early = [];
@@ -586,7 +579,7 @@ export class Console {
     this.turn.abort();
     // What is in the shell now, which before the line itself can be pip,
     // installing what it needs. Not the question about a line: it is short.
-    if (this.running) this.openShell()?.interrupt();
+    if (this.running) this.openShell()?.interrupt(insist);
   }
 
   /** The terminal's shell as it is now: a language's arrival puts another in its place. */
@@ -662,13 +655,8 @@ export class Console {
     if (finished && finished.exitCode !== 0 && !finished.interrupted) {
       this.screen.write(`${this.freshRow()}\x1b[31mexit ${finished.exitCode}\x1b[0m\r\n`);
     }
-    // Said now, where it happened: what was left running is invisible, and a
-    // server's port stays taken — "Address in use" the next time, with no
-    // sign of why.
     if (finished?.forced) {
-      this.screen.write(
-        `${this.freshRow()}\x1b[90m(it did not stop at ctrl-c, so the shell was ended — it may still be running, and holding its port, until you reload the page)\x1b[0m\r\n`,
-      );
+      this.screen.write(`${this.freshRow()}\x1b[90m(it did not stop when asked, so the shell was ended, and it with it)\x1b[0m\r\n`);
     }
     this.screen.write(`${this.freshRow()}${PROMPT}`);
     this.cursorRow = 0;

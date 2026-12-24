@@ -1,0 +1,80 @@
+diff --git a/rust/src/process.rs b/rust/src/process.rs
+index ad7b2b7..1eca8d1 100644
+--- a/rust/src/process.rs
++++ b/rust/src/process.rs
+@@ -225,6 +225,7 @@ impl Process {
+         let stdin_control = stdin.as_ref().map(ProcessStdin::closer);
+         let control = Arc::new(ProcessControl {
+             process,
++            tasks: Arc::clone(&tasks),
+             stdin: stdin_control,
+             exit: AtomicU8::new(EXIT_NONE),
+         });
+@@ -445,14 +446,18 @@ impl ProcessHandle {
+     /// not join the process or return its output.
+     pub async fn terminate(&self, grace: Duration) {
+         if self.control.process.try_join().is_some() {
+-            return;
++            // Gone by itself, as a shell does at `exit`, and not what it started
++            self.control.process.hang_up();
+         }
+         self.control.signal_terminate();
+         let exited = Box::pin(self.control.process.join());
+         let grace_elapsed = self.tasks.sleep_now(grace);
+-        if let Either::Right(((), exited)) = futures::future::select(exited, grace_elapsed).await {
+-            drop(exited);
+-            self.control.kill();
++        match futures::future::select(exited, grace_elapsed).await {
++            Either::Left((_, grace_elapsed)) => self.control.end_others(grace_elapsed).await,
++            Either::Right(((), exited)) => {
++                drop(exited);
++                self.control.kill();
++            }
+         }
+     }
+ 
+@@ -474,6 +479,7 @@ const EXIT_TIMED_OUT: u8 = 3;
+ #[derive(Debug)]
+ pub(crate) struct ProcessControl {
+     process: WasiProcess,
++    tasks: Arc<dyn VirtualTaskManager>,
+     stdin: Option<PipeCloser>,
+     /// The first SDK-requested exit, if any. Once set it is never replaced,
+     /// so a terminate that escalates to a kill still reports `Terminated`.
+@@ -486,6 +492,8 @@ impl ProcessControl {
+             return;
+         }
+         self.process.signal_process(Signal::Sigterm);
++        // And what it started, which ran on unseen, holding its port
++        self.process.hang_up();
+         if let Some(stdin) = &self.stdin {
+             stdin.close();
+         }
+@@ -511,7 +519,27 @@ impl ProcessControl {
+         }
+     }
+ 
++    /// Ends what the process started and left running, once it has had until
++    /// `grace` is over to go by itself.
++    async fn end_others(&self, grace: impl Future<Output = ()>) {
++        let mut grace = std::pin::pin!(grace);
++        while self.process.has_others() {
++            let tick = self.tasks.sleep_now(Duration::from_millis(20));
++            if let Either::Right(_) = futures::future::select(tick, grace.as_mut()).await {
++                self.kill_others();
++                return;
++            }
++        }
++    }
++
++    fn kill_others(&self) {
++        for (pid, tid) in self.process.kill_others() {
++            let _ = self.tasks.terminate_wasm_thread(pid, tid);
++        }
++    }
++
+     fn force_exit(&self) {
++        self.kill_others();
+         self.process.signal_process(Signal::Sigkill);
+         // A wasm worker can be suspended inside an atomic wait while servicing
+         // a WASIX syscall. SIGKILL disables and wakes those atomics, but there

@@ -1,6 +1,6 @@
 #!/bin/bash
-# Build the pad's runtime, @wasmer/sdk's wasm with engine.patch in it, in a
-# container. The result is target/runtime/engine/: the package's pkg/ folder.
+# Build the pad's runtime, @wasmer/sdk's wasm with engine.patch and sdk.patch in
+# it, in a container. The result is target/runtime/engine/: the package's pkg/ folder.
 # The first build takes about ten minutes, later ones about two and a half.
 #
 #   pad/scripts/runtime/engine.sh
@@ -10,11 +10,13 @@ set -euo pipefail
 source_at "$WORK/sdk" "$SDK_REPO" "$SDK_COMMIT"
 source_at "$WORK/wasmer" "$WASMER_REPO" "$WASMER_COMMIT"
 git -C "$WORK/wasmer" checkout -q -f "$WASMER_COMMIT"
+git -C "$WORK/wasmer" clean -qfd lib
 git -C "$WORK/wasmer" apply "$HERE/engine.patch"
 
 # The SDK, told to take the engine from /wasmer and not from GitHub. Its
 # lockfile names GitHub's, so it cannot be held to it (`--locked`).
 git -C "$WORK/sdk" checkout -q -f "$SDK_COMMIT"
+git -C "$WORK/sdk" apply "$HERE/sdk.patch"
 python3 -I - "$WORK/sdk" <<'P'
 import re, sys
 root = sys.argv[1]

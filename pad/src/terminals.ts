@@ -242,19 +242,10 @@ export class TerminalSession {
     this.term.dispose();
   }
 
-  /**
-   * Gone: what runs in it is stopped first, as Stop would, and then its bash.
-   * Waited for: ended with bash straight away, a server would go on unseen,
-   * holding its port.
-   */
+  /** Gone, and what runs in it: see `Shell.close`. */
   async close(): Promise<void> {
     this.element.hidden = true;
     this.closed = true;
-    if (this.busy) {
-      this.console.stop();
-      const until = performance.now() + 2500;
-      while (this.busy && performance.now() < until) await new Promise((r) => setTimeout(r, 50));
-    }
     await this.shell?.close().catch(() => {});
     this.shell = null;
     this.term.dispose();

@@ -1377,12 +1377,15 @@ printf 'a\nb\n' | xargs -I{} bash -c $'echo 1 {}\necho 2 {}'; printf 'a\nb\n' | 
 python3 -c $'import subprocess, os, sys\nsubprocess.run("echo a\\necho b", shell=True)\nprint(subprocess.run(["bash", "-c", "echo c\\nexit 5"]).returncode)\nprint(subprocess.check_output([sys.executable, "-c", "import sys\\nprint(sys.argv[1:])", "x\\ny"]))\nsys.stdout.flush()\nprint(os.system("echo d\\nexit 2"))\nsubprocess.run(["echo", "e\\nf"])\nprint(subprocess.run("cat\\ncat s.py", shell=True, input=b"in", capture_output=True, executable="/bin/bash").stdout)'
 set -u; IFS=$'\n'; bash s.sh a b; set -e; bash -c 'echo $1' _ $'a\nb'; bash -c $'\nexit 3'; echo no
 (bash -c $'sleep 0.1\necho late' & wait); bash -c $'echo a\necho b' | cat; x=$(bash -c $'echo a\necho b'); echo "$x"
-# Refused, each with the reason, and not run.
-bash -s $'a\nb' <<< 'echo ran' 2>/dev/null; cut -d $'\n' -f1 t 2>/dev/null; python3 -I -c $'print(1)\n' 2>/dev/null; awk '{print}' $'t\nt' 2>/dev/null; jq . $'j\nj' 2>/dev/null; sed p $'t\nt' 2>/dev/null; env -i bash -c $'echo a\n' 2>/dev/null; timeout 5 ls $'a\nb' 2>/dev/null; bash -c $'echo a\n' $'x\ny' 2>/dev/null; echo done $?
-> done 126
-cut -d $'\n' -f1 t
-> cut: an argument here has a line break in it, which cannot be handed over in this shell; it was not run. Put the text in a file, or give it on stdin
-? 126
+# Refused until 25 December, each with the reason.
+bash -s $'a\nb' <<< 'printf "<%s>\n" "$1"'; python3 -I -c $'print(1)\n'; sed p $'t\nt' 2>/dev/null; echo $(( $? > 0 )); env -i bash -c $'echo a\n'; bash -c $'echo "$0"\n' $'x\ny'
+> <a
+> b>
+> 1
+> 1
+> a
+> x
+> y
 sudo bash -c $'echo a\necho b'; sudo A=1 bash -c 'echo $A'; sudo -E -u root -- bash -c 'echo c'; echo 'echo d' | sudo -E bash -; sudo -n true; echo $?; echo 'echo e' | sudo -s; sudo -s echo f; sudo -iu root echo g; sudo -uroot echo h; sudo -v; echo $?; sudo; echo $?
 > a
 > b

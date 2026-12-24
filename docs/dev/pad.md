@@ -98,22 +98,12 @@ names the real one by its path, `/usr/bin/go`.
 Found by going through what else a terminal does, the same day, each checked
 by `shell-check.mjs`:
 
-- **`isatty` is always true**, for a pipe and a file as well. So `ls | wc -l`
-  counted columns, `gzip` and `tar` refused a pipe, colour codes went into
-  files, and `python`, `bash` and `node` given a program on stdin greeted a
-  person. What can tell is `fstat`: a terminal is a character device.
-  `commands.ts` carries a 229-byte program that says which of a command's three
-  are (`TERMINALS`), and wrappers for `ls`, `jq`, `node`, `gzip`, `bash` ask it;
-  `sitecustomize.py` puts Python's right. `[ -t 1 ]` in a script is still
-  always true.
-- **The runtime passes arguments and the environment as lines.** An argument
-  with a line break in it arrived as two — any `python -c` or `awk` program laid
-  out over several — and an exported variable with one stopped every later
-  program from starting, with exit 28 and no message. `__pad_after` (shell.ts)
-  unexports such a variable and says so, and gives an `export -f` to scripts by
-  a file; `export -f` with the program that needs it on the same line, or in a
-  script, still ends in 28. The arguments are
-  [below](#an-argument-with-a-line-break-in-it).
+- **What the runtime could not do, it now can**: the pad's runtime and bash are
+  built here since 25 December ([runtime](../../pad/scripts/runtime/README.md)).
+  Until then `isatty` was true for a pipe and a file, arguments and the
+  environment went over as lines, a status over 78 came back as 79, and there
+  was no process substitution, `exec 3<`, job control or `PIPESTATUS`; some 600
+  lines of wrappers found ways round what they could of it, and are gone.
 - **The terminal's line is 4,096 bytes**; a longer command hung. It goes by a
   file now (`Shell.run`).
 - **`cp -r`, `rm -r`, `mv` out of the folder and `tar czf`** failed or did half,
@@ -122,10 +112,7 @@ by `shell-check.mjs`:
   exported, which it now is: its wrapper names the folder. `clang -c` had never
   worked, and does with `-fno-integrated-cc1`.
 
-Not mendable from here: process substitution, `exec 3<`, `mkfifo` (no
-`/dev/fd`); job control; `PIPESTATUS` and `pipefail`, which see only a
-pipeline's last command; an exit status over 78, which becomes 79; times and
-permissions of files; `python -m venv`. The user guide lists them.
+Not mended: `mkfifo`; times and permissions of files; `python -m venv`. The user guide lists them.
 
 Those exports are `PIP_TARGET` and `PYTHONPATH`, both pointing at
 `/workspace/.deps`, and neither is a convenience. python's own site-packages
@@ -160,34 +147,19 @@ newer-package move that fixed bash does nothing here, and `kilyanni/coreutils`
 
 ### An argument with a line break in it
 
-There are commands that are given one all the time: a program of several lines
-for `awk`, `sed`, `jq`, `bash -c`, `python -c`, `node -e` or `php -r`, a JSON
-body for `curl -d`, a message for `jq --arg`. `FUNCTIONS` (commands.ts), read by
-the terminal's shell and by each script through `BASH_ENV`, has a function for
-each of these names, and for a few that turn up with one (`tr $'\n' ' '`, `grep`
-of two patterns, `env`, `sudo`). When an argument has a line break they read
-`tools/lines.sh`, which finds the way in that the program has: the program goes
-in a file (`-f`), a value for jq in another (`--rawfile`), for awk and `tr` it
-is written `\n`, which they read; a bash script's arguments are given by a `set`
-in front of it, node's and PHP's by a file each reads before the program, and
-what Python runs reads all of its own from one (`PAD_ARGS`,
-`sitecustomize.py`).
+Arrives as it was given, since the pad's bash and its runtime are its own
+(25 December, [runtime](../../pad/scripts/runtime/README.md)): so does a
+variable with one. Until then both were handed over as lines, and some 200
+lines of shell and Python (`tools/lines.sh`, `sitecustomize.py`) found another
+way in for each program there was one for, and refused the rest.
 
-**What has no such way is refused**, with the reason and status 126, which the
-runtime makes 79: `cut`, `java`, a file's name with a line break in it. Until 23 December the first
-argument with a line break was taken for the program wherever it stood, and the
-ones after it had a space for each: `bash s.sh "$message"` gave the script
-`source /tmp/.pad/program.…` for its `$1`, and `jq --arg body "$message"` made
-`body` the text `-f`. Both exited 0.
+What is left of it: a program built with the older C library, which is every
+one here but bash, node and Python, still gives *what it starts* its arguments
+as lines. The runtime puts variables together again, and cannot arguments:
+`xargs` and `find -exec` are the pad's own, and are not among those.
 
-The other way round, a program that Python starts is given its arguments through
-the same functions when one has a line break (`_lines_kept_together`): of a
-command of several lines in `subprocess.run(…, shell=True)` or `os.system` only
-the first was run, and the same under `xargs`, `find -exec` and `timeout`.
-
-Still split, with nothing said: an argument to a script run by its own name
-(`./s.sh "$message"`, where `bash s.sh "$message"` is right) or to a native
-command that is not one of these, and what node, PHP or a C program starts.
+One command has a wrapper for it still: awk will not have a line break in the
+value of a `-v`, so it is written `\n` there, which awk reads as one.
 
 ### Held to the real ones
 
@@ -446,14 +418,17 @@ the shell, on the belief that bash could not survive an interrupt. Measured on
 27 September it does — and ending the shell never stopped the program anyway. `terminate()` and `kill()` end bash and nothing
 under it, so a python loop went on printing into the terminal a minute after
 ctrl-c. Written as `\x03` into the pty, the signal stops python in any state
-within 30 ms, and bash keeps its directory and variables. Two details are in
+within 30 ms, and bash keeps its directory and variables. One detail is in
 `Shell.interrupt`: a program killed mid-read leaves the read pending, and it
-swallows the next line unless a newline is sent first; and a signal that lands
-on bash itself abandons the sentinel, so after 300 ms bash is asked for it
-again: if it was only the line that was abandoned it answers, and the shell is
-as it was. If nothing has after 1.5 s — a `sleep` in a loop takes the signal in
-bash's place, and the loop goes on — the shell is ended, and the next one takes
-up its state (`Shell.takeOver`).
+swallows the next line unless a newline is sent first.
+
+**Bash gives up a whole line, the sentinel with it**, when ctrl-c lands on bash
+itself, when a program in a loop ends by SIGINT, and for `${name:?}` or an
+unset name under `set -u`. Nothing then said the command had ended, and the
+last three hung the terminal until 25 December. Its line editor draws on a
+stream only the page reads, so the page sees bash take the line, whose end has
+the command's number, and then draw its next prompt; with no sentinel by then
+it asks for one (`Shell.noticeAbandoned`).
 
 **A line that is stopped before it has begun does not begin.** Between Enter
 and the shell having the line there can be seconds: the runtime starting, a
@@ -506,18 +481,14 @@ only by shells opened after it (toolchains.ts), so a terminal whose shell is
 older gets a fresh one, where it was, at its next line (`stale`). The first
 terminal is the workspace's `#terminal`; the rest are made beside it.
 
-**Ctrl-C reaches a program's child, not the program.** A program that started
-another process still running — `subprocess.Popen(["sleep", "100"])` — takes no
-notice of Ctrl-C here, and neither does the child it reaches; after a second and
-a half `Shell.interrupt` ends bash, and the program goes on unseen. Flask's
-debug mode was the common case, without starting anything itself: its debugger
-makes a `multiprocessing.Value`, and the first lock like that starts Python's
-resource tracker, a process of its own. Flask served on, holding its port,
-behind a prompt that looked as though it had stopped, and the next run said
-"Address in use". Since 16 October `sitecustomize.py` does not start the
-tracker — what it would clean up goes with the sandbox — and when an interrupt
-has to end the shell the console says the program may still be running. A
-program with a real child is still unreachable; only a reload ends it.
+**Ctrl-C reaches a program and its children**, as a terminal's foreground group,
+since the pad has its own runtime. It went to the child alone before: the shell
+was ended after a second and a half and the program went on unseen, holding its
+port. Flask's debug mode was the common case, by way of the resource tracker
+its first `multiprocessing.Value` starts, which `sitecustomize.py` still does
+not start: what it would clean up goes with the sandbox. A program that ignores
+ctrl-c goes on; Stop sends ctrl-\ after it, and then ends the shell and all
+that is in its terminal.
 
 **There was no home directory until 18 October.** `~` was not expanded, so a
 tool that kept something under it — pip's cache, for one — made a directory
