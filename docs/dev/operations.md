@@ -525,6 +525,14 @@ aws ssm start-session --target i-0ffebdae47c7b633d   # a shell as ssm-user
 side reads `127.0.0.1`, because the agent hands the connection to sshd locally
 rather than it arriving from outside.
 
+**`deploy.sh` gives up on a connection that says nothing**: a minute for the
+first answer, two to two and a half at any point after it (`SSH_LIMITS`). ssh
+has no limit of its own. On 22 December the tunnel opened, the ssh inside it never
+answered, and a deploy sat in its first line for two hours, having built and
+sent nothing; the next try went straight through. So when it stops with
+"no connection to ajar-relay", run it again. One that stops later has staged
+some of its files: run that again too, and it takes up where it stopped.
+
 The instance carries the `ajar-relay-ssm` instance profile
 (`AmazonSSMManagedInstanceCore`). The agent was already installed; the missing
 piece was only ever the IAM role.

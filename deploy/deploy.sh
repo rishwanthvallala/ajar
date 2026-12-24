@@ -23,10 +23,27 @@ TARGET="${AJAR_TARGET:-aarch64-unknown-linux-gnu}"
 DOMAIN="${AJAR_DOMAIN:-ajar.rishwanth.dev}"
 [ -n "$HOST" ] || { echo "usage: $0 user@host [--bootstrap | --config-only]" >&2; exit 1; }
 
+# How long a connection to the box may say nothing, for every ssh, scp and
+# rsync below. ssh has no limit of its own on either: on 22 December the tunnel
+# opened, the ssh inside it never answered, and the deploy sat in its first
+# line for two hours with an empty log.
+#
+#   ConnectTimeout    the box's first words
+#   ServerAlive*      everything after them: four questions, 30 s apart, with no
+#                     answer. sshd answers these itself, so a command that is
+#                     busy and prints nothing is not cut off by them.
+SSH_LIMITS=(-o ConnectTimeout=60 -o ServerAliveInterval=30 -o ServerAliveCountMax=4)
+ssh() { command ssh "${SSH_LIMITS[@]}" "$@"; }
+scp() { command scp "${SSH_LIMITS[@]}" "$@"; }
+
 # Everything below writes to /usr/local/bin, /etc and /srv. Root does that
 # directly; anyone else needs sudo, and a cloud image's default user is never
 # root. Resolved once rather than guessed at each call site.
-SUDO=$(ssh "$HOST" 'if [ "$(id -u)" = 0 ]; then echo; else echo sudo; fi')
+if ! SUDO=$(ssh "$HOST" 'if [ "$(id -u)" = 0 ]; then echo; else echo sudo; fi'); then
+    echo "  no connection to $HOST; nothing was built or sent. Run it again; if it keeps" >&2
+    echo "  failing, see docs/dev/operations.md, \"Reaching the server\"" >&2
+    exit 1
+fi
 
 say() { printf '\n  %s\n' "$*"; }
 
@@ -434,8 +451,8 @@ scp -q "$BIN" "$HOST:/tmp/ajar-relay.new"
 # travels, and the next one takes up where that stopped. --delete still takes
 # out whatever the build no longer has.
 ssh "$HOST" "mkdir -p /tmp/ajar-web /tmp/ajar-pad"
-rsync -a --delete --checksum -e ssh web/dist/ "$HOST:/tmp/ajar-web/"
-rsync -a --delete --checksum -e ssh pad/dist/ "$HOST:/tmp/ajar-pad/"
+rsync -a --delete --checksum -e "ssh ${SSH_LIMITS[*]}" web/dist/ "$HOST:/tmp/ajar-web/"
+rsync -a --delete --checksum -e "ssh ${SSH_LIMITS[*]}" pad/dist/ "$HOST:/tmp/ajar-pad/"
 
 ssh "$HOST" "$SUDO bash -euo pipefail -s" <<'SWAP'
 chmod 755 /tmp/ajar-relay.new
