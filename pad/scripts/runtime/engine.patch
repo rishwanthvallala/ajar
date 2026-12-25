@@ -232,6 +232,80 @@ index 069837a..932c1dc 100644
          );
          assert!(
              matches!(
+diff --git a/lib/virtual-fs/src/pipe.rs b/lib/virtual-fs/src/pipe.rs
+index 88c53ae..339451e 100644
+--- a/lib/virtual-fs/src/pipe.rs
++++ b/lib/virtual-fs/src/pipe.rs
+@@ -4,6 +4,7 @@ use std::sync::Arc;
+ use std::sync::Mutex;
+ use std::task::Context;
+ use std::task::Poll;
++use std::task::{Wake, Waker};
+ use std::{io::IoSlice, sync::MutexGuard};
+ use std::{
+     io::{self, Read, Seek, SeekFrom},
+@@ -119,8 +120,7 @@ impl PipeRx {
+                 }
+             }
+ 
+-            let mut pinned_rx = Pin::new(&mut rx.chan);
+-            let data = match pinned_rx.poll_recv(cx) {
++            let data = match rx.poll_recv(cx) {
+                 Poll::Ready(Some(a)) => a,
+                 Poll::Ready(None) => return Poll::Ready(Ok(0)),
+                 Poll::Pending => return Poll::Pending,
+@@ -152,6 +152,34 @@ struct PipeReceiver {
+     chan: mpsc::UnboundedReceiver<Vec<u8>>,
+     buffer: Option<Bytes>,
+     interest_handler: Option<Box<dyn InterestHandler>>,
++    /// All that wait to read: the channel tells only the last that asked, and
++    /// several programs may have the one pipe
++    waiting: Arc<Waiting>,
++}
++
++#[derive(Debug, Default)]
++struct Waiting(Mutex<Vec<Waker>>);
++
++impl Wake for Waiting {
++    fn wake(self: Arc<Self>) {
++        let all = std::mem::take(&mut *self.0.lock().unwrap());
++        for waker in all {
++            waker.wake();
++        }
++    }
++}
++
++impl PipeReceiver {
++    fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<Vec<u8>>> {
++        {
++            let mut waiting = self.waiting.0.lock().unwrap();
++            if !waiting.iter().any(|waker| waker.will_wake(cx.waker())) {
++                waiting.push(cx.waker().clone());
++            }
++        }
++        let everyone = Waker::from(self.waiting.clone());
++        self.chan.poll_recv(&mut Context::from_waker(&everyone))
++    }
+ }
+ 
+ impl Pipe {
+@@ -162,6 +190,7 @@ impl Pipe {
+             chan: rx,
+             buffer: None,
+             interest_handler: None,
++            waiting: Default::default(),
+         }));
+         Pipe {
+             send: PipeTx {
+@@ -471,7 +500,7 @@ impl AsyncRead for PipeRx {
+                 return Poll::Ready(Ok(()));
+             }
+ 
+-            let data = match rx.chan.poll_recv(cx) {
++            let data = match rx.poll_recv(cx) {
+                 Poll::Ready(Some(a)) => a,
+                 Poll::Ready(None) => return Poll::Ready(Ok(())),
+                 Poll::Pending => return Poll::Pending,
 diff --git a/lib/wasi-types/src/wasi/wasix_manual.rs b/lib/wasi-types/src/wasi/wasix_manual.rs
 index c91eaae..09f90c2 100644
 --- a/lib/wasi-types/src/wasi/wasix_manual.rs
@@ -1171,7 +1245,7 @@ index 18e8ada..0c2a7b6 100644
      pub fn get_process(&self, pid: WasiProcessId) -> Option<WasiProcess> {
          self.state
 diff --git a/lib/wasix/src/os/task/process.rs b/lib/wasix/src/os/task/process.rs
-index d2b5349..d5d990c 100644
+index d2b5349..0b65e68 100644
 --- a/lib/wasix/src/os/task/process.rs
 +++ b/lib/wasix/src/os/task/process.rs
 @@ -10,7 +10,7 @@ use std::{
@@ -1325,7 +1399,7 @@ index d2b5349..d5d990c 100644
      /// Tries to start the cleanup process, returns true if this is the first
      /// thread to start the cleanup.
      pub fn try_start_cleanup(&self) -> bool {
-@@ -494,6 +595,96 @@ impl WasiProcess {
+@@ -494,6 +595,102 @@ impl WasiProcess {
  
      pub(super) fn set_pid(&mut self, pid: WasiProcessId) {
          self.pid = pid;
@@ -1337,10 +1411,16 @@ index d2b5349..d5d990c 100644
 +
 +    /// Makes this process a child of `parent`: in its session and its group
 +    pub(crate) fn set_parent(&self, parent: &WasiProcess) {
-+        let (group, session) = {
++        let (group, session, main) = {
++            let main = WasiThreadId::from(parent.pid.raw());
 +            let parent = parent.inner.0.lock().unwrap();
-+            (parent.group, parent.session.clone())
++            let main = parent.threads.get(&main).cloned();
++            (parent.group, parent.session.clone(), main)
 +        };
++        if let Some(main) = main {
++            self.finished
++                .when_finished(move || main.signal(Signal::Sigchld));
++        }
 +        let mut inner = self.inner.0.lock().unwrap();
 +        inner.ppid = parent.pid.raw();
 +        inner.group = group;
@@ -1422,7 +1502,7 @@ index d2b5349..d5d990c 100644
      }
  
      /// Gets the process ID of this process
-@@ -503,12 +694,7 @@ impl WasiProcess {
+@@ -503,12 +700,7 @@ impl WasiProcess {
  
      /// Gets the process ID of the parent process
      pub fn ppid(&self) -> WasiProcessId {
@@ -1436,7 +1516,7 @@ index d2b5349..d5d990c 100644
      }
  
      /// Gains access to the process internals
-@@ -603,7 +789,7 @@ impl WasiProcess {
+@@ -603,7 +795,7 @@ impl WasiProcess {
  
          if let Some(thread) = inner.threads.get(&tid) {
              if signal == Signal::Sigkill {
@@ -1445,7 +1525,7 @@ index d2b5349..d5d990c 100644
                  thread.signal(Signal::Sigwakeup);
              } else {
                  thread.signal(signal);
-@@ -782,18 +968,25 @@ impl WasiProcess {
+@@ -782,18 +974,25 @@ impl WasiProcess {
              Some(a) => a,
          };
  
@@ -1473,7 +1553,7 @@ index d2b5349..d5d990c 100644
      /// Returns the number of active threads for this process
      pub fn active_threads(&self) -> u32 {
          let inner = self.inner.0.lock().unwrap();
-@@ -843,6 +1036,7 @@ impl WasiProcess {
+@@ -843,6 +1042,7 @@ impl WasiProcess {
              return Ok(None);
          };
          let child = inner.children.remove(index);
@@ -1481,7 +1561,7 @@ index d2b5349..d5d990c 100644
          Ok(Some((child.pid, result)))
      }
  
-@@ -854,7 +1048,71 @@ impl WasiProcess {
+@@ -854,7 +1054,71 @@ impl WasiProcess {
          })
      }
  
@@ -1553,7 +1633,7 @@ index d2b5349..d5d990c 100644
      pub(crate) async fn join_child(
          &self,
          pid: WasiProcessId,
-@@ -973,6 +1231,53 @@ fn signal_process_internal(
+@@ -973,6 +1237,53 @@ fn signal_process_internal(
          };
      }
  
@@ -1607,7 +1687,7 @@ index d2b5349..d5d990c 100644
      // Check if there are subprocesses that will receive this signal
      // instead of this process
      if route_to_waited_child && guard.waiting.load(Ordering::Acquire) > 0 {
-@@ -994,7 +1299,7 @@ fn signal_process_internal(
+@@ -994,7 +1305,7 @@ fn signal_process_internal(
      if signal == Signal::Sigkill {
          wake_atomic_waiters(&guard, signal);
          for thread in guard.threads.values() {
@@ -1616,7 +1696,7 @@ index d2b5349..d5d990c 100644
              thread.signal(Signal::Sigwakeup);
          }
          return;
-@@ -1007,6 +1312,13 @@ fn signal_process_internal(
+@@ -1007,6 +1318,13 @@ fn signal_process_internal(
      }
  }
  
@@ -1630,7 +1710,7 @@ index d2b5349..d5d990c 100644
  fn wake_atomic_waiters(process: &WasiProcessInner, signal: Signal) {
      let Some(memory) = &process.memory else {
          return;
-@@ -1058,6 +1370,17 @@ impl SignalHandlerAbi for WasiProcess {
+@@ -1058,6 +1376,17 @@ impl SignalHandlerAbi for WasiProcess {
              Err(SignalDeliveryError)
          }
      }
@@ -1676,8 +1756,61 @@ index d6b729b..3f6a317 100644
  }
  
  pub fn default_signal_handler() -> Arc<DynSignalHandlerAbi> {
+diff --git a/lib/wasix/src/os/task/task_join_handle.rs b/lib/wasix/src/os/task/task_join_handle.rs
+index d503817..1719165 100644
+--- a/lib/wasix/src/os/task/task_join_handle.rs
++++ b/lib/wasix/src/os/task/task_join_handle.rs
+@@ -70,8 +70,12 @@ pub trait VirtualTaskHandle: std::fmt::Debug + Send + Sync + 'static {
+ }
+ 
+ /// A handle that allows awaiting the termination of a task, and retrieving its exit code.
+-#[derive(Debug)]
++#[derive(derive_more::Debug)]
+ pub struct OwnedTaskStatus {
++    /// Done once, when it finishes
++    #[debug(ignore)]
++    then: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
++
+     // The signal handler that can be invoked for this owned task
+     signal_handler: Arc<DynSignalHandlerAbi>,
+ 
+@@ -86,6 +90,7 @@ impl OwnedTaskStatus {
+     pub fn new(status: TaskStatus) -> Self {
+         let (tx, rx) = tokio::sync::watch::channel(status);
+         Self {
++            then: Default::default(),
+             signal_handler: default_signal_handler(),
+             watch_tx: tx,
+             watch_rx: rx,
+@@ -129,13 +134,26 @@ impl OwnedTaskStatus {
+                 }
+             }
+         };
++        let then = self.then.lock().unwrap().take();
+         self.watch_tx.send_modify(move |old| {
+             if !old.is_finished() {
+                 *old = TaskStatus::Finished(inner);
+             }
++            // Before whoever waits for this is told, and after what they will
++            // find is there: a parent has its SIGCHLD when its wait ends, and a
++            // handler that looks for the child finds it.
++            if let Some(then) = then {
++                then();
++            }
+         });
+     }
+ 
++    /// Has `then` done when this finishes. It is called with who knows what
++    /// locked, and must lock no process.
++    pub(crate) fn when_finished(&self, then: impl FnOnce() + Send + 'static) {
++        *self.then.lock().unwrap() = Some(Box::new(then));
++    }
++
+     pub fn status(&self) -> TaskStatus {
+         self.watch_tx.borrow().clone()
+     }
 diff --git a/lib/wasix/src/os/task/thread.rs b/lib/wasix/src/os/task/thread.rs
-index 0185b55..fd35bfc 100644
+index 0185b55..c861f34 100644
 --- a/lib/wasix/src/os/task/thread.rs
 +++ b/lib/wasix/src/os/task/thread.rs
 @@ -4,13 +4,13 @@ use super::{
@@ -1781,7 +1914,19 @@ index 0185b55..fd35bfc 100644
  /// Represents the ID of a WASI thread
  #[derive(Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
  pub struct WasiThreadId(u32);
-@@ -151,6 +229,9 @@ impl WasiThread {
+@@ -124,6 +202,11 @@ impl WasiThread {
+         self.start
+     }
+ 
++    /// Whether the program's stack is still to be put back after a wait
++    pub(crate) fn is_rewinding(&self) -> bool {
++        self.rewind.is_some()
++    }
++
+     /// Returns true if a rewind of a particular type has been queued
+     /// for processed by a rewind operation
+     pub(crate) fn has_rewind_of_type(&self, type_: HandleRewindType) -> bool {
+@@ -151,6 +234,9 @@ impl WasiThread {
      /// deep sleeping
      pub(crate) fn set_deep_sleeping(&self, val: bool) {
          self.state.deep_sleeping.store(val, Ordering::SeqCst);
@@ -1791,7 +1936,7 @@ index 0185b55..fd35bfc 100644
      }
  
      /// Reads a flag that determines if this thread is currently
-@@ -239,11 +320,16 @@ struct WasiThreadState {
+@@ -239,11 +325,16 @@ struct WasiThreadState {
      pid: WasiProcessId,
      id: WasiThreadId,
      signals: Mutex<(Vec<Signal>, Vec<Waker>)>,
@@ -1808,7 +1953,7 @@ index 0185b55..fd35bfc 100644
  
      // Registers the task termination with the ControlPlane on drop.
      // Never accessed, since it's a drop guard.
-@@ -269,10 +355,13 @@ impl WasiThread {
+@@ -269,10 +360,13 @@ impl WasiThread {
                  id,
                  status,
                  signals: Mutex::new((Vec::new(), Vec::new())),
@@ -1822,7 +1967,7 @@ index 0185b55..fd35bfc 100644
                  _task_count_guard: guard,
              }),
              layout,
-@@ -291,6 +380,10 @@ impl WasiThread {
+@@ -291,6 +385,10 @@ impl WasiThread {
          self.state.id
      }
  
@@ -1833,7 +1978,7 @@ index 0185b55..fd35bfc 100644
      /// Returns true if this thread is the main thread
      pub fn is_main(&self) -> bool {
          self.state.is_main
-@@ -314,13 +407,7 @@ impl WasiThread {
+@@ -314,13 +412,7 @@ impl WasiThread {
      /// Note: if the exit code was already set earlier this method will
      /// just return that earlier set exit code
      pub fn set_or_get_exit_code_for_signal(&self, sig: Signal) -> ExitCode {
@@ -1848,7 +1993,7 @@ index 0185b55..fd35bfc 100644
          // This will only set the status code if its not already set
          self.set_status_finished(Ok(default_exitcode));
          self.try_join()
-@@ -328,6 +415,30 @@ impl WasiThread {
+@@ -328,6 +420,30 @@ impl WasiThread {
              .unwrap_or(default_exitcode)
      }
  
@@ -1879,7 +2024,7 @@ index 0185b55..fd35bfc 100644
      /// Marks the thread as finished (which will cause anyone that
      /// joined on it to wake up)
      pub fn set_status_finished(&self, res: Result<ExitCode, WasiRuntimeError>) {
-@@ -367,6 +478,37 @@ impl WasiThread {
+@@ -367,6 +483,37 @@ impl WasiThread {
          false
      }
  
@@ -1917,7 +2062,7 @@ index 0185b55..fd35bfc 100644
      /// Waits for a signal to arrive
      pub async fn wait_for_signal(&self) {
          // This poller will process any signals when the main working function is idle
-@@ -597,6 +739,7 @@ impl Drop for WasiThreadHandleProtected {
+@@ -597,6 +744,7 @@ impl Drop for WasiThreadHandleProtected {
          if let Some(inner) = Weak::upgrade(&self.inner) {
              let mut inner = inner.0.lock().unwrap();
              if let Some(ctrl) = inner.threads.remove(&id) {
@@ -1953,7 +2098,7 @@ index 1f67566..bcc025c 100644
              if options.echo {
                  self.write_stdout(&data).await;
 diff --git a/lib/wasix/src/state/env.rs b/lib/wasix/src/state/env.rs
-index 3eec737..e51480a 100644
+index 3eec737..2543ebf 100644
 --- a/lib/wasix/src/state/env.rs
 +++ b/lib/wasix/src/state/env.rs
 @@ -25,7 +25,7 @@ use std::{
@@ -2043,7 +2188,21 @@ index 3eec737..e51480a 100644
                      {
                          let exit_code = env.thread.set_or_get_exit_code_for_signal(sig);
                          return Err(WasiError::Exit(exit_code));
-@@ -811,7 +852,7 @@ impl WasiEnv {
+@@ -780,6 +821,13 @@ impl WasiEnv {
+ 
+     /// Processes any signals that are batched up
+     pub(crate) fn process_signals(ctx: &mut FunctionEnvMut<'_, Self>) -> WasiResult<bool> {
++        // Until the system call that waited has put the stack back, any code of
++        // the program's that runs is taken for part of putting it back, and a
++        // handler would run off its end. The signal waits for the next call.
++        if ctx.data().thread.is_rewinding() {
++            return Ok(Ok(false));
++        }
++
+         // If a signal handler has never been set then we need to handle signals
+         // differently
+         let env = ctx.data();
+@@ -811,7 +859,7 @@ impl WasiEnv {
  
      pub(crate) fn process_signals_internal(
          ctx: &mut FunctionEnvMut<'_, Self>,
@@ -2052,7 +2211,7 @@ index 3eec737..e51480a 100644
      ) -> Result<bool, WasiError> {
          let env = ctx.data();
          let env_inner = env
-@@ -819,33 +860,8 @@ impl WasiEnv {
+@@ -819,33 +867,8 @@ impl WasiEnv {
              .ok_or_else(|| WasiError::Exit(Errno::Fault.into()))?;
          let inner = env_inner.main_module_instance_handles();
          if let Some(handler) = inner.signal.clone() {
@@ -2088,7 +2247,7 @@ index 3eec737..e51480a 100644
              for signal in signals {
                  // Skip over Sigwakeup, which is host-side-only
                  if matches!(signal, Signal::Sigwakeup) {
-@@ -857,7 +873,16 @@ impl WasiEnv {
+@@ -857,7 +880,16 @@ impl WasiEnv {
                      ?signal,
                      "processing signal via handler",
                  );
@@ -2106,7 +2265,7 @@ index 3eec737..e51480a 100644
                      match err.downcast::<WasiError>() {
                          Ok(wasi_err) => {
                              tracing::warn!(
-@@ -868,6 +893,31 @@ impl WasiEnv {
+@@ -868,6 +900,31 @@ impl WasiEnv {
                              return Err(wasi_err);
                          }
                          Err(runtime_err) => {
@@ -2138,7 +2297,7 @@ index 3eec737..e51480a 100644
                              // anything other than a kill command should report
                              // the error, killed things may not gracefully close properly
                              if signal != Signal::Sigkill {
-@@ -877,7 +927,9 @@ impl WasiEnv {
+@@ -877,7 +934,9 @@ impl WasiEnv {
                                      "signal handler runtime error",
                                  );
                              }
@@ -2149,7 +2308,7 @@ index 3eec737..e51480a 100644
                          }
                      }
                  }
-@@ -885,8 +937,9 @@ impl WasiEnv {
+@@ -885,8 +944,9 @@ impl WasiEnv {
                      pid=%ctx.data().pid(),
                      "signal processed",
                  );
@@ -3290,7 +3449,7 @@ index 0000000..3b4862c
 +    }
 +}
 diff --git a/lib/wasix/src/syscalls/wasix/proc_join.rs b/lib/wasix/src/syscalls/wasix/proc_join.rs
-index f0ceb13..2d4c3a7 100644
+index f0ceb13..1d83cc3 100644
 --- a/lib/wasix/src/syscalls/wasix/proc_join.rs
 +++ b/lib/wasix/src/syscalls/wasix/proc_join.rs
 @@ -2,18 +2,30 @@ use std::task::Waker;
@@ -3363,7 +3522,19 @@ index f0ceb13..2d4c3a7 100644
                          },
                      }
                  }
-@@ -122,76 +158,35 @@ pub(super) fn proc_join_internal<M: MemorySize + 'static>(
+@@ -91,8 +127,10 @@ pub(super) fn proc_join_internal<M: MemorySize + 'static>(
+     // If we were just restored the stack then we were woken after a deep sleep
+     // and the return values are already set
+     if let Some(status) = unsafe { handle_rewind::<M, _>(&mut ctx) } {
+-        let ret = ret_result(ctx, status);
++        let ret = ret_result(ctx.as_mut(), status);
+         tracing::trace!("rewound join ret={:?}", ret);
++        // The child's SIGCHLD is heard before this returns
++        WasiEnv::process_signals_and_exit(&mut ctx)?;
+         return ret;
+     }
+ 
+@@ -122,76 +160,39 @@ pub(super) fn proc_join_internal<M: MemorySize + 'static>(
          }
      ));
  
@@ -3426,20 +3597,6 @@ index f0ceb13..2d4c3a7 100644
 -            ),
 -            Ok(None) => ret_result(ctx, JoinStatusResult::Nothing),
 -            Err(error) => ret_result(ctx, JoinStatusResult::Err(error)),
--        }
--    } else {
--        let res = __asyncify_with_deep_sleep::<M, _, _>(ctx, async move {
--            match process.join_child(pid).await {
--                Ok((pid, exit_code)) => {
--                    tracing::trace!(%exit_code, "triggered child join");
--                    JoinStatusResult::ExitNormal(pid, exit_code)
--                }
--                Err(error) => JoinStatusResult::Err(error),
--            }
--        })?;
--        match res {
--            AsyncifyAction::Finish(ctx, result) => ret_result(ctx, result),
--            AsyncifyAction::Unwind => Ok(Errno::Success),
 +        let result = match process.try_child_change(pid, stopped) {
 +            Ok(Some(change)) => change.into(),
 +            Ok(None) => JoinStatusResult::Nothing,
@@ -3460,9 +3617,26 @@ index f0ceb13..2d4c3a7 100644
 +            Ok(change) => change.into(),
 +            Err(error) => JoinStatusResult::Err(error),
          }
+-    } else {
+-        let res = __asyncify_with_deep_sleep::<M, _, _>(ctx, async move {
+-            match process.join_child(pid).await {
+-                Ok((pid, exit_code)) => {
+-                    tracing::trace!(%exit_code, "triggered child join");
+-                    JoinStatusResult::ExitNormal(pid, exit_code)
+-                }
+-                Err(error) => JoinStatusResult::Err(error),
+-            }
+-        })?;
+-        match res {
+-            AsyncifyAction::Finish(ctx, result) => ret_result(ctx, result),
+-            AsyncifyAction::Unwind => Ok(Errno::Success),
 +    })?;
 +    match res {
-+        AsyncifyAction::Finish(ctx, result) => ret_result(ctx, result),
++        AsyncifyAction::Finish(mut ctx, result) => {
++            let ret = ret_result(ctx.as_mut(), result);
++            WasiEnv::process_signals_and_exit(&mut ctx)?;
++            ret
+         }
 +        AsyncifyAction::Unwind => Ok(Errno::Success),
      }
  }
@@ -3482,10 +3656,17 @@ index fe652b9..927252d 100644
      } else {
          Errno::Badf
 diff --git a/lib/wasix/src/syscalls/wasix/proc_signal.rs b/lib/wasix/src/syscalls/wasix/proc_signal.rs
-index da50bb8..d803ced 100644
+index da50bb8..033b2e6 100644
 --- a/lib/wasix/src/syscalls/wasix/proc_signal.rs
 +++ b/lib/wasix/src/syscalls/wasix/proc_signal.rs
-@@ -14,29 +14,46 @@ pub fn proc_signal(
+@@ -1,5 +1,5 @@
+ use super::*;
+-use crate::syscalls::*;
++use crate::{WasiProcess, syscalls::*};
+ 
+ /// ### `proc_signal()`
+ /// Sends a signal to a child process
+@@ -14,32 +14,75 @@ pub fn proc_signal(
      pid: Pid,
      sig: Signal,
  ) -> Result<Errno, WasiError> {
@@ -3530,7 +3711,9 @@ index da50bb8..d803ced 100644
 +        for process in targets {
 +            let threads = process.all_threads();
 +            process.signal_process(sig);
-+            if sig == Signal::Sigkill {
++            if matches!(sig, Signal::Sigint | Signal::Sigterm | Signal::Sigquit) {
++                end_if_unheard(env.tasks(), process, sig);
++            } else if sig == Signal::Sigkill {
 +                for tid in threads {
 +                    if let Err(error) = env.tasks().terminate_wasm_thread(process.pid(), tid) {
 +                        tracing::debug!(
@@ -3550,6 +3733,33 @@ index da50bb8..d803ced 100644
      };
  
      WasiEnv::do_pending_operations(&mut ctx)?;
+ 
+     Ok(result)
+ }
++
++/// Ends a program that has not looked at its signal a second later. One in a
++/// loop that makes no system call never does, handler or not; `proc_exec4` has
++/// the same for what the terminal's keys send.
++fn end_if_unheard(tasks: &Arc<dyn VirtualTaskManager>, process: WasiProcess, sig: Signal) {
++    let later = tasks.clone();
++    let task = async move {
++        later.sleep_now(Duration::from_secs(1)).await;
++        let main = WasiThreadId::from(process.pid().raw());
++        let deaf = process
++            .get_thread(&main)
++            .is_some_and(|thread| thread.has_signal(&[sig]));
++        if deaf && !process.is_stopped() && process.try_join().is_none() {
++            let threads = process.all_threads();
++            process.terminate(ExitCode::killed(sig));
++            for tid in threads {
++                later.terminate_wasm_thread(process.pid(), tid).ok();
++            }
++        }
++    };
++    if let Err(error) = tasks.task_shared(Box::new(move || Box::pin(task))) {
++        tracing::debug!(%error, "nothing will end a program that does not hear");
++    }
++}
 diff --git a/lib/wasix/src/syscalls/wasix/proc_spawn2.rs b/lib/wasix/src/syscalls/wasix/proc_spawn2.rs
 index 8d5d09b..edf18f5 100644
 --- a/lib/wasix/src/syscalls/wasix/proc_spawn2.rs
@@ -3630,26 +3840,44 @@ index 175f079..df784a8 100644
      Ok(Errno::Success)
  }
 diff --git a/lib/wasix/src/syscalls/wasix/tty_set.rs b/lib/wasix/src/syscalls/wasix/tty_set.rs
-index c41b980..10a3979 100644
+index c41b980..a91c327 100644
 --- a/lib/wasix/src/syscalls/wasix/tty_set.rs
 +++ b/lib/wasix/src/syscalls/wasix/tty_set.rs
-@@ -36,6 +36,9 @@ pub fn tty_set<M: MemorySize>(
+@@ -14,6 +14,12 @@ pub fn tty_set<M: MemorySize>(
+ 
+     let memory = unsafe { env.memory_view(&ctx) };
+     let state = wasi_try_mem_ok!(tty_state.read(&memory));
++    // The pad's own C library says in this byte, which the record leaves
++    // unused, whether ctrl-c is a signal while keys are read singly (ISIG)
++    let says_signals = WasmPtr::<u8, M>::new(tty_state.offset())
++        .add_offset(M::Offset::from(22u32))
++        .and_then(|byte| byte.read(&memory))
++        .unwrap_or_default();
+     let echo = state.echo;
+     let line_buffered = state.line_buffered;
+     let line_feeds = true;
+@@ -36,6 +42,14 @@ pub fn tty_set<M: MemorySize>(
          line_feeds,
      };
  
-+    let by_readline = !line_buffered && is_readline(&mut ctx);
-+    ctx.data().process.set_signals_when_raw(by_readline);
++    let signals = !line_buffered
++        && match says_signals {
++            b'S' => true,
++            b's' => false,
++            _ => is_readline(&mut ctx),
++        };
++    ctx.data().process.set_signals_when_raw(signals);
 +
      wasi_try_ok!({
          #[allow(clippy::redundant_clone)]
          tty_set_internal(&mut ctx, state.clone())
-@@ -67,3 +70,33 @@ pub fn tty_set_internal(
+@@ -67,3 +81,33 @@ pub fn tty_set_internal(
  
      Ok(())
  }
 +
 +/// Whether it is GNU readline that sets the terminal, in a program that has it
-+/// as Python does: for `WasiProcess::set_signals_when_raw`. Python's `tty` and
++/// as Python does, and an older C library that does not say what it wants: for `WasiProcess::set_signals_when_raw`. Python's `tty` and
 +/// the pad's `nano` set the same, and mean ctrl-c for a key.
 +fn is_readline(ctx: &mut FunctionEnvMut<'_, WasiEnv>) -> bool {
 +    /// `RL_STATE_CALLBACK`: there is a line being read

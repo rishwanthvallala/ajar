@@ -9,6 +9,8 @@ module is imported, so a python that never uses it pays nothing for it:
   reaches that one and not the program: Flask kept serving, and its port
   stayed taken, after a ctrl-c that seemed to stop it. What the tracker would
   clean up goes with the sandbox anyway.
+- multiprocessing's locks are pipes (_padlocks.py), as its processes share no
+  memory; and a Value or Array that is sent to one says so.
 - urllib.request, and `requests` and botocore (boto3, `aws`) once pip has
   installed them, make their http and https requests through the browser, with its fetch (_padfetch.py). The
   sandbox's own sockets reach PyPI and nothing else; the browser reaches any
@@ -19,6 +21,8 @@ module is imported, so a python that never uses it pays nothing for it:
   commands are, and namespaces like `google/`. They are merged.
 - A virtual environment has no copy of pip, which this python comes without
   the means to make: it uses this one's, and installs into the environment.
+- A file given to a program it starts arrives there (`pass_fds`,
+  `set_inheritable`), as Flask's reloader gives on its socket.
 - The clocks that say how long a program has worked are read as they are here:
   this python takes them for a thousand times less.
 
@@ -56,7 +60,8 @@ class _Fixing:
 
     def exec_module(self, module):
         self._loader.exec_module(module)
-        self._fix(module)
+        if _FIXES.pop(module.__name__, None):
+            self._fix(module)
 
     def __getattr__(self, name):
         return getattr(self._loader, name)
@@ -67,7 +72,8 @@ class _Finder:
 
     @staticmethod
     def find_spec(name, path=None, target=None):
-        fix = _FIXES.pop(name, None)
+        # Not taken away until it is used: `python -m` looks a package up twice.
+        fix = _FIXES.get(name)
         if fix is None:
             return None
         for finder in sys.meta_path:
@@ -104,6 +110,46 @@ def _clocks():
 
 
 _clocks()
+
+
+def _set_inheritable(fd, inheritable):
+    """os.set_inheritable, which this python's C library takes and does nothing with: a file put on its own number is as asked."""
+    if os.get_inheritable(fd) != bool(inheritable):
+        spare = os.dup(fd)
+        try:
+            os.dup2(spare, fd, bool(inheritable))
+        finally:
+            os.close(spare)
+
+
+os.set_inheritable = _set_inheritable
+
+
+@_when_imported("subprocess")
+def _files_passed_on(subprocess):
+    """pass_fds, which this python refuses: each is put in its place in the child, by way of a number nothing has."""
+    import threading
+
+    passing = threading.local()
+    execute, spawn = subprocess.Popen._execute_child, os.posix_spawnp
+
+    def _execute_child(self, args, executable, preexec_fn, close_fds, pass_fds, *rest):
+        passing.fds = sorted(map(int, pass_fds))
+        try:
+            return execute(self, args, executable, preexec_fn, close_fds, (), *rest)
+        finally:
+            passing.fds = []
+
+    def posix_spawnp(path, argv, env, *, file_actions=(), **options):
+        fds = getattr(passing, "fds", [])
+        if fds:
+            file_actions = [action for action in file_actions if action[0] != os.POSIX_SPAWN_CLOSE or action[1] not in fds]
+            for free, fd in enumerate(fds, max(1024, fds[-1] + 1)):
+                file_actions += [(os.POSIX_SPAWN_DUP2, fd, free), (os.POSIX_SPAWN_DUP2, free, fd), (os.POSIX_SPAWN_CLOSE, free)]
+        return spawn(path, argv, env, **({"file_actions": file_actions} if file_actions else {}), **options)
+
+    subprocess.Popen._execute_child = _execute_child
+    os.posix_spawnp = posix_spawnp
 
 
 # Where a pad's packages are, which an environment has none of (shell.ts, PYTHONPATH).
@@ -152,14 +198,28 @@ if sys.prefix != sys.base_prefix:
 
 
 @_when_imported("venv")
-def _environments_with_pip(venv):
+def _environments_that_work(venv):
+    def script(path, text):
+        if os.path.lexists(path):
+            os.unlink(path)
+        with open(path, "w") as f:
+            f.write(text)
+
+    original = venv.EnvBuilder.setup_python
+
+    def setup_python(self, context):
+        """`python` by its whole path: given only the name, this python does not find which environment it is of."""
+        original(self, context)
+        whole = os.path.join(context.bin_path, f"python{sys.version_info[0]}.{sys.version_info[1]}")
+        for name in ("python", "python3"):
+            script(os.path.join(context.bin_path, name), f"#!/bin/sh\nexec '{whole}' \"$@\"\n")
+
     def setup_pip(self, context):
         """`pip` in its bin, as ensurepip would leave it: the wheels that would copy it are not here."""
-        text = f"#!{context.env_exe}\nimport sys\nfrom pip._internal.cli.main import main\nsys.exit(main())\n"
         for name in ("pip", "pip3", f"pip{sys.version_info[0]}.{sys.version_info[1]}"):
-            with open(os.path.join(context.bin_path, name), "w") as f:
-                f.write(text)
+            script(os.path.join(context.bin_path, name), f"#!{context.env_exe}\nimport sys\nfrom pip._internal.cli.main import main\nsys.exit(main())\n")
 
+    venv.EnvBuilder.setup_python = setup_python
     venv.EnvBuilder._setup_pip = setup_pip
 
 
@@ -225,6 +285,20 @@ def _no_tracker(resource_tracker):
     resource_tracker.ensure_running = nothing
     resource_tracker.register = nothing
     resource_tracker.unregister = nothing
+
+
+@_when_imported("multiprocessing.synchronize")
+def _locks_that_are_shared(synchronize):
+    import _padlocks
+
+    _padlocks.use(synchronize)
+
+
+@_when_imported("multiprocessing.heap")
+def _memory_that_is_not(heap):
+    import _padlocks
+
+    _padlocks.unshared(heap)
 
 
 @_when_imported("matplotlib.pyplot")

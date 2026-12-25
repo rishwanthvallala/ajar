@@ -24,9 +24,11 @@
 
 const MANIFEST = "/packages/manifest.json";
 const ANSWERS = "/packages/registry.json";
-// Packages of our own, which no registry has: Java (build-java.mjs) and C++
-// (build-cxx.mjs). Their
-// answers and files, from one file, under a host nothing else answers for.
+// Packages of our own, which no registry has: Java (build-java.mjs), C++
+// (build-cxx.mjs), and bash and the programs built here (runtime/build.sh).
+// Their answers and files, from one file, under a host nothing else answers
+// for. Our bash is there under the registry's name for its own too, which
+// python depends on, so this file is asked before what was recorded.
 const OWN = "/packages/own.json";
 const OWN_HOST = "https://packages.ajar.invalid/";
 
@@ -98,7 +100,7 @@ async function packageOf(request) {
 /** The recorded answer for a lookup, or the registry's, pinned. */
 async function lookup(request) {
   const name = await packageOf(request);
-  const known = name && ((await recorded())[name] ?? (await ours()).answers?.[name]);
+  const known = name && ((await ours()).answers?.[name] ?? (await recorded())[name]);
   if (known) {
     answered += 1;
     return new Response(JSON.stringify(known), {

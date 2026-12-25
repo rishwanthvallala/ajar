@@ -1,12 +1,14 @@
 #!/usr/bin/env node
-// The programs the pad builds for itself — make, git, vim, less and perl —
-// used as they are used anywhere: a source edited and built again, a merge, a
-// page of a log, a file changed by vim's keys, a script with modules.
+// The programs the pad builds for itself — make, git, vim, less, perl, zsh,
+// lua, and ps, top and the rest of procps — used as they are used anywhere: a
+// source edited and built again, a merge, a page of a log, a file changed by
+// vim's keys, a script with modules. And what the engine built here gives the
+// others: python's threads, its processes and its environments.
 //
 //   npx vite build && node scripts/programs-check.mjs
 //   PAD_ORIGIN=https://code.rishwanth.dev node scripts/programs-check.mjs
 //
-// They come from build-programs.mjs, and this passes with nothing checked
+// They come from runtime/build.sh, and this passes with nothing checked
 // where they have not been built, as on CI.
 
 import { createServer } from "node:http";
@@ -22,10 +24,10 @@ import { marked } from "./check-mark.mjs";
 const ROOT = fileURLToPath(new URL("../dist/", import.meta.url));
 const PORT = 5253;
 const LIVE = process.env.PAD_ORIGIN ?? null;
-// Built by runtime/programs.sh and build-programs.mjs, which CI does not run.
+// Built by runtime/build.sh, which CI does not run: it has them by their hashes.
 const own = existsSync(join(ROOT, "packages/own.json")) ? await readFile(join(ROOT, "packages/own.json"), "utf8") : "";
 if (!LIVE && !own.includes('"ajar/git"')) {
-  console.log("  the pad's own programs are not in its packages (build-programs.mjs): nothing to check");
+  console.log("  the pad's own programs are not in its packages (runtime/build.sh): nothing to check");
   process.exit(0);
 }
 const TYPES = {
@@ -147,7 +149,7 @@ try {
     await page.waitForFunction(() => window.__pad.shellBusy(), null, { timeout: 60_000 }).catch(() => {});
     await settle(2500);
     for (const p of presses) {
-      if (/^(Enter|Escape|Arrow\w+|Control\+.)$/.test(p)) await press(p);
+      if (/^(Enter|Escape|Tab|Arrow\w+|Control\+.)$/.test(p)) await press(p);
       else await type(p);
       await settle(250);
     }
@@ -217,6 +219,41 @@ try {
   ].join("\n"));
   await prints("its modules, a program's output, a fork and an alarm", "chmod +x t.pl; ./t.pl", "$VAR1 = {'a' => [1,'1099511627776']}; 55 [1,\"x\"] 0cc175b9c0f1b6a831c399e269772661\nfrom shell\n3\n5\nalarm");
 
+  // ---- lua ----
+  await prints("lua, its libraries and a program's output", "echo 'for w in (\"a b\"):gmatch(\"%a\") do io.write(w, \"-\") end print(#arg, io.popen(\"echo hi\"):read())' > t.lua; lua t.lua x; echo 'print(2^3)' | lua -", "a-b-1\thi\n8.0", 120_000);
+
+  // ---- processes ----
+  await prints("ps has what runs, and by whom it was started", "sleep 50 & ps -o pid,ppid,comm | tail -n +2 | sed 's/  */ /g; s/^ //'; pgrep -x sleep | wc -l; pkill sleep; wait $! 2>/dev/null; echo $?", /^\[1\] \d+\n1 0 bash\n(.*\n)*(\d+) 1 sleep\n(.*\n)*1\n(\[1\].*\n)?143$/, 60_000);
+  await prints("ps aux has the command's line", "sleep 41 & ps aux | grep '[s]leep 41' | wc -l; kill %1; wait $! 2>/dev/null; true", /(^|\n)1(\n|$)/);
+  await prints("free, uptime and df answer", "free -m | awk 'NR==2 {print ($2 > 100)}'; uptime | grep -c 'load average'; df -h . | wc -l", "1\n1\n2");
+  await prints("top, once and to a pipe", "top -b -n 1 | grep -c -e '^Tasks:' -e ' bash$'", /^[2-9]$/);
+  await keys("top -d 1");
+  await shows("top draws the screen", /Tasks:.*total[\s\S]*PID USER[\s\S]* top/);
+  await press("q"); await idle(10_000);
+  await keys("top -d 1");
+  await press("Control+c");
+  expect("and ctrl-c ends it", await idle(5_000), await lastLine());
+  await prints("time says how long a program worked, and not how long it took", "TIMEFORMAT='%U %R'; time sleep 1; time python3 -c 'for i in range(4000000): pass'; unset TIMEFORMAT", /^0\.0\d\d 1\.\d+\n(0\.[1-9]|[1-9])/);
+  await prints("a program that does nothing but work is stopped", "timeout -s INT 1 python3 -c 'while True: pass' 2>/dev/null; echo $?; timeout 1 python3 -c 'while True: pass'; echo $?", "124\n124");
+  await prints("a shell hears of its children", "bash -c 'trap \"echo child\" CHLD; sleep .1 & wait; echo over' | sort -u", "child\nover");
+
+  // ---- python's threads and processes ----
+  await prints("python's threads", "python3 -c 'import threading as t, concurrent.futures as c; print(list(c.ThreadPoolExecutor(4).map(lambda x: x*x, range(5)))); e = t.Event(); t.Timer(.1, e.set).start(); print(e.wait(5))'", "[0, 1, 4, 9, 16]\nTrue", 60_000);
+  await run([
+    "cat > mp.py <<'E'", "import multiprocessing as m, concurrent.futures as c, math", "def add(q, lock, n):", "    with lock: q.put(n)", "if __name__ == '__main__':",
+    "    q, lock = m.Queue(), m.Lock()", "    ps = [m.Process(target=add, args=(q, lock, i)) for i in range(4)]", "    for p in ps: p.start()", "    print(sorted(q.get(timeout=20) for _ in ps))", "    for p in ps: p.join()",
+    "    print([p.exitcode for p in ps])", "    with m.Pool(3) as p: print(p.map(math.factorial, range(6)))", "    with c.ProcessPoolExecutor(2) as p: print(list(p.map(math.sqrt, [4, 9])))", "E",
+  ].join("\n"));
+  await prints("and its processes, with a lock, a queue and a pool", "python3 mp.py", "[0, 1, 2, 3]\n[0, 0, 0, 0]\n[1, 1, 2, 6, 24, 120]\n[2.0, 3.0]", 60_000);
+  await prints("an environment of its own", "python3 -m venv env && . env/bin/activate && python -c 'import sys; print(sys.prefix != sys.base_prefix)'; which python pip | sed \"s:$PWD/::\"; pip --version | grep -c /env/; deactivate; python3 -c 'import sys; print(sys.prefix == sys.base_prefix)'; rm -r env", "True\nenv/bin/python\nenv/bin/pip\n1\nTrue", 120_000);
+
+  // ---- zsh ----
+  await prints("zsh runs a script, its own way", "printf '#!/usr/bin/env zsh\\na=(x y z)\\necho $a[2] ${#a} ${(U)a}\\nprint -l *.(lua|py)(N) | head -1\\n(exit 3); echo $?\\n' > t.zsh; chmod +x t.zsh; ./t.zsh", "y 3 X Y Z\na.py\n3", 120_000);
+  await keys("zsh -f", "echo $((6*7))", "Enter", "sleep 30", "Enter", "Control+c", "ec", "Tab", " done", "Enter");
+  await shows("and is a shell to type at, ctrl-c and tab too", /\n42\n[\s\S]*sleep 30[\s\S]*\ndone\n/);
+  await type("exit"); await press("Enter"); await idle(10_000);
+  await prints("and bash is there after it", "echo $0 | grep -c bash", "1");
+
   expect("no page errors", pageErrors.length === 0, pageErrors.join(" | "));
 } catch (e) {
   expect("the run completed", false, String(e.message).split("\n")[0]);
@@ -227,5 +264,5 @@ try {
 }
 
 if (failed.length) console.log(`\n  failed:\n${failed.join("\n")}`);
-console.log(failed.length ? `\n  ${failed.length} failed` : "\n  make, git, vim, less and perl are what they are anywhere");
+console.log(failed.length ? `\n  ${failed.length} failed` : "\n  the programs built here are what they are anywhere");
 process.exit(failed.length ? 1 : 0);

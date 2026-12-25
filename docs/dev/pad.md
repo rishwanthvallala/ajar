@@ -24,10 +24,10 @@ pull in. A folder that ran last week has to run this week, and a registry
 nobody here controls cannot promise that.
 
 ```
-wasmer/bash@1.0.25           wasmer/grep@3.12.0      syrusakbary/jq@0.1.0
+ajar/bash@5.1.16             wasmer/grep@3.12.0      syrusakbary/jq@0.1.0
   └ wasmer/coreutils@1.0.27  wasmer/sed@4.9.0        wasmer/gzip@1.14.0
 python/python@3.13.20        wasmer/find@4.10.0      wasmer/tar@1.35.0
-                                                     saghul/quickjs@0.0.3
+ajar/procps@4.0.5                                    saghul/quickjs@0.0.3
 ```
 
 A version without `=` is a range: `wasmer/bash@1.0.25` means 1.0.25 or any
@@ -49,11 +49,14 @@ were unavailable, which was a wrong conclusion from a broken search — see
 [what else the registry has](#what-else-the-registry-has) for how that was
 eventually done properly.
 
-`wasmer/bash` rather than `sharrattj/bash`: the older build takes SIGINT on
-`$(...)` and dies with exit 130, so command substitution killed the session
-shell. Backticks were unaffected, which is why it survived so long. The same
-upgrade fixed shell functions, which this document used to call a WASIX
-limitation and which was only ever that build.
+**The shell is our own bash** since 25 December (`scripts/runtime/README.md`),
+for jobs, signals and arguments that arrive whole. It answers for the
+registry's too: python's package depends on `wasmer/bash`, and with both there
+a script, `sh -c`, `subprocess` and a `bash` typed at the prompt all ran the
+registry's, without any of it, and each pad downloaded two. `built.mjs`
+(`STANDS_FOR`) writes ours into `own.json` under that name as well, which the
+service worker asks first. Before December it was `wasmer/bash` 1.0.25, and
+before September `sharrattj/bash`, which died of `$(...)`.
 
 ## Commands that come from python
 
@@ -445,17 +448,16 @@ the next line that needs it gets it. Run's button is Stop from the press on
 (`Console.hold`), and keys are kept for the program until it has the terminal
 (`handOver`).
 
-**No threads.** The first `Thread.start()` traps in the engine ("table index
-is out of bounds") and the program hangs with no output. This is the registry's
-python exactly as published, with the mirror bypassed, so it is not the trim.
-`src/tools/sitecustomize.py` makes `start()` raise instead. pip's progress bar
-starts a thread, which is why `pip install requests` used to freeze the page:
-`PIP_PROGRESS_BAR=off` is set in the shell, and it installs in about 6 s.
-socketserver's threading servers — `python -m http.server` — serve their
-requests in turn instead, since 15 October ([networking.md](networking.md)),
-and so does Werkzeug's, under Flask. Flask's debug mode asks for the
-reloader, which watches files on a thread; since 16 October `run_simple` is
-given `use_reloader=False` and says so, where it was this file's traceback.
+**Threads work since 25 December**, in python and what it loads: they always
+had in the engine, until a module was first imported in one. The engine tells
+every thread of a program what was loaded, and its list for that could wait on
+itself, so numpy in a worker stopped the program for good and a bare
+`Thread.start()` was refused here to spare people that. Our engine has a list of
+its own (`linker/sync/bus.rs`). `http.server`, Flask and its reloader are as
+their authors wrote them again, and pip draws its progress bar.
+`multiprocessing` starts each process afresh, there being no `fork` in this
+python; its locks are pipes (`src/tools/_padlocks.py`), as processes here share
+no memory, and a `Value`, `Array` or `Barrier` says so when it is sent to one.
 sitecustomize changes a module only once it is imported, through a finder
 first on `sys.meta_path`, so the tools that start a python for every
 `sort` pay nothing for it.
@@ -590,20 +592,17 @@ shell, shell functions hung, and `sort`, `tail`, `split`, `stat`, `du`,
 `sha256sum` and `md5sum` were absent. The first two were a bash build; the rest
 are python shims.
 
-Still real and unfixed:
+`find -exec` produced nothing in all three forms, being unable to spawn, until
+`find` became a shim like the rest; `lua`, whose only published build exits 45,
+is ours now.
 
-| | |
-|---|---|
-| `lua` | Does not start; even `lua -v` exits 45. The only published build |
-
-`find -exec` was on this list — it produced nothing in all three forms, being
-unable to spawn — until `find` became a shim like the rest.
-
-**`make`, `git`, `vim`, `less` and `perl` are ours**, since 25 December: built
-from source for the pad's own runtime (`scripts/runtime/programs.sh`), packed by
-`scripts/build-programs.mjs`, and fetched when a line first names one, as a
-language is. `programs-check.mjs` uses them as a person does. Four things about
-them are not plain from the code:
+**`make`, `git`, `vim`, `less`, `perl`, `zsh`, `lua` and procps are ours**,
+since 25 December: built from source for the pad's own runtime and put into the
+pad by `scripts/runtime/build.sh`. Procps — `ps`, `top`, `free`, `uptime`,
+`pgrep`, `pkill`, `pidof`, `vmstat` — is there from the start, as scripts use
+it; the others are fetched when a line first names one, as a language is.
+`programs-check.mjs` uses them as a person does. Four things about them are not
+plain from the code:
 
 - **They need our runtime**, not the registry's. `less` and vim read their keys
   from `/dev/tty`, and make and git go by the time a file changed; the
@@ -1807,18 +1806,19 @@ Measured in the browser, with the CPU free:
 
 A plot saved with matplotlib takes about a second.
 
-**Why the SDK is 0.18.0.** Each version had something the pad could not ship:
+**Why the SDK is 0.19.1 with an engine of our own.** Each version had something
+the pad could not ship:
 - **0.11.0** loaded numpy and pandas, but not two of matplotlib's C++ modules
   in one process: `table index is out of bounds`, from importing
   `matplotlib._path` and `matplotlib.ft2font` together, and the SDK's worker
   died.
-- **0.19.0 and 0.19.1** load all of matplotlib, but Ctrl-C no longer stops a
-  loop that makes no system calls: `while True: pass` ran on until the pad
-  ended the shell, cwd and variables lost.
-- **0.16.0 and 0.18.0** stop that loop in 5 ms, and 0.18.0 draws and saves a
-  plot.
+- **0.16.0 and 0.18.0**, the pad's from October to December, load it, but know
+  nothing of jobs, and cut an argument at a line break.
+- **0.19.0 and 0.19.1** as published never end a loop that makes no system
+  calls: `while True: pass` ran on until the pad ended the shell.
 
-So it is 0.18.0, until a later version has both. The same upgrade changed
+The pad has 0.19.1's JavaScript and, under it, the engine `scripts/runtime`
+builds, which does all of these. An upgrade since 0.11.0 changed
 `box.fs`: it takes the process's own paths now, only inside `/workspace`.
 `at()` in runtime.ts makes them, and the fetch and javac bridges name
 `/workspace/.ajar/…`.

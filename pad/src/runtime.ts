@@ -98,6 +98,10 @@ export const PACKAGES = {
   jq: "syrusakbary/jq@=0.1.0",
   gzip: "wasmer/gzip@=1.14.0",
   tar: "wasmer/tar@=1.35.0",
+  // ps, top, free, uptime, pgrep, pkill, pidof and vmstat, ours, 0.25 MB. Not
+  // fetched when first typed, as the rest of ours are: that takes a new shell,
+  // and what `ps` was asked about would have ended with the old one.
+  procps: "ajar/procps@=4.0.5",
   // sqlite/sqlite, the `sqlite3` command, was dropped on 25 September: 1.1 MB
   // on every first visit for a second copy of an engine python already
   // carries. `import sqlite3` still works; the command line does not.
@@ -187,22 +191,26 @@ const START_PACKAGES = [
   PACKAGES.jq,
   PACKAGES.gzip,
   PACKAGES.tar,
+  PACKAGES.procps,
   PACKAGES.quickjs,
 ];
 
 /**
  * The files of this origin's mirror a runtime's start downloads: the shell
- * and `START_PACKAGES` at their pins, and what they use. Read off the
- * recorded registry answers and the mirror's manifest, as the service worker
- * serves them (sw.js), which hold one version of each package used.
+ * and `START_PACKAGES` at their pins, and what they use. Read off our own
+ * packages' answers, the registry's as recorded, and the mirror's manifest, as
+ * the service worker serves them (sw.js), which hold one version of each
+ * package used.
  */
 async function startFiles(): Promise<string[]> {
-  const [recorded, manifest] = await Promise.all([
+  const [recorded, mirror, own] = await Promise.all([
     fetch("/packages/registry.json").then((r) => r.json()),
     fetch("/packages/manifest.json").then((r) => r.json()),
-  ]) as [Record<string, unknown>, Record<string, string>];
+    fetch("/packages/own.json").then((r) => (r.ok ? r.json() : {})),
+  ]) as [Record<string, unknown>, Record<string, string>, { answers?: object; files?: Record<string, string> }];
+  const manifest = { ...mirror, ...own.files };
   type Version = { version: string; v3?: { piritaDownloadUrl?: string | null; webcManifest?: string | null } };
-  const answers = ((recorded as { answers?: unknown }).answers ?? recorded) as Record<string, { data?: { getPackage?: { versions?: Version[] } } }>;
+  const answers = { ...((recorded as { answers?: object }).answers ?? recorded), ...own.answers } as Record<string, { data?: { getPackage?: { versions?: Version[] } } }>;
   const files = new Set<string>();
   const seen = new Set<string>();
   const add = (spec: string) => {

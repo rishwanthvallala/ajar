@@ -27,6 +27,7 @@ import RESOURCE_PY from "./tools/resource.py?raw";
 import RUN_PY from "./tools/run.py?raw";
 import EDIT_PY from "./tools/edit.py?raw";
 import SITE_PY from "./tools/sitecustomize.py?raw";
+import PADLOCKS_PY from "./tools/_padlocks.py?raw";
 import PADFETCH_PY from "./tools/_padfetch.py?raw";
 import CURL_PY from "./tools/curl.py?raw";
 import GO_PY from "./tools/go.py?raw";
@@ -325,6 +326,7 @@ export async function installCommands(rt: Runtime, run: (command: string) => Pro
     file(`${SITE}/sitecustomize.py`, FIRST_PY),
     file(`${SITE}/_padsite.py`, SITE_PY),
     file(`${SITE}/_padfetch.py`, PADFETCH_PY),
+    file(`${SITE}/_padlocks.py`, PADLOCKS_PY),
     file(`${SITE}/resource.py`, RESOURCE_PY),
     file(`${LIB}/functions.sh`, FUNCTIONS),
     file("/etc/inputrc", INPUTRC),

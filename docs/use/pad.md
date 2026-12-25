@@ -340,9 +340,8 @@ python3 serve.py          # or anything else that listens on a port
 ```
 
 Flask works: `pip install flask`, then `python app.py` or `flask --app app
-run`. Debug mode works too, with its debugger, but without the reloader that
-restarts the server when a file changes — it needs a thread, so after a change,
-press Ctrl-C and run it again. The server says so when it starts.
+run`. Debug mode works too, with its debugger and the reloader that restarts the
+server when a file changes.
 
 From another terminal, `curl localhost:5000`, or Python's `urllib` or
 `requests` at `http://localhost:5000`, reaches the same server. localhost in a
@@ -353,9 +352,7 @@ browser and nowhere else, so it is for looking at what you just started, not
 for showing somebody. WebSockets do not reach it, so a dev server's live
 reload does not either: reload by hand.
 
-A server answers one request at a time here, since nothing can start a thread;
-`http.server` does that by itself in the pad. One that you write with `socket`
-should set `SO_REUSEADDR`, or its port stays taken after Ctrl-C until the page
+A server that you write with `socket` should set `SO_REUSEADDR`, or its port stays taken after Ctrl-C until the page
 is reloaded — "Address in use" — and the next one needs another port.
 
 What your page keeps in the browser itself, such as `localStorage`, is kept in
@@ -617,10 +614,12 @@ way. `plt.savefig()` works as anywhere.
 **A program that ends for want of a package says what to install**, under the
 traceback: `import yaml` is `pip install pyyaml`.
 
-**No threads.** Starting one says so with an error rather than freezing the
-program, which is what the runtime underneath does. `asyncio` and `subprocess`
-both work, and a server built on Python's `socketserver` — `http.server`
-among them — serves its requests one after another instead.
+**Threads, processes and environments work**: `threading`,
+`concurrent.futures`, `asyncio`, `subprocess`, and `multiprocessing` with its
+pools, queues and locks. `os.fork()` is not there, and processes share no
+memory, so `multiprocessing.Value`, `Array` and `Barrier` stay in the one that
+made them. `python -m venv` makes an environment as anywhere; the packages in it
+are not the pad's files, and go when the tab does.
 
 A server you start can be previewed by you, but it is not reachable from
 anywhere else.

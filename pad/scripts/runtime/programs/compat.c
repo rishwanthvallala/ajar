@@ -1,5 +1,6 @@
 /* What wasix-libc declares and does not have. */
 #include <errno.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
@@ -17,13 +18,12 @@ char *ctermid(char *s)
 	return s ? strcpy(s, "/dev/tty") : "/dev/tty";
 }
 
-/* Until a signal is handled, which ends the sleep. */
+/* Until a signal is handled. */
 int pause(void)
 {
-	struct timespec day = { 86400, 0 };
-	while (nanosleep(&day, 0) == 0);
-	errno = EINTR;
-	return -1;
+	sigset_t now;
+	sigprocmask(SIG_BLOCK, 0, &now);
+	return sigsuspend(&now);
 }
 
 int mknod(const char *path, mode_t mode, dev_t dev)

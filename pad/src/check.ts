@@ -1278,6 +1278,7 @@ async function main() {
   await rt.write("~/.cache/pip/http-v2/a/b.body", "cached download");
   const home = await diff(rt, known, bins);
   is(home.changes.length, 0, "what a tool keeps in a home directory, written as `~/`, is not published");
+  is([".venv/bin/python", "a/venv/pyvenv.cfg", "x/site-packages/six.py", "venv.py", "src/venvs/a"].map(ignored).join(), "true,true,true,false,false", "a python environment is not the pad's files, and what is only named like one is");
   is(ignored("notes/~draft.txt") || ignored("a/~/b"), false, "only a `~` folder at the top is, not a name with a ~ in it");
   const stored = new Map(known);
   stored.set("~/.cache/pip/http-v2/old.body", "stored before the rule");

@@ -355,7 +355,9 @@ export class Shell {
       // ctrl-c or a closed tab, left half a package that no later install
       // repaired: `aws`, 8,000 files, then failed with "No module named
       // 'awscli.utils'" until .deps was deleted by hand (16 December).
-      "export PIP_ROOT_USER_ACTION=ignore PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1 PIP_UPGRADE=1",
+      // And that it may change what is installed: this python is Nix's, which
+      // says that it is managed from outside, and `pip uninstall` refused.
+      "export PIP_BREAK_SYSTEM_PACKAGES=1 PIP_ROOT_USER_ACTION=ignore PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1 PIP_UPGRADE=1",
       // numpy, pandas, matplotlib and the rest that are not pure python:
       // Wasmer builds them for this runtime and keeps them in an index of its
       // own, beside PyPI, which pip asks too. The egress endpoint lets it

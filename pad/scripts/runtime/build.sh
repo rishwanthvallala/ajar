@@ -9,14 +9,20 @@
 # commit built.json with the change. README.md, "Changing it", has the rest.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-[ $# -gt 0 ] || set -- engine bash make git vim less perl
+PROGRAMS=(make git vim less perl procps lua zsh)
+[ $# -gt 0 ] || set -- engine bash "${PROGRAMS[@]}"
 engine='' bash='' programs=()
 for name; do
   case $name in
     engine) engine=1 ;;
     bash) bash=1 ;;
-    make | git | vim | less | perl) programs+=("$name") ;;
-    *) echo "usage: $0 [engine] [bash] [make] [git] [vim] [less] [perl]" >&2; exit 2 ;;
+    *)
+      if [[ " ${PROGRAMS[*]} " != *" $name "* ]]; then
+        echo "usage: $0 [engine] [bash]$(printf ' [%s]' "${PROGRAMS[@]}")" >&2
+        exit 2
+      fi
+      programs+=("$name")
+      ;;
   esac
 done
 

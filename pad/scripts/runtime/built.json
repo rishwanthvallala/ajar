@@ -1,8 +1,8 @@
 {
  "bash": {
-  "file": "ajar-bash-2740f1babcb95ebd.webc",
-  "sha256": "2740f1babcb95ebdb183473c584f1c9e6f472b3356b019bef502459baa1f4846",
-  "size": 1969628,
+  "file": "ajar-bash-e86ad4fcef7df268.webc",
+  "sha256": "e86ad4fcef7df268a7233099a340880a069d57985794e21de677e36424a71cc8",
+  "size": 1969815,
   "version": "5.1.16",
   "manifest": {
    "package": {
@@ -17,7 +17,7 @@
    "atoms": {
     "bash": {
      "kind": "https://webc.org/kind/wasm",
-     "signature": "sha256:4nHZvlWyUvG0wWzPHxQ5fJR9apZ17bDmmLT55orJstg="
+     "signature": "sha256:s7gQHYK59y9fCdcbtNK8KsbdFMlOVHeSMt5QbKjj8tQ="
     }
    },
    "commands": {
@@ -51,14 +51,14 @@
   }
  },
  "engine": {
-  "file": "ajar-engine-00559bd9e3f314b0.tgz",
-  "sha256": "00559bd9e3f314b072c90f80fe587d3bfba3807aeb0a78df660994bbb5576507",
-  "size": 1893339
+  "file": "ajar-engine-7fd5418a0818b3d1.tgz",
+  "sha256": "7fd5418a0818b3d1d8bf89c8b6980941684a293d47120a65cc4d62fd520984bc",
+  "size": 1896403
  },
  "git": {
-  "file": "ajar-git-1e1202b07b748de0.webc",
-  "sha256": "1e1202b07b748de085c619d4724e29724a84747e556a130275e95cf031fa6235",
-  "size": 6486900,
+  "file": "ajar-git-a70520dc9c706553.webc",
+  "sha256": "a70520dc9c706553bdfe6bf4d635f5cb9876bd61e2c51bab57759f16be4fa1b6",
+  "size": 6487111,
   "version": "2.51.2",
   "manifest": {
    "package": {
@@ -80,7 +80,7 @@
    "atoms": {
     "git": {
      "kind": "https://webc.org/kind/wasm",
-     "signature": "sha256:oZYubFdvO6FLoupIOmBBdonEVBUL7ugwQ7GWobmkXXY="
+     "signature": "sha256:0r5TOXBhySw0SC8Ja2kT6Fxr0KxD5CG64JHkt9qXoVE="
     }
    },
    "commands": {
@@ -133,9 +133,9 @@
   }
  },
  "less": {
-  "file": "ajar-less-bef430f1c8c1b796.webc",
-  "sha256": "bef430f1c8c1b7961a6511b091cbb8e82560a67e0833a518fb6320b1eef6a67e",
-  "size": 624717,
+  "file": "ajar-less-d7b1f783e232f626.webc",
+  "sha256": "d7b1f783e232f626460d65687146f3ba15b97cbf0931a728e8242da5864802bc",
+  "size": 624936,
   "version": "668.0.0",
   "manifest": {
    "package": {
@@ -150,7 +150,7 @@
    "atoms": {
     "less": {
      "kind": "https://webc.org/kind/wasm",
-     "signature": "sha256:IR2pr7cNAjXpQT5dS/smSCW1+bwzZvUIFf6xgTybgQA="
+     "signature": "sha256:Zb6XbWhSL7pZ5p7n8qI6VMwOJKXYxaImcJyFa9eG4m4="
     }
    },
    "commands": {
@@ -181,9 +181,9 @@
   }
  },
  "lua": {
-  "file": "ajar-lua-ee675dd3304cbff2.webc",
-  "sha256": "ee675dd3304cbff2a96c72cccd6d3015db033127e1e0601819a9a5e710bdc001",
-  "size": 892099,
+  "file": "ajar-lua-281e1cc38d1204dd.webc",
+  "sha256": "281e1cc38d1204ddd0da9a380556941d57006dff4e7eb0b51c8ac1b73ab0be96",
+  "size": 892337,
   "version": "5.4.7",
   "manifest": {
    "package": {
@@ -198,11 +198,11 @@
    "atoms": {
     "lua": {
      "kind": "https://webc.org/kind/wasm",
-     "signature": "sha256:+pI1JLar7BMiQysSSwGKUGvn28da+XtyBU+uznAkzRI="
+     "signature": "sha256:rM2dOs+XOpjgbjMS6/lIBwMGiWfQ8VMUdiySub+SaTU="
     },
     "luac": {
      "kind": "https://webc.org/kind/wasm",
-     "signature": "sha256:GjmZyv7BbEqvaAlF0EeGJQ5TRksqEZccNAJT1zoVd3M="
+     "signature": "sha256:Hnn693atefcdFNmlw/0zmNJbyITYhDiMNv4P8W7sMvE="
     }
    },
    "commands": {
@@ -233,9 +233,9 @@
   }
  },
  "make": {
-  "file": "ajar-make-3314d74573e19d68.webc",
-  "sha256": "3314d74573e19d687e909d2f4e85e3a365d24a812b9809cd5b4b1edc67e43653",
-  "size": 256135,
+  "file": "ajar-make-8209e612e4de0b97.webc",
+  "sha256": "8209e612e4de0b9743203f2be99aabd9d08fe27e8f2e9b1efbb81c6fa34025a7",
+  "size": 256245,
   "version": "4.4.1",
   "manifest": {
    "package": {
@@ -250,7 +250,7 @@
    "atoms": {
     "make": {
      "kind": "https://webc.org/kind/wasm",
-     "signature": "sha256:XDr7MMr+IcUF9etMmhgtIakcMHiOaux+riwn9FHnIi0="
+     "signature": "sha256:EjrvWnnn0lFTYJgyMryztJCdt1fRCeUC5+ZL0IaG0mA="
     }
    },
    "commands": {
@@ -281,9 +281,9 @@
   }
  },
  "perl": {
-  "file": "ajar-perl-d2ac6d84d3f589b6.webc",
-  "sha256": "d2ac6d84d3f589b6a47c4627c824478ce4e1fb6e2798631368bfbae795987d00",
-  "size": 35382967,
+  "file": "ajar-perl-911954ceb802bef1.webc",
+  "sha256": "911954ceb802bef1a7f2f697ec2e29458f1b31293ab6264b0b815d7ba4650b79",
+  "size": 35383496,
   "version": "5.42.0",
   "manifest": {
    "package": {
@@ -305,7 +305,7 @@
    "atoms": {
     "perl": {
      "kind": "https://webc.org/kind/wasm",
-     "signature": "sha256:+a/4N3cW30aIw1Eqbl7llpsTFUsQ9iOihdlBNYCpQuI="
+     "signature": "sha256:bLGfWOsHZy8Pzv8vWH2TOdY19H3HG9CpKyf+e40PTqw="
     }
    },
    "commands": {
@@ -325,9 +325,9 @@
   }
  },
  "procps": {
-  "file": "ajar-procps-7094d8199f1721a8.webc",
-  "sha256": "7094d8199f1721a84e23f7fa70f694247a5846e72ffc85689a9ce030f566ec86",
-  "size": 1345940,
+  "file": "ajar-procps-6bb5ea0abcf20a7b.webc",
+  "sha256": "6bb5ea0abcf20a7b6cd6034841998bdd1ad559c54cae7f57efb100e088c038a4",
+  "size": 1347108,
   "version": "4.0.5",
   "manifest": {
    "package": {
@@ -342,31 +342,31 @@
    "atoms": {
     "pscommand": {
      "kind": "https://webc.org/kind/wasm",
-     "signature": "sha256:eDdFfigUJzWAE0GvAJsrmmad8PRfhD+WTAcuzhgruiM="
+     "signature": "sha256:2ljxkuZHJhY0NsJwTet7gFvEP5QmhQ5F9KXLoV2zaL8="
     },
     "top": {
      "kind": "https://webc.org/kind/wasm",
-     "signature": "sha256:R4ogiWoJXmILCpE0RPQNySEMXd/ZUG6mUSKRv9VL5p0="
+     "signature": "sha256:2VHlQgpMsOuzU27Q8df4e8tXTmHDijgyRfV6oCE1Bqo="
     },
     "free": {
      "kind": "https://webc.org/kind/wasm",
-     "signature": "sha256:KH2AQZt6x5qppm2kNpMZGOSdDwwwayCf+h+wL5mJYoY="
+     "signature": "sha256:mCvLgXtBHLezp8vvIE6dXfGQ21ijbB/2ckdAluiJLXQ="
     },
     "uptime": {
      "kind": "https://webc.org/kind/wasm",
-     "signature": "sha256:tZtqbrT6KTGOzDv7Uw/A8q5mYVXBTDQlGdjnAXb23aY="
+     "signature": "sha256:ZIUmgfsAO1ryn29BLweLvhNcZIK157LWxK/RNHOLuvs="
     },
     "pgrep": {
      "kind": "https://webc.org/kind/wasm",
-     "signature": "sha256:k9M0HGrikRQ83GJzzD2KsODToukNC29coNadsw88zNk="
+     "signature": "sha256:/NC6BH2SWuzc3YLJG2AYHR8+rnsmZ6VvelpcFFFiS60="
     },
     "pidof": {
      "kind": "https://webc.org/kind/wasm",
-     "signature": "sha256:8ElLOTt5vqk0NfQRNhr2IQIuhiSMTBeRRz69m7qBTeQ="
+     "signature": "sha256:/io/yPKGPMPK2l1bJjmdpEivUFvVLinT0GzzchF9AzQ="
     },
     "vmstat": {
      "kind": "https://webc.org/kind/wasm",
-     "signature": "sha256:DZWwNgAR31fmwYlnssvVXsJI0gjehCV3ugfpW3cM+io="
+     "signature": "sha256:Q+B8fpieXmj1qg5wB596k/ciSPmTm633Ix7ZHT+uMb0="
     }
    },
    "commands": {
@@ -463,9 +463,9 @@
   }
  },
  "vim": {
-  "file": "ajar-vim-b999fed668990a07.webc",
-  "sha256": "b999fed668990a07a5a8b1fbd9820559b0d2e9f74605b6231abac386d6a4f245",
-  "size": 28922001,
+  "file": "ajar-vim-64e6024f63a252ee.webc",
+  "sha256": "64e6024f63a252ee9b9e4319998aeb4fa6d7edfae0553f9cf338ed355d73f0e7",
+  "size": 28922212,
   "version": "9.1.1900",
   "manifest": {
    "package": {
@@ -487,7 +487,7 @@
    "atoms": {
     "vim": {
      "kind": "https://webc.org/kind/wasm",
-     "signature": "sha256:sHIww/iuZOPAfKOmJCx3ce1X8JKAf9RqV8Zdk6oJjL8="
+     "signature": "sha256:2o3awaws7eD6Op2jfVFSjWDGTa8SMqKRZVxxN4eGXK8="
     }
    },
    "commands": {
@@ -548,6 +548,50 @@
     }
    },
    "entrypoint": "vim"
+  }
+ },
+ "zsh": {
+  "file": "ajar-zsh-8eefdfae4dac14af.webc",
+  "sha256": "8eefdfae4dac14afb236585e5487afbc58c9f5b10857cf8f55df0839d65b264c",
+  "size": 7156034,
+  "version": "5.9.0",
+  "manifest": {
+   "package": {
+    "wapm": {
+     "name": "ajar/zsh",
+     "version": "5.9.0",
+     "description": "zsh 5.9.0, for the pad's own runtime",
+     "license": "MIT-Modern-Variant AND MIT",
+     "repository": "https://github.com/zsh-users/zsh"
+    },
+    "fs": [
+     {
+      "from": null,
+      "volume_name": "/zsh",
+      "mount_path": "/usr/share/zsh/5.9"
+     }
+    ]
+   },
+   "atoms": {
+    "zsh": {
+     "kind": "https://webc.org/kind/wasm",
+     "signature": "sha256:qviJZMCCMURV1tFPaD7pSx8YzZbs8PaWvqThqWgfF4c="
+    }
+   },
+   "commands": {
+    "zsh": {
+     "runner": "https://webc.org/runner/wasi",
+     "annotations": {
+      "atom": {
+       "name": "zsh"
+      },
+      "wasi": {
+       "atom": "zsh"
+      }
+     }
+    }
+   },
+   "entrypoint": "zsh"
   }
  }
 }

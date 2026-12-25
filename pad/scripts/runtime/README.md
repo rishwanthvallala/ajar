@@ -1,20 +1,46 @@
 # The pad's runtime, its bash and its programs, built here
 
-As of 25 December 2026. **Nothing the pad ships is built from this yet**: it
-runs the registry's `@wasmer/sdk` 0.18.0 and `wasmer/bash` 1.0.25.
+As of 25 December 2026. The pad runs what this builds: the engine, its bash,
+and the programs the registry has none of. `built.json` says which files, by
+what is in them, and is in git; the files are not, and the pad's build fetches
+them (`built.mjs`) where they were not made. "Changing it", below, is how to.
 
 - `engine.sh` builds `@wasmer/sdk` 0.19.1's wasm, with `engine.patch` in the
   engine under it and `sdk.patch` in the SDK's own Rust.
 - `bash.sh` builds bash 5.1.16 from wasix-org's source and `bash.patch`, with
   job control, and first the C library it is built with, wasix-libc and
   `libc.patch`.
-- `programs.sh` builds `make`, `git`, `vim`, `less` and `perl`, with the same C
-  library; `programs.env` is where their sources are and what they must hash to.
-  `../build-programs.mjs` then packs them for the pad.
+- `programs.sh` builds `make`, `git`, `vim`, `less`, `perl`, `zsh`, `lua` and
+  procps (`ps`, `top`, `free`, `uptime`, `pgrep`, `pkill`, `pidof`, `vmstat`),
+  with the same C library; `programs.env` is where their sources are and what
+  they must hash to.
+- `build.sh` runs those three, or the parts it is given, and `pack.mjs`, which
+  puts what they made into the pad and names it in `built.json`.
 - `pins.env` is what the engine, bash and the C library are built from. The Rust toolchain is not pinned:
   this was made with 1.103.0-nightly (9431e4e32, 23 December 2026).
 
 All need podman, and write to `target/runtime/`.
+
+## Changing it
+
+1. **Change it.** A version is in `pins.env` or `programs.env`, a program's
+   recipe in `programs-build.sh`. The engine, the C library and bash are changed
+   in their checkouts, `target/runtime/{wasmer,sdk,libc,bash}`, and then
+   `save.sh` writes the patches here from them. The recipes stop rather than
+   throw away a change that was not saved.
+2. **Build it:** `pad/scripts/runtime/build.sh`, or only a part, `build.sh
+   engine` (4 minutes) or `build.sh zsh`. A change to the C library wants bash
+   and every program built again, 7 minutes.
+3. **Try it,** `npm run dev --workspace=ajar-pad`, and run the checks below.
+4. **Commit** the change with `built.json`, which the build wrote.
+5. **Send the files:** `./deploy/deploy.sh ajar-relay --runtime`. Nobody's pad
+   changes by it: each file is named for what is in it, and no page asks for one
+   yet. **Before the push**, or CI has nowhere to fetch them from, and fails.
+6. **Push.** CI fetches them by their hashes, checks the pad with them, and
+   deploys, as with any change.
+
+A program new to the pad also wants a line in `pack.mjs`, and one in
+`src/toolchains.ts`, or `src/runtime.ts` if every pad is to start with it.
 
 They go together. This bash asks the engine for things only `engine.patch`
 has (`proc_group_get`, `proc_group_set`, `tty_group_get`, `tty_group_set`), so
@@ -65,6 +91,23 @@ Against wasmer `5bd2b7d3`, MIT:
   **`setsid()`** gives a group of its own; and **`stat`** gives a file modes
   (755), where it gave none and vim called every file read-only.
 - **Timers** (`alarm`, `setitimer`) for programs built with this C library.
+- **Threads.** The engine's own list of what to tell every thread of a program
+  could wait on itself, and a module first loaded in a thread — numpy, by a
+  worker — stopped the program for good (`linker/sync/bus.rs`).
+- **`/proc`**: what is running, with its command, parent, state, memory and the
+  time it has worked; the machine's load, memory and uptime. `ps` and `top` are
+  Linux's own, reading it.
+- **How long a program has worked** is counted, waiting left out: `time`,
+  `times`, `getrusage`, and `clock_gettime` for a process and a thread.
+- **SIGCHLD** is sent when a child ends, and is heard before `waitpid` returns.
+  zsh waits for nothing else.
+- **A signal never runs a handler while the stack is being put back** after a
+  wait. What the handler ran was taken for part of that, and ended the program.
+- **Ctrl-C at a program that reads single keys** is a signal if the program left
+  `ISIG` on, as `top` does, and a key if not. This C library says which, in a
+  byte the terminal's record does not use; for an older one it is as it was.
+- **A pipe with several readers wakes them all.** It woke the last to ask, and
+  four processes at one lock stopped.
 
 ## Known faults
 
@@ -74,8 +117,11 @@ Against wasmer `5bd2b7d3`, MIT:
 - A handler that returns cuts Python's `time.sleep` short. That library calls
   any interruption "not supported", so the engine says the sleep is over.
 - A program is not told of SIGCONT. The older library ends it for that.
-- How long a program has *worked* is not known: `time` gives as `user` how long
-  it took.
+- Processes share no memory (`MAP_SHARED`, `shm_open`). `multiprocessing`'s
+  locks are made of pipes for that (`src/tools/_padlocks.py`); its `Value`,
+  `Array` and `Barrier` say they cannot be sent.
+- Python cannot `fork`: the registry's is not built for it. `subprocess` and
+  `multiprocessing` start a python afresh.
 - A path relative to a folder a program has open as number 3 (`openat(3, …)`)
   starts from `/`: 3 is how the C library says the root. Nothing here does it.
 - There are no file locks: `fcntl(F_SETLK)` is refused.
@@ -98,7 +144,9 @@ Against wasmer `5bd2b7d3`, MIT:
 The SDK is under Wasmer's modified MIT licence, the engine MIT. Bash is GPL-3:
 shipping the binary means offering its source, which is the commit in
 `pins.env`, `bash.patch`, and this folder. The C library is MIT and, in part,
-Apache-2.0 with LLVM's exception. Of the programs, make and less are GPL-3 and
-git GPL-2, so the same goes for them: their sources are the archives in
-`programs.env`, and every change to them is in `programs-build.sh`. Perl is under
-the Artistic licence or the GPL, vim under its own, ncurses MIT, zlib its own.
+Apache-2.0 with LLVM's exception. Of the programs, make and less are GPL-3, git
+GPL-2 and procps GPL-2 or later with an LGPL library, so the same goes for them:
+their sources are the archives in `programs.env`, and every change to them is in
+`programs-build.sh` and `programs/`. Perl is under the Artistic licence or the
+GPL, vim under its own, zsh under one like MIT's, lua and ncurses MIT, zlib its
+own.

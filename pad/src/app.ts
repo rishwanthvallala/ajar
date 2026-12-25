@@ -3980,7 +3980,11 @@ export class App {
       // The note says compiling is slow; with the fast javac it is not.
       if (t.note && !fast) session.write(`\x1b[90mnote: ${t.note}\x1b[0m\r\n`);
     }
-    return session.replaceShell();
+    const before = session.shell?.alive ? (await session.shell.query("jobs -r")).trim() : "";
+    if (stopped.aborted) return null;
+    const shell = await session.replaceShell();
+    if (before) session.write(`\x1b[33mending what ran in the background here, which a new command takes a new shell for. Start it again if you want it:\r\n${before.replace(/\n/g, "\r\n")}\x1b[0m\r\n`);
+    return shell;
   }
 
   // ------------------------------------------------------------------- run

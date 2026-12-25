@@ -249,12 +249,15 @@ node scripts/check-guest-page.mjs                     # what it does to the gues
   suggestion model: gitignored, made by `pad/scripts/fetch-packages.mjs`, and
   required by `deploy.sh`.
 - Our own packages, each pinned and built in podman: `ajar/java`
-  (`pad/scripts/build-java.mjs`), `ajar/cxx` (`build-cxx.mjs`), `ajar/make`,
-  `git`, `vim`, `less` and `perl` (`runtime/programs.sh`, then
-  `build-programs.mjs`), and
+  (`pad/scripts/build-java.mjs`), `ajar/cxx` (`build-cxx.mjs`), and
   `pad/src/tools/awk.wasm` (`build-awk.mjs`, committed; about 400 MB of
   downloads the first time, kept in `target/awk`; the recipe rebuilds the
   committed bytes exactly).
+- The engine, bash, `make`, `git`, `vim`, `less`, `perl`, `zsh`, `lua` and
+  procps are built by `pad/scripts/runtime/build.sh`. `built.json` names them by
+  hash and every build of the pad fetches what is missing, from the live site: so
+  send new ones first (`deploy.sh ajar-relay --runtime`), then push. How to
+  change one: `pad/scripts/runtime/README.md`, "Changing it".
 - Try a registry package: `npm run probe --workspace=ajar-pad -- --only <name>`
   after a fresh `npx vite build` in `pad/` — the catalogue of checks
   (`pad/src/packages/catalogue.ts`) is read from the built page.

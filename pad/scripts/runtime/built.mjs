@@ -65,6 +65,13 @@ export async function add(name, ext, bytes, answer = {}) {
   return PACKAGES + file;
 }
 
+/**
+ * Packages of the registry's that others there depend on, and ours answers for
+ * under their name, at a version they take: python wants `wasmer/bash`, and a
+ * script, `sh -c` and a `bash` typed all ran that one, not the pad's.
+ */
+const STANDS_FOR = { bash: { name: "wasmer/bash", version: "1.0.25" } };
+
 /** The registry's answers for the packages, in own.json beside Java's and C++'s. */
 async function answers(built) {
   const path = `${PACKAGES}own.json`;
@@ -76,13 +83,17 @@ async function answers(built) {
     if (!manifest) continue;
     const url = `${HOST}${hash}.webc`;
     const pirita = { piritaDownloadUrl: url, piritaSha256Hash: hash, webcManifest: JSON.stringify(manifest) };
-    own.answers[`ajar/${name}`] = {
-      data: {
-        getPackage: { packageName: name, namespace: "ajar", versions: [{ version, isArchived: false, v2: pirita, v3: pirita }] },
-        // The SDK refuses an answer without it.
-        info: { defaultFrontend: "https://wasmer.io/" },
-      },
-    };
+    for (const as of [{ name: `ajar/${name}`, version }, STANDS_FOR[name]]) {
+      if (!as) continue;
+      const [namespace, packageName] = as.name.split("/");
+      own.answers[as.name] = {
+        data: {
+          getPackage: { packageName, namespace, versions: [{ version: as.version, isArchived: false, v2: pirita, v3: pirita }] },
+          // The SDK refuses an answer without it.
+          info: { defaultFrontend: "https://wasmer.io/" },
+        },
+      };
+    }
     for (const [from, to] of Object.entries(own.files)) {
       if (new RegExp(`^/packages/ajar-${name}-[0-9a-f]{16}\\.`).test(to)) delete own.files[from];
     }

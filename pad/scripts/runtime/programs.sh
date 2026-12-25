@@ -3,10 +3,10 @@
 # in a container: target/runtime/programs/<name>.wasm, and beside each the
 # files it needs, in <name>/.
 #
-#   pad/scripts/runtime/programs.sh [name...]      all of them, or make, git, vim, less, perl
+#   pad/scripts/runtime/programs.sh [name...]      all of them, or those named
 #
 # Downloads about 60 MB the first time, kept in target/runtime/sources.
-# build-programs.mjs packs what this makes.
+# pack.mjs packs what this makes; build.sh runs both.
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
 . "$HERE/programs.env"

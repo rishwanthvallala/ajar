@@ -173,6 +173,10 @@ build_zsh() {
   terminal
   unpack zsh
   cd /work/zsh
+  # A function called through a pointer must have the pointer's type, or the
+  # program ends there; these take less than they are given.
+  sed -i -E 's/\(Hookfn\) (accept_last|invalidate_list)\)/\1_hook)/; s/^static struct builtin bintab\[\] = \{$/static int accept_last_hook(Hookdef h, void *d) { return accept_last(); }\nstatic int invalidate_list_hook(Hookdef h, void *d) { return invalidate_list(); }\n&/' Src/Zle/complete.c
+  sed -i -E 's/\(TableFunc\) shempty/shempty_table/; s/\(AddNodeFunc\) shempty/shempty_add/; s/\(RemoveNodeFunc\) shempty/shempty_remove/; s/\(FreeNodeFunc\) shempty/shempty_free/; s|^/\* Empty dummy function for special hash parameters\. \*/$|&\nstatic void shempty_table(HashTable t) {}\nstatic void shempty_add(HashTable t, char *n, void *d) {}\nstatic HashNode shempty_remove(HashTable t, const char *n) { return NULL; }\nstatic void shempty_free(HashNode n) {}|' Src/params.c
   # Which locks its history only if told to, and is then told it cannot be.
   FLAGS="$FLAGS -DF_RDLCK=0 -DF_WRLCK=1 -DF_UNLCK=2 -DF_SETLK=6 -DF_SETLKW=7" INCLUDE=-I/work/tinfo/include SEARCH=-L/work/tinfo/lib logged conf.log configure --disable-dynamic --disable-gdbm --disable-cap \
     --disable-pcre --enable-multibyte --with-term-lib=tinfow --enable-etcdir=/etc --enable-fndir=/usr/share/zsh/5.9/functions \

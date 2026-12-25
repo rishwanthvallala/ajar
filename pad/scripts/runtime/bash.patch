@@ -130,15 +130,16 @@ index e4b26ca..d2b20c0 100644
    /* Use eaccess(2) if we have it to take things like ACLs and other
       file access mechanisms into account.  eaccess uses the effective
 diff --git a/jobs.c b/jobs.c
-index 96d91d3..b98421d 100644
+index 96d91d3..883bc1c 100644
 --- a/jobs.c
 +++ b/jobs.c
-@@ -317,6 +317,21 @@ static int statsize;
+@@ -317,6 +317,22 @@ static int statsize;
  static int sigchld;
  static int queue_sigchld;
  
-+/* The engine sends no SIGCHLD, so what the handler for it would have found is
-+   looked for: before a prompt, and before the jobs are listed. */
++/* SIGCHLD is heard at the next system call, which may be the wait for a line,
++   so what its handler would find is looked for before a prompt, and before the
++   jobs are listed. */
 +static void
 +poll_children ()
 +{
@@ -155,7 +156,7 @@ index 96d91d3..b98421d 100644
  #define QUEUE_SIGCHLD(os)	(os) = sigchld, queue_sigchld++
  
  /* We set queue_sigchld around the call to waitchld to protect data structures
-@@ -2160,6 +2175,7 @@ list_running_jobs (
+@@ -2160,6 +2176,7 @@ list_running_jobs (
       int format
  )
  {
@@ -163,7 +164,7 @@ index 96d91d3..b98421d 100644
    cleanup_dead_jobs ();
    map_over_jobs (print_job, format, (int)JRUNNING);
  }
-@@ -2171,6 +2187,7 @@ list_all_jobs (
+@@ -2171,6 +2188,7 @@ list_all_jobs (
       int format
  )
  {
@@ -171,7 +172,7 @@ index 96d91d3..b98421d 100644
    cleanup_dead_jobs ();
    map_over_jobs (print_job, format, -1);
  }
-@@ -3436,6 +3453,8 @@ notify_and_cleanup ()
+@@ -3436,6 +3454,8 @@ notify_and_cleanup ()
    if (jobs_list_frozen)
      return;
  

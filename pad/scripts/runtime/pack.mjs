@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Put what was built into the pad: the engine, and bash, make, git, vim, less
-// and perl as a package each. Into pad/public/packages go
+// Put what was built into the pad: the engine, and bash and each program below
+// (PACKAGES) as a package. Into pad/public/packages go
 //
 //   ajar-engine-<hash>.tgz     the pkg/ folder of @wasmer/sdk, which the
 //                              pad's build unpacks and serves as its own
@@ -10,11 +10,11 @@
 // and into built.json which files those are: that is in git, and committing it
 // is what moves the pad to them (built.mjs).
 //
-//   node pad/scripts/runtime/pack.mjs [engine|bash|make|git|vim|less|perl...]
+//   node pad/scripts/runtime/pack.mjs [engine|bash|<program>...]
 //
-// build.sh runs it after building. The programs are fetched when a line first
-// names one (src/toolchains.ts); the registry has none that will do: its git is
-// 85 MB, and there is no make, vim, less or perl.
+// build.sh runs it after building. bash and procps are there from the start; the
+// others are fetched when a line first names one (src/toolchains.ts). The
+// registry has none that will do: its git is 85 MB, and the rest it lacks.
 //
 // Needs zstd and gzip, and Rust for webc-pack.
 

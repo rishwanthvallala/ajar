@@ -91,6 +91,7 @@ async function probe(c: Candidate): Promise<Result> {
       PACKAGES.jq,
       PACKAGES.gzip,
       PACKAGES.tar,
+      PACKAGES.procps,
       PACKAGES.quickjs,
     ];
     const drop = new Set<string>([c.name, ...(c.without ?? [])]);
