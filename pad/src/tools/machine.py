@@ -163,10 +163,28 @@ def cmd_killall(argv):
 
 def cmd_man(argv):
     """usage: man [SECTION] NAME
+       man -k WORD
 
-    There are no manuals here. This shows what NAME says of itself, given --help."""
+    Shows the manual page of NAME, or, for a command that has none, what it says of
+    itself given --help. -k lists the pages that say WORD of themselves."""
     import shutil
 
+    # The pages, and what formats them, come when a line first says `man`
+    # (toolchains.ts); this is before them on PATH for what has no page.
+    real = next((r for r in ("/usr/bin/man", "/bin/man") if os.path.exists(r)), None)
+    if real:
+        # PAGER is `cat` here, for the programs that would page without less.
+        pager = os.environ.get("PAGER")
+        os.environ.setdefault("MANPAGER", pager if pager and pager != "cat" else "less -s")
+        asked = subprocess.run([real, "-w", *argv], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if not asked.returncode or any(a.startswith("-") for a in argv):
+            sys.stdout.flush()
+            if sys.stdout.isatty():
+                os.execv(real, ["man", *argv])
+            # Bold is a letter printed twice, for a pager and not for a pipe.
+            told = subprocess.run([real, *argv], stdout=subprocess.PIPE)
+            sys.stdout.buffer.write(re.sub(".\b", "", told.stdout.decode(errors="replace"), flags=re.S).encode())
+            return told.returncode
     names = [a for a in argv if not a.startswith("-") and not re.fullmatch(r"[1-9][a-z]*", a)]
     if not names:
         raise Usage("What manual page do you want?", 1)
@@ -185,7 +203,7 @@ def cmd_man(argv):
         complain("man", f"no manual entry for {name}")
         return 16
     title = f"{name.upper()}(1)"
-    page = f"{title}\n\n".encode() + (text or built_in) + f"\n(No manuals in a pad: this is what `{name if text else 'help ' + name}{' --help' if text else ''}` says.)\n".encode()
+    page = f"{title}\n\n".encode() + (text or built_in) + f"\n(There is no manual page: this is what `{name if text else 'help ' + name}{' --help' if text else ''}` says.)\n".encode()
     if sys.stdout.isatty():
         # The pager a git here has; a page that fits is only printed.
         if len(page.splitlines()) >= os.get_terminal_size().lines and shutil.which("less"):

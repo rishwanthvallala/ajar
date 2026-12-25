@@ -14,7 +14,7 @@ import { LIB } from "./commands";
 import { RuntimeNotices, Shell } from "./shell";
 import { jsonBytes, mintName, type Pad, pick, pieces, plan, Store, StoreError, storedHash } from "./store";
 import { DOC_AWARENESS, DOC_NONE, DOC_UPDATE, DOC_WANT, docPayload, MAX_DOC_MESSAGE, Peers, readDoc, streamFor } from "./peers";
-import { commandsIn, neededBy, runnerFor, scriptsIn, TOOLCHAINS, recipesIn } from "./toolchains";
+import { commandsIn, interpretersIn, neededBy, runnerFor, scriptsIn, TOOLCHAINS, recipesIn } from "./toolchains";
 import { JavacBridge } from "./javac/bridge";
 import { decodeAnswer, decodeRequest, encodeAnswer, encodeRequest } from "./javac/protocol";
 import { seedFiles } from "./seed";
@@ -1120,15 +1120,22 @@ async function main() {
   const script = await timed(`python ${LIB}/box.py rev < /dev/null`);
   ok(`a boxed tool, warm, costs ${imported}ms; box.py run as a script, ${script}ms`);
 
-  // Werkzeug's reloader watches on a thread, which cannot start: Flask's
-  // debug mode runs without it, and says so. A stand-in for werkzeug.serving,
-  // where the real one comes from pip.
-  await rt.write("fake/werkzeug/__init__.py", "");
-  await rt.write("fake/werkzeug/serving.py", "def run_simple(hostname, port, application, use_reloader=False, **kw):\n    print('RELOADER', use_reloader, kw.get('use_debugger'))\n");
+  // Werkzeug's reloader starts the program again and gives it its socket by
+  // number, which this python had no way to: sitecustomize.py has. A file
+  // here, as this page has no network; user-check.mjs runs Flask.
+  await rt.write("fake/given.py", [
+    "import os, subprocess, sys, threading",
+    "if len(sys.argv) > 1:",
+    "    n = int(sys.argv[1]); os.lseek(n, 0, 0); print(os.read(n, 99).decode())",
+    "else:",
+    "    f = open('fake/given.txt', 'w+'); f.write('GIVEN 7411'); f.flush(); os.set_inheritable(f.fileno(), True)",
+    "    run = lambda **how: subprocess.run([sys.executable, __file__, str(f.fileno())], **how)",
+    "    t = threading.Thread(target=run, kwargs={'close_fds': False}); t.start(); t.join(); os.set_inheritable(f.fileno(), False); run(pass_fds=[f.fileno()])",
+    "",
+  ].join("\n"));
   printed = "";
-  await sh.run(`PYTHONPATH=fake:$PYTHONPATH python -c "from werkzeug.serving import run_simple; run_simple('127.0.0.1', 5000, None, use_reloader=True, use_debugger=True); run_simple('127.0.0.1', 5000, None, True)"`);
-  is((printed.match(/RELOADER False True/g) ?? []).length === 1 && /RELOADER False None/.test(printed), true, "Flask's debug mode runs without the reloader, given as a keyword or in its place");
-  is(/Reloader: off in the pad/.test(printed), true, "and says why, once a run");
+  await sh.run("python fake/given.py");
+  is(printed.trim(), "GIVEN 7411\nGIVEN 7411", "a program started from a thread is given a file by its number, one marked for it and one passed to it");
   printed = "";
   await sh.run("flask; echo NOCACHE=$PIP_NO_CACHE_DIR");
   is(/flask: not installed in this pad. pip install flask/.test(printed) && /NOCACHE=1/.test(printed), true, "`flask` with no Flask installed says how to get it, and pip keeps no cache");
@@ -1306,6 +1313,9 @@ async function main() {
     is(neededBy("ls -la; python x.py && clangs", none).length, 0, "and none for commands already here, or ones only like a language's");
     const go = TOOLCHAINS.find((t) => t.name === "Go")!;
     is(neededBy("go version", new Set([go.pkg])).length, 0, "nor one already fetched");
+    is(["git help commit", "git commit --help", "git help", "git --help"].map((line) => neededBy(line, none).some((t) => t.commands.includes("man"))).join(), "true,true,false,false", "git's help on a command fetches man, which it is shown with");
+    is(interpretersIn("printf '#!/usr/bin/env zsh\\necho a' > a; printf '#!/bin/bash -e\\n' > b; echo '#!/usr/bin/env -S node --x' > c; echo '#! no'").join(","), "zsh,bash,node,no", "what a script's first line has it run by, in a line that writes one too");
+    is(neededBy("zsh -c 'node a.js'", none).map((t) => t.name).join(","), "zsh,Node.js", "and what zsh is given to run is looked at as sh's is");
     is(runnerFor("src/main.c")?.line, "clang 'src/main.c' -o /tmp/a.out && /tmp/a.out", "Run compiles a C file and runs it");
     is(runnerFor("it's.go")?.line, "go run 'it'\\''s.go'", "a name with a quote in it is quoted");
     is(runnerFor("app.js")?.toolchain.name, "Node.js", "a .js file runs with node");

@@ -371,7 +371,8 @@ Asked for on 30 October. **Built on 25 December**, on the branch `pad-runtime`:
 git 2.51.2 from source, 2 MB, fetched when a line first names it. Commits,
 branches, merges, rebases, stashes, hooks and clones between folders work, `git
 log` pages, and a message is written in `nano`. It needs the pad's own runtime
-(`pad/scripts/runtime/README.md`). Two things wait on a decision:
+(`pad/scripts/runtime/README.md`). Two things wait on a decision, the first put
+off on 25 December:
 
 - **Where its history lives.** The pad never saves `.git`
   (`sync.ts`), and the sandbox is in memory, one per tab: as things stand,
@@ -396,7 +397,6 @@ exercises its capabilities.
 
 | | |
 |---|---|
-| `lua` | Does not start; even `lua -v` exits 45. The only published build |
 | `go` (fetched on first use) | Single files only: Go cannot open a relative path or learn its working directory, so `go.py` hands it absolute ones, and a module (`go mod init`, `go run .`) fails with `getwd: File name too long`. A Go program opening a file by a relative path fails too, and a binary `go build` makes runs once — the second exec is `Exec format error` — so `go run` is the way |
 | C++ (`clang++`, `g++`, `c++`, on first use) | Since 18 October clang 22 with wasi-sdk's libc++, a package of our own (`ajar/cxx`): the standard library and exceptions work. What it builds is a WASI program with no threads, and an exit status past a few dozen comes back as 79. Until then it was the registry's clang, on which `<iostream>` did not finish compiling in fifteen minutes and `<vector>` crashed it |
 | `repl`, Common Lisp (on first use) | Expressions and the REPL; a file passed to it crashes, exit 11 |

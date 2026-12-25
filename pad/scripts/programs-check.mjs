@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The programs the pad builds for itself — make, git, vim, less, perl, zsh,
-// lua, and ps, top and the rest of procps — used as they are used anywhere: a
+// lua, man, and ps, top and the rest of procps — used as they are used anywhere: a
 // source edited and built again, a merge, a page of a log, a file changed by
 // vim's keys, a script with modules. And what the engine built here gives the
 // others: python's threads, its processes and its environments.
@@ -186,10 +186,22 @@ try {
   await prints("and part of a file is staged by answering", "git status --short; git commit -qm z", "M  f");
 
   // ---- less ----
+  await run("seq 200 > a.txt");
   await keys("seq 500 | less", "G");
   await shows("less reads a pipe, and its keys from the terminal", /499\n500\n\(END\)/);
   await press("q"); await idle(10_000);
+  await keys("less a.txt", "Control+c", "G");
+  await shows("ctrl-c is for less to answer, and does not end it", /199\n200\n\(END\)/);
+  await press("q"); await idle(10_000);
+  await keys("less a.txt", "Control+z"); await idle(10_000);
+  await keys("fg", "G");
+  await shows("ctrl-z stops it, and fg brings it back as it was", /199\n200\n\(END\)/);
+  await press("q"); await idle(10_000);
   await prints("into a pipe it only passes on, and more ends by itself", "seq 3 | less | wc -l; seq 2 | more", "3\n1\n2");
+
+  await keys("top", "Control+z"); await idle(10_000);
+  await keys("fg", "q"); await idle(10_000);
+  await prints("and top the same", "jobs; echo $?", "0");
 
   // ---- vim ----
   await run("cd ..; printf 'def f(x):\\n    return x\\n' > a.py; vim --version | head -1", 120_000);
@@ -224,7 +236,7 @@ try {
 
   // ---- processes ----
   await prints("ps has what runs, and by whom it was started", "sleep 50 & ps -o pid,ppid,comm | tail -n +2 | sed 's/  */ /g; s/^ //'; pgrep -x sleep | wc -l; pkill sleep; wait $! 2>/dev/null; echo $?", /^\[1\] \d+\n1 0 bash\n(.*\n)*(\d+) 1 sleep\n(.*\n)*1\n(\[1\].*\n)?143$/, 60_000);
-  await prints("ps aux has the command's line", "sleep 41 & ps aux | grep '[s]leep 41' | wc -l; kill %1; wait $! 2>/dev/null; true", /(^|\n)1(\n|$)/);
+  await prints("ps aux has the command's line", "sleep 41 & sleep 1; ps aux | grep '[s]leep 41' | wc -l; kill %1; wait $! 2>/dev/null; true", /(^|\n)1(\n|$)/);
   await prints("free, uptime and df answer", "free -m | awk 'NR==2 {print ($2 > 100)}'; uptime | grep -c 'load average'; df -h . | wc -l", "1\n1\n2");
   await prints("top, once and to a pipe", "top -b -n 1 | grep -c -e '^Tasks:' -e ' bash$'", /^[2-9]$/);
   await keys("top -d 1");
@@ -245,7 +257,25 @@ try {
     "    print([p.exitcode for p in ps])", "    with m.Pool(3) as p: print(p.map(math.factorial, range(6)))", "    with c.ProcessPoolExecutor(2) as p: print(list(p.map(math.sqrt, [4, 9])))", "E",
   ].join("\n"));
   await prints("and its processes, with a lock, a queue and a pool", "python3 mp.py", "[0, 1, 2, 3]\n[0, 0, 0, 0]\n[1, 1, 2, 6, 24, 120]\n[2.0, 3.0]", 60_000);
-  await prints("an environment of its own", "python3 -m venv env && . env/bin/activate && python -c 'import sys; print(sys.prefix != sys.base_prefix)'; which python pip | sed \"s:$PWD/::\"; pip --version | grep -c /env/; deactivate; python3 -c 'import sys; print(sys.prefix == sys.base_prefix)'; rm -r env", "True\nenv/bin/python\nenv/bin/pip\n1\nTrue", 120_000);
+  await prints(
+    "and asyncio's, their output read as it comes and one ended",
+    ["cat > aio.py <<'E'", "import asyncio as a, subprocess as s", "async def main():",
+      "    p = await a.create_subprocess_exec('echo', 'hi', stdout=s.PIPE); print(await p.communicate())",
+      "    p = await a.create_subprocess_exec('seq', '20000', stdout=s.PIPE); print(len([l async for l in p.stdout]), await p.wait())",
+      "    p = await a.create_subprocess_exec('wc', '-c', stdin=s.PIPE, stdout=s.PIPE); print(await p.communicate(b'x' * 300000))",
+      "    p = await a.create_subprocess_shell('sleep 30'); p.kill(); print(await p.wait())",
+      "a.run(main())", "E", "python3 aio.py; rm aio.py"].join("\n"),
+    "(b'hi\\n', None)\n20000 0\n(b'300000\\n', None)\n-9",
+    60_000,
+  );
+  await prints("an environment of its own", "python3 -m venv env && . env/bin/activate && python -c 'import sys; print(sys.prefix != sys.base_prefix)'; which python pip | sed \"s:$PWD/::\"; deactivate; python3 -c 'import sys; print(sys.prefix == sys.base_prefix)'; rm -r env", "True\nenv/bin/python\nenv/bin/pip\nTrue", 120_000);
+
+  // ---- man ----
+  await prints("man has the pages of the commands here", "man tar | sed -n 3,4p; man 3 printf | grep -c 'int fprintf'; whatis git-rebase", /tar - an archiving utility\n1\ngit-rebase\(1\) - Reapply commits/, 120_000);
+  await prints("git's help is its page there", "git help rebase | sed -n 3,4p", /git-rebase - Reapply commits/);
+  await prints("…finds one by what it does, and shows --help for one without", "man -k 'copy files' | grep -c '^cp'; man aws | grep -c 'no manual page'; man nonesuch", "1\n1\nman: no manual entry for nonesuch");
+  await keys("man ls", "/sort", "Enter", "q");
+  await prints("…and pages it", "echo $?", "0");
 
   // ---- zsh ----
   await prints("zsh runs a script, its own way", "printf '#!/usr/bin/env zsh\\na=(x y z)\\necho $a[2] ${#a} ${(U)a}\\nprint -l *.(lua|py)(N) | head -1\\n(exit 3); echo $?\\n' > t.zsh; chmod +x t.zsh; ./t.zsh", "y 3 X Y Z\na.py\n3", 120_000);

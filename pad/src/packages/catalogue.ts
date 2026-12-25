@@ -774,7 +774,8 @@ export const CANDIDATES: Candidate[] = [
   },
   {
     // Does not start at all: even `lua -v` exits 45 with no output, and this
-    // is the only lua published. Kept so the day a working build appears is
+    // is the only lua published; the pad's is our own build
+    // (scripts/runtime/). Kept so the day a working one appears is
     // one run away.
     name: "syrusakbary/lua",
     gives: "lua — the only published build, and it does not run",

@@ -9,6 +9,10 @@
 # Cross-compiles for aarch64 Linux, builds the web client, copies both up,
 # and restarts the service. Idempotent: run it again for every deploy.
 #
+# `--runtime` only adds the pad's own runtime to the packages there, the files
+# pad/scripts/runtime/built.json names, for a push that names them to be
+# deployed by CI: nothing that is served changes.
+#
 # First time on a fresh box, run `./deploy/deploy.sh <host> --bootstrap` to
 # create the relay's user and folders first, with Caddy, for going back to; the
 # rest of the deploy installs nginx, the units and everything else.

@@ -13,7 +13,8 @@ them (`built.mjs`) where they were not made. "Changing it", below, is how to.
 - `programs.sh` builds `make`, `git`, `vim`, `less`, `perl`, `zsh`, `lua` and
   procps (`ps`, `top`, `free`, `uptime`, `pgrep`, `pkill`, `pidof`, `vmstat`),
   with the same C library; `programs.env` is where their sources are and what
-  they must hash to.
+  they must hash to. And `man`, which is mandoc, with the pages Debian 13 has
+  for the commands here, C's functions and git: `programs/manpages.py` chooses.
 - `build.sh` runs those three, or the parts it is given, and `pack.mjs`, which
   puts what they made into the pad and names it in `built.json`.
 - `pins.env` is what the engine, bash and the C library are built from. The Rust toolchain is not pinned:
@@ -30,7 +31,7 @@ All need podman, and write to `target/runtime/`.
    throw away a change that was not saved.
 2. **Build it:** `pad/scripts/runtime/build.sh`, or only a part, `build.sh
    engine` (4 minutes) or `build.sh zsh`. A change to the C library wants bash
-   and every program built again, 7 minutes.
+   and every program built again, 8 minutes.
 3. **Try it,** `npm run dev --workspace=ajar-pad`, and run the checks below.
 4. **Commit** the change with `built.json`, which the build wrote.
 5. **Send the files:** `./deploy/deploy.sh ajar-relay --runtime`. Nobody's pad
@@ -43,7 +44,7 @@ A program new to the pad also wants a line in `pack.mjs`, and one in
 `src/toolchains.ts`, or `src/runtime.ts` if every pad is to start with it.
 
 They go together. This bash asks the engine for things only `engine.patch`
-has (`proc_group_get`, `proc_group_set`, `tty_group_get`, `tty_group_set`), so
+has (`proc_group_get`, `proc_job_signals` and the like, `wasix_groups.h`), so
 it does not start in Wasmer's CLI, nor in the registry's SDK. The registry's
 bash does start in this engine.
 
@@ -56,6 +57,14 @@ Against wasmer `5bd2b7d3`, MIT:
   `kill %1`. What a terminal's keys send goes to the group in front, and all in
   the terminal is hung up when it closes, where it used to run on unseen,
   holding its port.
+- **A program that handles ctrl-z puts the terminal in order first.** The engine
+  stops a program itself, and did so at once; `less` came back from `fg` with
+  the terminal as the shell had it, waiting for Enter. This C library says which
+  of these signals a program handles or ignores (`proc_job_signals`).
+- **`less` leaves a signal handler with `longjmp`.** Ours unwinds the whole
+  stack, which cannot be done from inside a handler, and ctrl-c ended `less`. It
+  is built with the browser's own exceptions instead (`programs/longjmp.c`),
+  which the engine lets through. A program built so cannot `fork`; `less` spawns.
 - **Arguments and variables arrive whole**, line breaks and all. The older C
   library gives them to the engine as lines; the engine puts variables together
   again, and cannot arguments.
@@ -73,7 +82,17 @@ Against wasmer `5bd2b7d3`, MIT:
   singly and leaves the signals on, which the older C library does not pass on.
 - **`abort()` inside a handler ends the program.** The C library's default
   action is that call, and it came back to the same handler for ever.
-- **A forked child hears signals.** Its instance had no callback.
+- **A forked child hears signals**, from its first moment. Its instance had no
+  callback, and then the signal a parent sent at once (`sleep 9 & kill %1`) was
+  taken with the ones it must not inherit, and lost.
+- **A signal's default action is a death by that signal** for a program with
+  handlers of others, bash before its `exec` among them: the C library exits
+  with a code of its own that the engine reads as one. It was exit 127.
+- **`epoll` says what a pipe holds**, not only what arrives while it is asked:
+  what was there already, what a short read left, and that the last writer has
+  gone. asyncio waited for ever for the output of a program it had started.
+- **A script whose `#!` names a program that is not there** is that error, and
+  is not run by bash instead.
 - **`set +o vi` gives the usual keys back**, and does not turn line editing off:
   the page edits the line, and without it bash read the rest of a typed line from
   the keyboard. bash's repository keeps the C made from its `.def` files, and
@@ -116,7 +135,8 @@ Against wasmer `5bd2b7d3`, MIT:
   cancelled.
 - A handler that returns cuts Python's `time.sleep` short. That library calls
   any interruption "not supported", so the engine says the sleep is over.
-- A program is not told of SIGCONT. The older library ends it for that.
+- A program with the older C library is not told of SIGCONT, nor of ctrl-z: it
+  is stopped and goes on. That library ends it for either.
 - Processes share no memory (`MAP_SHARED`, `shm_open`). `multiprocessing`'s
   locks are made of pipes for that (`src/tools/_padlocks.py`); its `Value`,
   `Array` and `Barrier` say they cannot be sent.
@@ -124,13 +144,14 @@ Against wasmer `5bd2b7d3`, MIT:
   `multiprocessing` start a python afresh.
 - A path relative to a folder a program has open as number 3 (`openat(3, …)`)
   starts from `/`: 3 is how the C library says the root. Nothing here does it.
+- A socket does not say what kind it is (`SO_TYPE`), so Python's
+  `socket.socket(fileno=n)` fails; `socket.fromfd`, which is told, works.
 - There are no file locks: `fcntl(F_SETLK)` is refused.
 - Perl's exit code for a module it cannot find is 44, not 2: it is an error
   number, and WASI has its own.
 - Files have no modes of their own: `chmod` and `umask` do nothing, and any file can be run.
 - Once in some 250 starts, on 24 December, a pad's page said "Atomics.wait
   cannot be called in this context" as it opened. Not seen again, nor explained.
-
 - Once, on 25 December, `vim` came back from `fg` in insert mode. Not seen again
   in 80 tries, on a busy machine too, nor explained.
 
@@ -149,4 +170,5 @@ GPL-2 and procps GPL-2 or later with an LGPL library, so the same goes for them:
 their sources are the archives in `programs.env`, and every change to them is in
 `programs-build.sh` and `programs/`. Perl is under the Artistic licence or the
 GPL, vim under its own, zsh under one like MIT's, lua and ncurses MIT, zlib its
-own.
+own, mandoc ISC. A manual page is under its program's licence, or for C's
+functions the one it states; their sources are the packages in `programs.env`.

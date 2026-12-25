@@ -190,7 +190,9 @@ sandbox served fine. Now `sitecustomize.py` gives socketserver's
 `ThreadingMixIn` the plain server's `process_request`, once socketserver is
 imported, so every server built on it — `http.server` and its
 `ThreadingHTTPServer` among them — answers its requests one after another on
-the thread that accepted them. `preview-check.mjs` serves a
+the thread that accepted them. Since 25 December the pad's own runtime starts
+threads (`pad/scripts/runtime/README.md`), and these servers answer several
+requests at once, as anywhere. `preview-check.mjs` serves a
 page with a stylesheet and a script through it, typed as `python3 -m
 http.server` and nothing more.
 
@@ -313,7 +315,7 @@ the tab and never in a file.
    often will not be, because most of the time "let me see my server" means
    your own browser.
 5. ~~**Whatever makes a multi-dependency install survive.**~~ **Done** on 28
-   September: pip's progress bar starts a thread, which this runtime cannot;
+   September: pip's progress bar starts a thread, which the runtime then could not;
    with `PIP_PROGRESS_BAR=off`, `pip install requests` finishes in about 6 s,
    and `pad/scripts/user-check.mjs` installs and imports it against the live site.
 

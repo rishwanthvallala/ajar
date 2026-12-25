@@ -144,6 +144,15 @@ export const TOOLCHAINS: readonly Toolchain[] = [
     mb: 0.2,
   },
   {
+    // Ours: mandoc, and Debian's pages for the commands here, for C's
+    // functions and for git. `man` itself is tools/machine.py, which runs this.
+    name: "man, with its pages",
+    pkg: "ajar/man@=1.14.6",
+    commands: ["man", "apropos", "whatis", "mandoc"],
+    with: ["less"],
+    mb: 6,
+  },
+  {
     name: "Lua",
     pkg: "ajar/lua@=5.4.7",
     commands: ["lua", "luac"],
@@ -317,7 +326,7 @@ function simpleCommands(line: string): string[][] {
   return out;
 }
 
-const SHELL = /^(.*\/)?(ba)?sh$/;
+const SHELL = /^(.*\/)?(ba|z)?sh$/;
 
 /**
  * The commands a line runs: the first word of each simple command in it. So
@@ -422,6 +431,13 @@ export function scriptsIn(line: string): string[] {
   return [...new Set(found)];
 }
 
+/** What the `#!` lines in a text have a script run by: zsh, of `#!/usr/bin/env zsh`. */
+export function interpretersIn(text: string): string[] {
+  return [...text.matchAll(/#![ \t]*([\w./+-]+)(?:[ \t]+(?:-S[ \t]+)?([\w./+-]+))?/g)]
+    .map(([, program = "", argument = ""]) => (program.endsWith("/env") ? argument : program).split("/").pop()!)
+    .filter(Boolean);
+}
+
 /** The toolchains a line needs that are not installed yet, in the order it names them. */
 export function neededBy(line: string, installed: ReadonlySet<string>): Toolchain[] {
   const needed: Toolchain[] = [];
@@ -432,6 +448,8 @@ export function neededBy(line: string, installed: ReadonlySet<string>): Toolchai
     t.with?.forEach(need);
   };
   for (const command of commandsIn(line)) need(command);
+  // `git help commit` and `git commit --help` are git's to answer, with `man`.
+  if (simpleCommands(line).some(([git, ...rest]) => git === "git" && (/^help .+/.test(rest.join(" ")) || rest.indexOf("--help") > 0))) need("man");
   return needed;
 }
 

@@ -6,8 +6,8 @@
  * every other command here from `sh -c`, `xargs`, `find -exec`, a program's
  * `subprocess` — `sort` among them, or worse, the runtime's own broken `sort`.
  * They were aliases because a script on PATH hung the bash of the time,
- * sharrattj/bash 1.0.18. wasmer/bash 1.0.25, here since September, runs one,
- * `#!` line and all, and so does a program that starts one.
+ * sharrattj/bash 1.0.18. The bash since, the registry's 1.0.25 and now our
+ * own, runs one, `#!` line and all, and so does a program that starts one.
  *
  * They live outside the folder, in /ajar, which shell.ts puts first on PATH: a
  * `grep -r` or a `tar` of the folder used to search and pack them too. Not in
@@ -171,7 +171,7 @@ const MISSING: readonly (readonly [string, string])[] = [
   ["lsof|dmesg|sysctl", "there is no such record here. `ps` and `top` show what is running"],
   ["ssh|scp|sftp|rsync|ping|telnet|nc|ncat|dig|nslookup|host|traceroute|ftp|ifconfig|ip|netstat|ss", "a pad has no network of its own. `curl` works for sites that answer web pages, and `pip` for packages"],
   ["apt|apt-get|yum|dnf|apk|brew|snap|dpkg", "nothing can be installed this way. `pip install` works, and C, C++, Go, Java, Node, PHP are fetched when first used"],
-  ["info|apropos|whatis", "no manuals here; most commands answer `--help`"],
+  ["info", "use `man`; most commands answer `--help` too"],
   ["npx", "not in the pad. `node FILE` runs a file"],
   ["cmake|ninja|meson", "not in the pad. `make` is, and a shell script does it too: `bash build.sh`"],
   ["docker|podman|kubectl|systemctl|service|crontab|at|screen|tmux|su", "not something a sandbox in a browser can run"],

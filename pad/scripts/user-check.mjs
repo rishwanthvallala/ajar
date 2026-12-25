@@ -288,8 +288,8 @@ try {
   expect("a save after Run leaves its result on the status line", (await status()) === "exited 4", await status());
   await context.unroute("**/api/pad/**");
   await clear();
-  await run("import threading\nthreading.Thread(target=print).start()\n", { ms: 15_000 });
-  expect("starting a thread is an error that says why, not a hang", await shows(/threads cannot start in the pad/), await tail(2));
+  await run("import threading\nt = threading.Thread(target=print, args=('from a thread',))\nt.start(); t.join()\nprint('and after')\n", { ms: 15_000 });
+  expect("a thread starts and ends", await shows(/from a thread\s+and after/), await tail(3));
 
   // ---- input ----
   section = "input";
@@ -1652,7 +1652,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     await typed(`AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE AWS_SECRET_ACCESS_KEY=notakey AWS_DEFAULT_REGION=us-east-1 python -c "import boto3; boto3.client('s3').list_buckets()" 2>&1 | grep -c 'CORS rule'`, 90_000);
     expect("and S3, which answers pages only bucket by bucket, says so", await shows(/(^|\n)1\s*(\n|$)/), await tail(4));
 
-    // Flask, as people write it: debug mode, whose reloader wants a thread,
+    // Flask, as people write it: debug mode, whose reloader starts it again,
     // and `flask run`, whose script pip puts where the shell does not look.
     await clear();
     const flaskIn = await typed("pip install flask", 150_000);
@@ -1661,11 +1661,11 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     await clear();
     await type("python flaskapp.py");
     const debugServes = await shows(/Running on http:\/\/127\.0\.0\.1:5050/, 60_000);
-    const reloaderSaid = await shows(/Reloader: off in the pad/);
+    const reloads = await shows(/Restarting with stat[\s\S]*Debugger PIN/, 30_000);
     const debugTail = await tail(5);
     await page.keyboard.press("Control+C");
     await idle(20_000);
-    expect("pip install flask, and app.run(debug=True) serves, without the reloader and saying so", flaskIn && debugServes && reloaderSaid, debugTail);
+    expect("pip install flask, and app.run(debug=True) serves, with its reloader, until ctrl-c", flaskIn && debugServes && reloads, debugTail);
     await clear();
     await type("flask --app flaskapp run --port 5051");
     const cliServes = await shows(/Running on http:\/\/127\.0\.0\.1:5051/, 60_000);

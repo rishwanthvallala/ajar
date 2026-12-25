@@ -23,6 +23,8 @@ module is imported, so a python that never uses it pays nothing for it:
   the means to make: it uses this one's, and installs into the environment.
 - A file given to a program it starts arrives there (`pass_fds`,
   `set_inheritable`), as Flask's reloader gives on its socket.
+- What os.execv and os.system start has the environment as os.environ has it
+  now, and ctrl-c is for what os.system started, not for the python too.
 - The clocks that say how long a program has worked are read as they are here:
   this python takes them for a thousand times less.
 
@@ -123,6 +125,31 @@ def _set_inheritable(fd, inheritable):
 
 
 os.set_inheritable = _set_inheritable
+
+
+def _execv(path, args):
+    # This python's own gives the program the variables it was started with
+    # itself, and nothing set in os.environ since.
+    os.execve(path, args, os.environ)
+
+
+def _system(command):
+    """os.system, whose shell is told nothing set in os.environ either."""
+    import signal
+    import subprocess
+    import threading
+
+    # ctrl-C while it runs is the command's to take, not the program's.
+    before = signal.signal(signal.SIGINT, lambda *_: None) if threading.current_thread() is threading.main_thread() else None
+    try:
+        code = subprocess.Popen(command, shell=True).wait()
+    finally:
+        if before is not None:
+            signal.signal(signal.SIGINT, before)
+    return -code if code < 0 else code << 8
+
+
+os.execv, os.system = _execv, _system
 
 
 @_when_imported("subprocess")

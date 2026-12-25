@@ -58,12 +58,16 @@ export async function add(name, ext, bytes, answer = {}) {
   }
   await put(PACKAGES + file, bytes);
   if (ext === "webc") await compress(PACKAGES + file);
-  const built = await list();
-  built[name] = { file, sha256: hash, size: bytes.length, ...answer };
-  await put(fileURLToPath(LIST), `${JSON.stringify(Object.fromEntries(Object.entries(built).sort()), null, 1)}\n`);
-  await answers(built);
+  // Several are added at once (pack.mjs), and these two files are of them all.
+  await (writing = writing.then(async () => {
+    const built = await list();
+    built[name] = { file, sha256: hash, size: bytes.length, ...answer };
+    await put(fileURLToPath(LIST), `${JSON.stringify(Object.fromEntries(Object.entries(built).sort()), null, 1)}\n`);
+    await answers(built);
+  }));
   return PACKAGES + file;
 }
+let writing = Promise.resolve();
 
 /**
  * Packages of the registry's that others there depend on, and ours answers for

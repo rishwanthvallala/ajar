@@ -207,7 +207,7 @@ shows plain text — Format still works. The button at the end of the top bar pi
 (follow the device), Light, or Dark. Both are remembered by your browser, not
 shared with the people you sent the link to.
 
-There are about 150 shell commands, and these are the ones people reach for:
+There are about 170 shell commands, and these are the ones people reach for:
 
 ```sh
 ls cat cp mv rm mkdir touch head tail wc sort uniq cut tr tee seq echo printf
@@ -216,9 +216,13 @@ tar gzip gunzip zip unzip bzip2 xz         archives
 sha256sum md5sum sha1sum hexdump xxd       checksums and bytes
 python3 pip qjs jq curl wget              scripting, data and fetching
 sqlite3 bc watch timeout file              and these
-git make perl less                         fetched when you first use them
+ps top free uptime pgrep pkill kill jobs   what is running, and stopping it
+git make perl lua zsh less man             fetched when you first use them
 nano vim                                   editors in the terminal
 ```
+
+`man tar` is tar's manual, `man 3 printf` the C function's, and `man -k WORD`
+finds a page; a command with no page of its own shows its `--help`.
 
 `awk` is The One True Awk — the awk on a Mac — with `system()`, pipes to and
 from commands, and `getline`. `sort`, `tail`, `diff`, `patch`, `find`, `xargs`
@@ -226,6 +230,12 @@ and the rest from `diff` on behave as GNU's do, checked against them; what one
 cannot do here it refuses by name rather than ignoring. `--help` after a
 command says what it takes. `tail -f` follows a file, looking once a second,
 until Ctrl-C.
+
+`ps`, `top` and `pkill` see the programs of their own terminal; another
+terminal's are not listed, nor is anything on your computer. `python -m venv
+env` makes an environment, `source env/bin/activate` enters it, and what pip
+installs then stays in it; an environment is not saved with the pad. `zsh`
+gives you a zsh, and runs a script that begins `#!/usr/bin/env zsh`.
 
 Pipes, globs, redirection, loops, functions and command substitution all work,
 because it is a real bash — and every command above works in a script as it
@@ -307,8 +317,8 @@ each the height of the screen.
 **Screen reader**, beside New terminal, lets a screen reader read what the
 terminals print. Your browser remembers it, as it does the theme.
 
-Programs that take over the whole screen work: `vim`, `less`, `nano`. There is
-no `top`. `python3` on its own gives you its prompt, and `nano` is below.
+Programs that take over the whole screen work: `vim`, `less`, `nano`, `top`.
+`python3` on its own gives you its prompt, and `nano` is below.
 
 ### Running a server
 
@@ -742,14 +752,18 @@ It is bash, on a sandbox that is not quite a computer. Not here, with what to
 do instead:
 
 - **`mkfifo`.** `<( … )` and `>( … )` are here, and `coproc`.
-- **Permissions.** `chmod` succeeds and changes nothing — any file can be run.
+- **Permissions.** `chmod` succeeds and changes nothing — a file here has no
+  owner to keep out, and any script can be run.
+- **`os.fork()` in Python.** `subprocess`, threads and `multiprocessing` are
+  here; `fork` itself is in bash, zsh, perl and C.
+- **`git clone`, `pull` and `push`** over the network. Between folders they work.
 - **A pipe, on a busy computer,** now and then finishes its work and never
   ends. Ctrl-C brings the prompt back and no file is lost. If it happens again,
   write to a file and read that: `sort big.txt > /tmp/s`, then `tail /tmp/s`.
 - **`pip install … | tail`** installs, and is not written down. An install goes
   into `requirements.txt` when it is a line of its own; joined with `;` or a
   pipe it does not, because the line's result is then `tail`'s, not pip's.
-- **`ssh`, `apt`, `docker`, `man`** are not here, and say so.
+- **`ssh`, `apt`, `docker`** are not here, and say so.
 
 ## If a command hangs
 

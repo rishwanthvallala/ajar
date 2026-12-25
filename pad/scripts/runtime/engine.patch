@@ -233,7 +233,7 @@ index 069837a..932c1dc 100644
          assert!(
              matches!(
 diff --git a/lib/virtual-fs/src/pipe.rs b/lib/virtual-fs/src/pipe.rs
-index 88c53ae..339451e 100644
+index 88c53ae..0f7cc47 100644
 --- a/lib/virtual-fs/src/pipe.rs
 +++ b/lib/virtual-fs/src/pipe.rs
 @@ -4,6 +4,7 @@ use std::sync::Arc;
@@ -254,7 +254,27 @@ index 88c53ae..339451e 100644
                  Poll::Ready(Some(a)) => a,
                  Poll::Ready(None) => return Poll::Ready(Ok(0)),
                  Poll::Pending => return Poll::Pending,
-@@ -152,6 +152,34 @@ struct PipeReceiver {
+@@ -143,6 +143,19 @@ impl PipeRx {
+         let mut rx = rx.lock().unwrap();
+         rx.interest_handler.take()
+     }
++
++    /// What a look at the pipe finds now, without taking anything from it or
++    /// waiting: something to read, or that all who could write are gone.
++    pub fn interest_now(&self) -> Option<InterestType> {
++        let rx = self.rx.as_ref()?.lock().unwrap();
++        if rx.buffer.as_ref().is_some_and(|b| !b.is_empty()) || !rx.chan.is_empty() {
++            Some(InterestType::Readable)
++        } else if rx.chan.is_closed() {
++            Some(InterestType::Closed)
++        } else {
++            None
++        }
++    }
+ }
+ 
+ #[derive(Debug)]
+@@ -152,6 +165,34 @@ struct PipeReceiver {
      chan: mpsc::UnboundedReceiver<Vec<u8>>,
      buffer: Option<Bytes>,
      interest_handler: Option<Box<dyn InterestHandler>>,
@@ -289,7 +309,7 @@ index 88c53ae..339451e 100644
  }
  
  impl Pipe {
-@@ -162,6 +190,7 @@ impl Pipe {
+@@ -162,6 +203,7 @@ impl Pipe {
              chan: rx,
              buffer: None,
              interest_handler: None,
@@ -297,7 +317,47 @@ index 88c53ae..339451e 100644
          }));
          Pipe {
              send: PipeTx {
-@@ -471,7 +500,7 @@ impl AsyncRead for PipeRx {
+@@ -205,6 +247,11 @@ impl Pipe {
+     pub fn remove_interest_handler(&self) -> Option<Box<dyn InterestHandler>> {
+         self.recv.remove_interest_handler()
+     }
++
++    /// See [`PipeRx::interest_now`].
++    pub fn interest_now(&self) -> Option<InterestType> {
++        self.recv.interest_now()
++    }
+ }
+ 
+ impl Default for Pipe {
+@@ -213,9 +260,26 @@ impl Default for Pipe {
+     }
+ }
+ 
++/// The last writer to go is told to whoever watches the other end.
++impl Drop for PipeTx {
++    fn drop(&mut self) {
++        self.close();
++    }
++}
++
+ impl PipeTx {
+     pub fn close(&mut self) {
+-        _ = self.tx.take();
++        if self.tx.take().is_none() {
++            return;
++        }
++        if let Some(rx_end) = self.rx_end.upgrade() {
++            let mut guard = rx_end.lock().unwrap();
++            if guard.chan.is_closed()
++                && let Some(interest_handler) = guard.interest_handler.as_mut()
++            {
++                interest_handler.push_interest(InterestType::Closed);
++            }
++        }
+     }
+ 
+     pub fn poll_write_ready(self: Pin<&mut Self>) -> Poll<io::Result<usize>> {
+@@ -471,7 +535,7 @@ impl AsyncRead for PipeRx {
                  return Poll::Ready(Ok(()));
              }
  
@@ -307,7 +367,7 @@ index 88c53ae..339451e 100644
                  Poll::Ready(None) => return Poll::Ready(Ok(())),
                  Poll::Pending => return Poll::Pending,
 diff --git a/lib/wasi-types/src/wasi/wasix_manual.rs b/lib/wasi-types/src/wasi/wasix_manual.rs
-index c91eaae..09f90c2 100644
+index c91eaae..a518964 100644
 --- a/lib/wasi-types/src/wasi/wasix_manual.rs
 +++ b/lib/wasi-types/src/wasi/wasix_manual.rs
 @@ -212,7 +212,7 @@ unsafe impl ValueType for StackSnapshot {
@@ -319,11 +379,14 @@ index c91eaae..09f90c2 100644
      pub exit_signal: ErrnoSignal,
      pub stopped: Signal,
  }
-@@ -278,8 +278,36 @@ unsafe impl<M: MemorySize> ValueType for ThreadStart<M> {
+@@ -278,8 +278,39 @@ unsafe impl<M: MemorySize> ValueType for ThreadStart<M> {
  pub struct ExitCode(u16);
  
  impl ExitCode {
 +    const KILLED: u16 = 0x8000;
++    /// What a C library exits with, and the signal, when the signal's default
++    /// action is to end the program: "KIL" and the number
++    const KILLED_BY: i32 = 0x4b494c00;
 +
 +    /// The code of a program ended by a signal
 +    pub fn killed(signal: Signal) -> Self {
@@ -357,7 +420,7 @@ index c91eaae..09f90c2 100644
      }
  
      pub fn is_success(&self) -> bool {
-@@ -288,7 +316,7 @@ impl ExitCode {
+@@ -288,7 +319,7 @@ impl ExitCode {
  }
  impl core::fmt::Debug for ExitCode {
      fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -366,7 +429,30 @@ index c91eaae..09f90c2 100644
      }
  }
  impl core::fmt::Display for ExitCode {
-@@ -333,13 +361,13 @@ impl From<u16> for ExitCode {
+@@ -305,7 +336,12 @@ unsafe impl wasmer::FromToNativeWasmType for ExitCode {
+     }
+ 
+     fn from_native(n: Self::Native) -> Self {
+-        n.into()
++        match Signal::try_from((n & 0x7f) as u8) {
++            Ok(signal) if n & !0x7f == Self::KILLED_BY && signal != Signal::Signone => {
++                Self::killed(signal)
++            }
++            _ => n.into(),
++        }
+     }
+ 
+     fn is_from_store(&self, _store: &impl wasmer::AsStoreRef) -> bool {
+@@ -321,7 +357,7 @@ impl From<Errno> for ExitCode {
+ 
+ impl From<i32> for ExitCode {
+     fn from(val: i32) -> Self {
+-        Self((val % 256) as u16)
++        Self(val.rem_euclid(256) as u16)
+     }
+ }
+ 
+@@ -333,13 +369,13 @@ impl From<u16> for ExitCode {
  
  impl From<ExitCode> for Errno {
      fn from(code: ExitCode) -> Self {
@@ -1165,33 +1251,87 @@ index 0000000..2ab0565
 +    }
 +}
 diff --git a/lib/wasix/src/lib.rs b/lib/wasix/src/lib.rs
-index a4df279..9dab46d 100644
+index a4df279..4d70eca 100644
 --- a/lib/wasix/src/lib.rs
 +++ b/lib/wasix/src/lib.rs
-@@ -590,6 +590,11 @@ fn wasix_exports_32(mut store: &mut impl AsStoreMut, env: &FunctionEnv<WasiEnv>)
+@@ -590,6 +590,12 @@ fn wasix_exports_32(mut store: &mut impl AsStoreMut, env: &FunctionEnv<WasiEnv>)
          "proc_spawn3" => Function::new_typed_with_env(&mut store, env, proc_spawn3::<Memory32>),
          "proc_id" => Function::new_typed_with_env(&mut store, env, proc_id::<Memory32>),
          "proc_parent" => Function::new_typed_with_env(&mut store, env, proc_parent::<Memory32>),
 +        "proc_group_get" => Function::new_typed_with_env(&mut store, env, proc_group_get::<Memory32>),
 +        "proc_times" => Function::new_typed_with_env(&mut store, env, proc_times::<Memory32>),
 +        "proc_group_set" => Function::new_typed_with_env(&mut store, env, proc_group_set),
++        "proc_job_signals" => Function::new_typed_with_env(&mut store, env, proc_job_signals),
 +        "tty_group_get" => Function::new_typed_with_env(&mut store, env, tty_group_get::<Memory32>),
 +        "tty_group_set" => Function::new_typed_with_env(&mut store, env, tty_group_set),
          "random_get" => Function::new_typed_with_env(&mut store, env, random_get::<Memory32>),
          "tty_get" => Function::new_typed_with_env(&mut store, env, tty_get::<Memory32>),
          "tty_set" => Function::new_typed_with_env(&mut store, env, tty_set::<Memory32>),
-@@ -740,6 +745,11 @@ fn wasix_exports_64(mut store: &mut impl AsStoreMut, env: &FunctionEnv<WasiEnv>)
+@@ -740,6 +746,12 @@ fn wasix_exports_64(mut store: &mut impl AsStoreMut, env: &FunctionEnv<WasiEnv>)
          "proc_spawn3" => Function::new_typed_with_env(&mut store, env, proc_spawn3::<Memory64>),
          "proc_id" => Function::new_typed_with_env(&mut store, env, proc_id::<Memory64>),
          "proc_parent" => Function::new_typed_with_env(&mut store, env, proc_parent::<Memory64>),
 +        "proc_group_get" => Function::new_typed_with_env(&mut store, env, proc_group_get::<Memory64>),
 +        "proc_times" => Function::new_typed_with_env(&mut store, env, proc_times::<Memory64>),
 +        "proc_group_set" => Function::new_typed_with_env(&mut store, env, proc_group_set),
++        "proc_job_signals" => Function::new_typed_with_env(&mut store, env, proc_job_signals),
 +        "tty_group_get" => Function::new_typed_with_env(&mut store, env, tty_group_get::<Memory64>),
 +        "tty_group_set" => Function::new_typed_with_env(&mut store, env, tty_group_set),
          "random_get" => Function::new_typed_with_env(&mut store, env, random_get::<Memory64>),
          "tty_get" => Function::new_typed_with_env(&mut store, env, tty_get::<Memory64>),
          "tty_set" => Function::new_typed_with_env(&mut store, env, tty_set::<Memory64>),
+diff --git a/lib/wasix/src/os/epoll/mod.rs b/lib/wasix/src/os/epoll/mod.rs
+index c74c29f..6c45595 100644
+--- a/lib/wasix/src/os/epoll/mod.rs
++++ b/lib/wasix/src/os/epoll/mod.rs
+@@ -235,6 +235,47 @@ impl EpollState {
+         self.ready.items.lock().unwrap().pop_front()
+     }
+ 
++    /// What the watched pipes hold now, for the subscriptions that did not
++    /// ask to hear only of changes (EPOLLET): bytes left by a short read, or
++    /// a writer that has gone, are reported until they are dealt with.
++    pub(crate) fn look_at_pipes(&self) {
++        let all: Vec<_> = self
++            .subscriptions
++            .lock()
++            .unwrap()
++            .iter()
++            .map(|(fd, sub_state)| (*fd, sub_state.clone()))
++            .collect();
++        for (fd, sub_state) in all {
++            if !sub_state.fd_meta().events().contains(EpollType::EPOLLET) {
++                self.look_at_pipe(fd, &sub_state);
++            }
++        }
++    }
++
++    pub(crate) fn look_at_pipe(&self, fd: WasiFd, sub_state: &EpollSubState) {
++        let mut bits = 0;
++        for join in sub_state.joins.lock().unwrap().iter() {
++            let found = match &join.fd_guard.mode {
++                InodeValFilePollGuardMode::PipeRx { rx } => rx.read().unwrap().interest_now(),
++                InodeValFilePollGuardMode::DuplexPipe { pipe } => {
++                    pipe.read().unwrap().interest_now()
++                }
++                _ => None,
++            };
++            bits |= found.map_or(0, interest_to_pending_bit);
++        }
++        if !sub_state.fd_meta().events().contains(EpollType::EPOLLIN) {
++            bits &= !READABLE_BIT;
++        }
++        if bits != 0 {
++            sub_state.readiness.set_pending(bits);
++            if sub_state.readiness.mark_enqueued() {
++                self.enqueue_ready(fd, sub_state.readiness.generation());
++            }
++        }
++    }
++
+     /// Waits until a producer enqueues readiness and notifies.
+     pub async fn wait(&self) {
+         self.ready.notify.notified().await;
 diff --git a/lib/wasix/src/os/task/control_plane.rs b/lib/wasix/src/os/task/control_plane.rs
 index 18e8ada..0c2a7b6 100644
 --- a/lib/wasix/src/os/task/control_plane.rs
@@ -1245,7 +1385,7 @@ index 18e8ada..0c2a7b6 100644
      pub fn get_process(&self, pid: WasiProcessId) -> Option<WasiProcess> {
          self.state
 diff --git a/lib/wasix/src/os/task/process.rs b/lib/wasix/src/os/task/process.rs
-index d2b5349..0b65e68 100644
+index d2b5349..1bc6c4b 100644
 --- a/lib/wasix/src/os/task/process.rs
 +++ b/lib/wasix/src/os/task/process.rs
 @@ -10,7 +10,7 @@ use std::{
@@ -1320,7 +1460,7 @@ index d2b5349..0b65e68 100644
  }
  
  /// Represents a freeze of all threads to perform some action
-@@ -157,6 +206,22 @@ impl Into<Range<u64>> for MemorySnapshotRegion {
+@@ -157,6 +206,24 @@ impl Into<Range<u64>> for MemorySnapshotRegion {
  pub struct WasiProcessInner {
      /// Unique ID of this process
      pub pid: WasiProcessId,
@@ -1335,15 +1475,17 @@ index d2b5349..0b65e68 100644
 +    pub(crate) worked: u64,
 +    pub(crate) children_worked: u64,
 +    pub(crate) session: Arc<WasiSession>,
-+    /// The signal that stopped it, while it is stopped, and whether its
-+    /// parent has been told
 +    /// See `set_signals_when_raw`
 +    pub(crate) signals_when_raw: bool,
++    /// See `JobSignals`
++    pub(crate) job_signals: JobSignals,
++    /// The signal that stopped it, while it is stopped, and whether its
++    /// parent has been told
 +    pub(crate) stopped: Option<(Signal, bool)>,
      /// Number of threads waiting for children to exit
      pub(crate) waiting: Arc<AtomicU32>,
      /// The threads that make up this process
-@@ -429,9 +494,18 @@ impl WasiProcess {
+@@ -429,9 +496,19 @@ impl WasiProcess {
          let max_cpu_cool_off_time = Duration::from_millis(500);
  
          let waiting = Arc::new(AtomicU32::new(0));
@@ -1359,10 +1501,11 @@ index d2b5349..0b65e68 100644
 +                session,
 +                stopped: None,
 +                signals_when_raw: false,
++                job_signals: JobSignals::default(),
                  threads: Default::default(),
                  thread_count: Default::default(),
                  signal_intervals: Default::default(),
-@@ -477,9 +551,36 @@ impl WasiProcess {
+@@ -477,9 +554,36 @@ impl WasiProcess {
              ),
              waiting,
              cpu_run_tokens: Arc::new(AtomicU32::new(0)),
@@ -1399,7 +1542,7 @@ index d2b5349..0b65e68 100644
      /// Tries to start the cleanup process, returns true if this is the first
      /// thread to start the cleanup.
      pub fn try_start_cleanup(&self) -> bool {
-@@ -494,6 +595,102 @@ impl WasiProcess {
+@@ -494,6 +598,102 @@ impl WasiProcess {
  
      pub(super) fn set_pid(&mut self, pid: WasiProcessId) {
          self.pid = pid;
@@ -1502,7 +1645,7 @@ index d2b5349..0b65e68 100644
      }
  
      /// Gets the process ID of this process
-@@ -503,12 +700,7 @@ impl WasiProcess {
+@@ -503,12 +703,7 @@ impl WasiProcess {
  
      /// Gets the process ID of the parent process
      pub fn ppid(&self) -> WasiProcessId {
@@ -1516,7 +1659,7 @@ index d2b5349..0b65e68 100644
      }
  
      /// Gains access to the process internals
-@@ -603,7 +795,7 @@ impl WasiProcess {
+@@ -603,7 +798,7 @@ impl WasiProcess {
  
          if let Some(thread) = inner.threads.get(&tid) {
              if signal == Signal::Sigkill {
@@ -1525,7 +1668,7 @@ index d2b5349..0b65e68 100644
                  thread.signal(Signal::Sigwakeup);
              } else {
                  thread.signal(signal);
-@@ -782,18 +974,25 @@ impl WasiProcess {
+@@ -782,18 +977,25 @@ impl WasiProcess {
              Some(a) => a,
          };
  
@@ -1553,7 +1696,7 @@ index d2b5349..0b65e68 100644
      /// Returns the number of active threads for this process
      pub fn active_threads(&self) -> u32 {
          let inner = self.inner.0.lock().unwrap();
-@@ -843,6 +1042,7 @@ impl WasiProcess {
+@@ -843,6 +1045,7 @@ impl WasiProcess {
              return Ok(None);
          };
          let child = inner.children.remove(index);
@@ -1561,7 +1704,7 @@ index d2b5349..0b65e68 100644
          Ok(Some((child.pid, result)))
      }
  
-@@ -854,7 +1054,71 @@ impl WasiProcess {
+@@ -854,7 +1057,71 @@ impl WasiProcess {
          })
      }
  
@@ -1633,7 +1776,7 @@ index d2b5349..0b65e68 100644
      pub(crate) async fn join_child(
          &self,
          pid: WasiProcessId,
-@@ -973,6 +1237,53 @@ fn signal_process_internal(
+@@ -973,6 +1240,62 @@ fn signal_process_internal(
          };
      }
  
@@ -1657,7 +1800,15 @@ index d2b5349..0b65e68 100644
 +    // What stops a program is done here, not by it: the C library's default for
 +    // these is to end. One in the shell's own group, which has nothing to start
 +    // it again, is not stopped from the keyboard, as a shell ignores that.
-+    if is_stop(signal) {
++    //
++    // A program that handles it is told instead, and stops itself when it has
++    // put the terminal in order; one that ignores it goes on.
++    let bit = 1u32.checked_shl(signal as u32).unwrap_or(0);
++    if signal != Signal::Sigstop && guard.job_signals.ignored & bit != 0 {
++        return;
++    }
++    let handled = guard.job_signals.handled & bit != 0;
++    if is_stop(signal) && (signal == Signal::Sigstop || !handled) {
 +        let shells_own = guard.ppid == 0 || guard.group == guard.session.leader.load(Ordering::SeqCst);
 +        if signal != Signal::Sigstop && shells_own {
 +            return;
@@ -1678,16 +1829,17 @@ index d2b5349..0b65e68 100644
 +        guard.session.changed.notify_waiters();
 +    }
 +
-+    // Nor is the program told of it: programs built with the older C library
-+    // ended there, as they do for a signal it has no default for.
-+    if signal == Signal::Sigcont {
++    // Nor is the program told of it, unless it said it handles it: programs
++    // built with the older C library ended there, as they do for a signal it has
++    // no default for.
++    if signal == Signal::Sigcont && !handled {
 +        return;
 +    }
 +
      // Check if there are subprocesses that will receive this signal
      // instead of this process
      if route_to_waited_child && guard.waiting.load(Ordering::Acquire) > 0 {
-@@ -994,7 +1305,7 @@ fn signal_process_internal(
+@@ -994,7 +1317,7 @@ fn signal_process_internal(
      if signal == Signal::Sigkill {
          wake_atomic_waiters(&guard, signal);
          for thread in guard.threads.values() {
@@ -1696,10 +1848,19 @@ index d2b5349..0b65e68 100644
              thread.signal(Signal::Sigwakeup);
          }
          return;
-@@ -1007,6 +1318,13 @@ fn signal_process_internal(
+@@ -1007,6 +1330,22 @@ fn signal_process_internal(
      }
  }
  
++/// What a program does with SIGCONT and the signals that stop one, a bit for
++/// each. The engine has to know, as stopping is done here and not in the
++/// program; only a C library that says so (`proc_job_signals`) is told of them.
++#[derive(Debug, Clone, Copy, Default)]
++pub(crate) struct JobSignals {
++    pub handled: u32,
++    pub ignored: u32,
++}
++
 +pub(crate) fn is_stop(signal: Signal) -> bool {
 +    matches!(
 +        signal,
@@ -1710,7 +1871,7 @@ index d2b5349..0b65e68 100644
  fn wake_atomic_waiters(process: &WasiProcessInner, signal: Signal) {
      let Some(memory) = &process.memory else {
          return;
-@@ -1058,6 +1376,17 @@ impl SignalHandlerAbi for WasiProcess {
+@@ -1058,6 +1397,17 @@ impl SignalHandlerAbi for WasiProcess {
              Err(SignalDeliveryError)
          }
      }
@@ -1810,7 +1971,7 @@ index d503817..1719165 100644
          self.watch_tx.borrow().clone()
      }
 diff --git a/lib/wasix/src/os/task/thread.rs b/lib/wasix/src/os/task/thread.rs
-index 0185b55..c861f34 100644
+index 0185b55..eea7605 100644
 --- a/lib/wasix/src/os/task/thread.rs
 +++ b/lib/wasix/src/os/task/thread.rs
 @@ -4,13 +4,13 @@ use super::{
@@ -2024,12 +2185,13 @@ index 0185b55..c861f34 100644
      /// Marks the thread as finished (which will cause anyone that
      /// joined on it to wake up)
      pub fn set_status_finished(&self, res: Result<ExitCode, WasiRuntimeError>) {
-@@ -367,6 +483,37 @@ impl WasiThread {
+@@ -367,6 +483,42 @@ impl WasiThread {
          false
      }
  
-+    /// The signals that end a wait with EINTR
-+    pub(crate) const INTERRUPTS: [Signal; 7] = [
++    /// The signals that end a wait with EINTR. The last four come to a thread
++    /// only if its program handles them (`JobSignals`).
++    pub(crate) const INTERRUPTS: [Signal; 11] = [
 +        Signal::Sighup,
 +        Signal::Sigint,
 +        Signal::Sigquit,
@@ -2037,6 +2199,10 @@ index 0185b55..c861f34 100644
 +        Signal::Sigusr2,
 +        Signal::Sigalrm,
 +        Signal::Sigterm,
++        Signal::Sigtstp,
++        Signal::Sigttin,
++        Signal::Sigttou,
++        Signal::Sigcont,
 +    ];
 +
 +    /// Resolves when there is a signal for a waiting read to stop for: one of
@@ -2062,7 +2228,7 @@ index 0185b55..c861f34 100644
      /// Waits for a signal to arrive
      pub async fn wait_for_signal(&self) {
          // This poller will process any signals when the main working function is idle
-@@ -597,6 +744,7 @@ impl Drop for WasiThreadHandleProtected {
+@@ -597,6 +749,7 @@ impl Drop for WasiThreadHandleProtected {
          if let Some(inner) = Weak::upgrade(&self.inner) {
              let mut inner = inner.0.lock().unwrap();
              if let Some(ctrl) = inner.threads.remove(&id) {
@@ -3152,6 +3318,38 @@ index fec04de..e18f908 100644
      WasiEnv::do_pending_operations(&mut ctx)?;
  
      Ok(Errno::Success)
+diff --git a/lib/wasix/src/syscalls/wasix/epoll_ctl.rs b/lib/wasix/src/syscalls/wasix/epoll_ctl.rs
+index 14cf332..4f27cc3 100644
+--- a/lib/wasix/src/syscalls/wasix/epoll_ctl.rs
++++ b/lib/wasix/src/syscalls/wasix/epoll_ctl.rs
+@@ -93,6 +93,7 @@ pub(crate) fn epoll_ctl_internal(
+                         Ok(fd_guard) => {
+                             if let Some(fd_guard) = fd_guard {
+                                 sub_state.add_join(fd_guard);
++                                state.look_at_pipe(fd, &sub_state);
+                             }
+                             Ok(())
+                         }
+@@ -124,6 +125,7 @@ pub(crate) fn epoll_ctl_internal(
+                         Ok(fd_guard) => {
+                             if let Some(fd_guard) = fd_guard {
+                                 sub_state.add_join(fd_guard);
++                                state.look_at_pipe(fd, &sub_state);
+                             }
+                             Ok(())
+                         }
+diff --git a/lib/wasix/src/syscalls/wasix/epoll_wait.rs b/lib/wasix/src/syscalls/wasix/epoll_wait.rs
+index d1b56a3..fe2c4dd 100644
+--- a/lib/wasix/src/syscalls/wasix/epoll_wait.rs
++++ b/lib/wasix/src/syscalls/wasix/epoll_wait.rs
+@@ -53,6 +53,7 @@ pub fn epoll_wait<M: MemorySize + 'static>(
+         async move {
+             // Loop until some events of interest are returned
+             loop {
++                epoll_state.look_at_pipes();
+                 let ret = drain_ready_events(&epoll_state, maxevents);
+                 if !ret.is_empty() {
+                     return Ok(ret);
 diff --git a/lib/wasix/src/syscalls/wasix/mod.rs b/lib/wasix/src/syscalls/wasix/mod.rs
 index 30aa2f7..084b5d8 100644
 --- a/lib/wasix/src/syscalls/wasix/mod.rs
@@ -3236,10 +3434,24 @@ index 39fad1f..773ca01 100644
          None
      };
 diff --git a/lib/wasix/src/syscalls/wasix/proc_exec4.rs b/lib/wasix/src/syscalls/wasix/proc_exec4.rs
-index e8a5d75..6f135fe 100644
+index e8a5d75..162373e 100644
 --- a/lib/wasix/src/syscalls/wasix/proc_exec4.rs
 +++ b/lib/wasix/src/syscalls/wasix/proc_exec4.rs
-@@ -270,6 +270,12 @@ pub(crate) fn proc_exec4_impl<M: MemorySize>(
+@@ -203,7 +203,12 @@ pub(crate) fn proc_exec4_impl<M: MemorySize>(
+ 
+                                 debug!(%child_pid, "process failed with (err={})", err_exit_code);
+ 
+-                                Err(Errno::Noexec)
++                                Err(match err {
++                                    SpawnError::BinaryNotFound { binary } if binary != *name => {
++                                        Errno::Noent
++                                    }
++                                    _ => Errno::Noexec,
++                                })
+                             }
+                         }
+                     })
+@@ -270,6 +275,13 @@ pub(crate) fn proc_exec4_impl<M: MemorySize>(
          let mut wasi_env = ctx.data().clone();
          _prepare_wasi(&mut wasi_env, Some(args), envs, None);
  
@@ -3248,11 +3460,12 @@ index e8a5d75..6f135fe 100644
 +            .state
 +            .signal_handler_registered
 +            .store(false, std::sync::atomic::Ordering::SeqCst);
++        wasi_env.process.lock().job_signals = Default::default();
 +
          // Get a reference to the runtime
          let bin_factory = ctx.data().bin_factory.clone();
          let tasks = wasi_env.tasks().clone();
-@@ -299,24 +305,53 @@ pub(crate) fn proc_exec4_impl<M: MemorySize>(
+@@ -299,24 +311,53 @@ pub(crate) fn proc_exec4_impl<M: MemorySize>(
                  let env = ctx.data();
  
                  let thread = env.thread.clone();
@@ -3312,11 +3525,36 @@ index e8a5d75..6f135fe 100644
                          ctx.data().process.terminate(exit_code);
                          WasiEnv::process_signals_and_exit(&mut ctx)?;
                          Err(WasiError::Exit(Errno::Unknown.into()))
+@@ -329,7 +370,12 @@ pub(crate) fn proc_exec4_impl<M: MemorySize>(
+                     "failed to execve as the process could not be spawned (fork)[0] - {}",
+                     err
+                 );
+-                Ok(Errno::Noexec)
++                // A script whose interpreter is not there is not one without a
++                // first line, which a shell goes on to run itself.
++                Ok(match err {
++                    SpawnError::BinaryNotFound { binary } if binary != *name => Errno::Noent,
++                    _ => Errno::Noexec,
++                })
+             }
+         }
+     }
 diff --git a/lib/wasix/src/syscalls/wasix/proc_fork.rs b/lib/wasix/src/syscalls/wasix/proc_fork.rs
-index 6760fc8..92e08fc 100644
+index 6760fc8..dd6c0b9 100644
 --- a/lib/wasix/src/syscalls/wasix/proc_fork.rs
 +++ b/lib/wasix/src/syscalls/wasix/proc_fork.rs
-@@ -149,6 +149,10 @@ pub fn proc_fork<M: MemorySize>(
+@@ -83,6 +83,10 @@ pub fn proc_fork<M: MemorySize>(
+     {
+         let mut inner = ctx.data().process.lock();
+         inner.children.push(child_env.process.clone());
++        // It has the handlers too, being a copy
++        if copy_memory == Bool::True {
++            child_env.process.lock().job_signals = inner.job_signals;
++        }
+     }
+     let env = ctx.data();
+     let memory = unsafe { env.memory_view(&ctx) };
+@@ -149,6 +153,10 @@ pub fn proc_fork<M: MemorySize>(
          });
      }
  
@@ -3327,7 +3565,7 @@ index 6760fc8..92e08fc 100644
      // Create the thread that will back this forked process
      let state = env.state.clone();
      let bin_factory = env.bin_factory.clone();
-@@ -198,6 +202,29 @@ pub fn proc_fork<M: MemorySize>(
+@@ -198,6 +206,29 @@ pub fn proc_fork<M: MemorySize>(
                  let mut store = props.store;
                  let local_tasks = props.local_tasks;
  
@@ -3359,12 +3597,12 @@ index 6760fc8..92e08fc 100644
                      trace!("rewinding child");
 diff --git a/lib/wasix/src/syscalls/wasix/proc_group.rs b/lib/wasix/src/syscalls/wasix/proc_group.rs
 new file mode 100644
-index 0000000..3b4862c
+index 0000000..24c531b
 --- /dev/null
 +++ b/lib/wasix/src/syscalls/wasix/proc_group.rs
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,94 @@
 +use super::*;
-+use crate::{WasiProcess, syscalls::*};
++use crate::{WasiProcess, os::task::process::JobSignals, syscalls::*};
 +
 +/// ### `proc_group_get()`
 +/// The process group of a process, or of the caller for 0
@@ -3396,6 +3634,15 @@ index 0000000..3b4862c
 +    let memory = unsafe { env.memory_view(&ctx) };
 +    wasi_try_mem!(ret_own.write(&memory, env.process.worked()));
 +    wasi_try_mem!(ret_children.write(&memory, env.process.children_worked()));
++    Errno::Success
++}
++
++/// ### `proc_job_signals()`
++/// Which of SIGCONT and the signals that stop a program the caller handles, and
++/// which it ignores, a bit for each by its number
++#[instrument(level = "trace", skip_all, fields(%handled, %ignored), ret)]
++pub fn proc_job_signals(ctx: FunctionEnvMut<'_, WasiEnv>, handled: u32, ignored: u32) -> Errno {
++    ctx.data().process.lock().job_signals = JobSignals { handled, ignored };
 +    Errno::Success
 +}
 +
@@ -3777,13 +4024,21 @@ index 8d5d09b..edf18f5 100644
          None
      };
 diff --git a/lib/wasix/src/syscalls/wasix/thread_signal.rs b/lib/wasix/src/syscalls/wasix/thread_signal.rs
-index 52a02f1..8eddeb6 100644
+index 52a02f1..6e1ba29 100644
 --- a/lib/wasix/src/syscalls/wasix/thread_signal.rs
 +++ b/lib/wasix/src/syscalls/wasix/thread_signal.rs
-@@ -14,6 +14,25 @@ pub fn thread_signal(
+@@ -1,5 +1,5 @@
+ use super::*;
+-use crate::syscalls::*;
++use crate::{os::task::process::is_stop, syscalls::*};
+ 
+ /// ### `thread_signal()`
+ /// Send a signal to a particular thread in the current process.
+@@ -14,7 +14,31 @@ pub fn thread_signal(
      sig: Signal,
  ) -> Result<Errno, WasiError> {
      let tid: WasiThreadId = tid.into();
+-    ctx.data().process.signal_thread(&tid, sig);
 +
 +    // The C library's default handler ends a program by calling abort(), whose
 +    // signal comes back to that same handler, for ever. Raised while a signal is
@@ -3803,9 +4058,15 @@ index 52a02f1..8eddeb6 100644
 +        }
 +    }
 +
-     ctx.data().process.signal_thread(&tid, sig);
++    // Stopping, and going on, is for the whole program
++    if is_stop(sig) || sig == Signal::Sigcont {
++        ctx.data().process.signal_process(sig);
++    } else {
++        ctx.data().process.signal_thread(&tid, sig);
++    }
  
      if sig == Signal::Sigkill {
+         let env = ctx.data();
 diff --git a/lib/wasix/src/syscalls/wasix/thread_sleep.rs b/lib/wasix/src/syscalls/wasix/thread_sleep.rs
 index 175f079..df784a8 100644
 --- a/lib/wasix/src/syscalls/wasix/thread_sleep.rs

@@ -64,6 +64,8 @@ const PACKAGES = {
     license: "GPL-2.0-or-later AND LGPL-2.1-or-later AND MIT",
     repository: "https://gitlab.com/procps-ng/procps",
   },
+  // The pages are each their own project's, under its licence.
+  man: { commands: ["man", "mandoc", "apropos", "whatis"], mount: "/usr/share/man", license: "ISC AND GPL-2.0-or-later AND GFDL-1.3-or-later", repository: "https://mandoc.bsd.lv/" },
   lua: { programs: { lua: ["lua"], luac: ["luac"] }, license: "MIT", repository: "https://www.lua.org/ftp/" },
   zsh: { commands: ["zsh"], mount: "/usr/share/zsh/5.9", license: "MIT-Modern-Variant AND MIT", repository: "https://github.com/zsh-users/zsh" },
 };
@@ -116,11 +118,8 @@ const tools = () => (packer ??= (async () => {
   return `${dir}release/webc-pack`;
 })());
 
-for (const name of process.argv.length > 2 ? process.argv.slice(2) : ["engine", ...Object.keys(PACKAGES)]) {
-  if (name === "engine") {
-    await engine();
-    continue;
-  }
+async function packed(name) {
+  if (name === "engine") return engine();
   if (!PACKAGES[name]) throw new Error(`no ${name} here: engine, ${Object.keys(PACKAGES).join(", ")}`);
   const pack = await tools();
   const { commands, programs, mount, use, license, repository } = PACKAGES[name];
@@ -150,13 +149,19 @@ for (const name of process.argv.length > 2 ? process.argv.slice(2) : ["engine", 
     ...(use && { use }),
   };
   await writeFile(`${SCRATCH}${name}.json`, JSON.stringify(manifest, null, 2));
-  const packed = `${SCRATCH}${name}.webc`;
+  const webc = `${SCRATCH}${name}.webc`;
   await sh(pack, [
-    `${SCRATCH}${name}.json`, packed, ...atoms.flatMap(({ atom, wasm }) => ["--atom", `${atom}=${wasm}`]),
+    `${SCRATCH}${name}.json`, webc, ...atoms.flatMap(({ atom, wasm }) => ["--atom", `${atom}=${wasm}`]),
     ...(mount ? ["--volume", `/${name}=${WORK}programs/${name}`] : []), "--volume", `metadata=${SCRATCH}metadata`,
   ]);
 
-  const bytes = await readFile(packed);
+  const bytes = await readFile(webc);
   await add(name, "webc", bytes, { version, manifest });
   console.log(`  ajar/${name}@=${version}: ${mb(bytes.length)}`);
 }
+
+// Four at once: most of the time goes on compressing, a processor to each.
+const names = process.argv.length > 2 ? process.argv.slice(2) : ["engine", ...Object.keys(PACKAGES)];
+await Promise.all(Array.from({ length: 4 }, async () => {
+  for (let name; (name = names.shift()); ) await packed(name);
+}));

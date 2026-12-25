@@ -5,7 +5,7 @@
 #
 #   pad/scripts/runtime/programs.sh [name...]      all of them, or those named
 #
-# Downloads about 60 MB the first time, kept in target/runtime/sources.
+# Downloads about 100 MB the first time, kept in target/runtime/sources.
 # pack.mjs packs what this makes; build.sh runs both.
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
@@ -25,6 +25,17 @@ while read -r name version sum url; do
     exit 1
   fi
 done <<<"$SOURCES"
+# fetched <sum> <path>: one package of manual pages.
+fetched() {
+  local file
+  file="$WORK/sources/man/$(basename "$2")"
+  [ -s "$file" ] || { curl -fsSL --retry 3 -o "$file.part" "$MANPAGES_FROM/$2" && mv "$file.part" "$file"; }
+  echo "$1  $file" | shasum -a 256 -c - >/dev/null || { echo "$file is not the package its pages were from" >&2; return 1; }
+}
+export -f fetched
+export WORK MANPAGES_FROM
+mkdir -p "$WORK/sources/man"
+grep . <<<"$MANPAGES" | xargs -P 6 -n 2 bash -c 'fetched "$@"' -
 podman run --rm "${IN[@]}" -v "$WORK/sources":/in/sources:ro -v "$WORK/programs":/out \
   "$UBUNTU_IMAGE" bash /recipe/programs-build.sh "$@"
 ls -l "$WORK"/programs/*.wasm

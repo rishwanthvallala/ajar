@@ -254,6 +254,8 @@ try {
   await prints("one in the background is told of once, when it is over", "sleep 1 & sleep 1.5", /^\[1\] \d+\n\[1\]\+ +Done +sleep 1$/);
   await prints("…and not again", "jobs", "");
   await prints("a job is ended by its number", "sleep 30 & kill %1; wait %1; echo $?", /^\[1\] \d+\n(\[1\]\+ +Terminated .*\n)?143/);
+  await prints("and one is ended in its first moment, however it was started", "for i in 1 2 3; do sleep 30 & kill $!; wait $!; echo $?; done 2>&1 | grep -v Terminated; (sleep 30) & kill -HUP $!; wait $!; echo $?", /143\n143\n143\n(.*\n)*129$/);
+  await prints("a script whose #! names nothing there is not run", "printf '#!/usr/bin/env nonesuch\\necho ran\\n' > n.sh; chmod +x n.sh; ./n.sh; echo $?; rm n.sh", /bad interpreter: No such file or directory\n126$/);
   await paste("sleep 30"); await press("Enter"); await settle(700);
   await press("Control+z"); await idle(10_000);
   await prints("exit says a stopped job is there", "exit", /There are stopped jobs/);

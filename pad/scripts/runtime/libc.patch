@@ -66,12 +66,39 @@ index fcf6f69..4570aac 100644
      // Call `__main_argc_argv` with the arguments!
      return __main_argc_argv(argc, argv);
  }
+diff --git a/libc-top-half/musl/src/exit/abort.c b/libc-top-half/musl/src/exit/abort.c
+index 18afe32..87c9a69 100644
+--- a/libc-top-half/musl/src/exit/abort.c
++++ b/libc-top-half/musl/src/exit/abort.c
+@@ -28,9 +28,7 @@ _Noreturn void abort(void)
+ 	__syscall(SYS_rt_sigprocmask, SIG_UNBLOCK,
+ 		&(long[_NSIG/(8*sizeof(long))]){1UL<<(SIGABRT-1)}, 0, _NSIG/8);
+ #else
+-	int r;
+-	r = __wasi_thread_signal(__pthread_self()->tid, SIGABRT);
+-	_Exit(127);
++	_Exit(__EXIT_KILLED_BY | SIGABRT);
+ #endif
+ 
+ 	/* Beyond this point should be unreachable. */
+diff --git a/libc-top-half/musl/src/internal/ksigaction.h b/libc-top-half/musl/src/internal/ksigaction.h
+index 8ebd593..336f62d 100644
+--- a/libc-top-half/musl/src/internal/ksigaction.h
++++ b/libc-top-half/musl/src/internal/ksigaction.h
+@@ -11,3 +11,7 @@ struct k_sigaction {
+ };
+ 
+ hidden void __restore(), __restore_rt();
++
++/* The exit code, with the signal's number, of a program that a signal's
++ * default action ends. The engine reports it as killed by that signal. */
++#define __EXIT_KILLED_BY 0x4b494c00
 diff --git a/libc-top-half/musl/src/internal/wasix_groups.h b/libc-top-half/musl/src/internal/wasix_groups.h
 new file mode 100644
-index 0000000..f066053
+index 0000000..a710432
 --- /dev/null
 +++ b/libc-top-half/musl/src/internal/wasix_groups.h
-@@ -0,0 +1,14 @@
+@@ -0,0 +1,17 @@
 +#ifndef WASIX_GROUPS_H
 +#define WASIX_GROUPS_H
 +/* Process groups, which the published engine does not have: these four are
@@ -83,6 +110,9 @@ index 0000000..f066053
 +int32_t __wasix_proc_times(uint64_t *own, uint64_t *children) WASIX_IMPORT("proc_times");
 +int32_t __wasix_proc_group_get(int32_t pid, pid_t *group) WASIX_IMPORT("proc_group_get");
 +int32_t __wasix_proc_group_set(int32_t pid, int32_t group) WASIX_IMPORT("proc_group_set");
++/* Which of SIGCONT and the signals that stop a program are handled, and which
++ * ignored: 1 << the signal's number. */
++int32_t __wasix_proc_job_signals(uint32_t handled, uint32_t ignored) WASIX_IMPORT("proc_job_signals");
 +int32_t __wasix_tty_group_get(pid_t *group) WASIX_IMPORT("tty_group_get");
 +int32_t __wasix_tty_group_set(int32_t group) WASIX_IMPORT("tty_group_set");
 +#endif
@@ -153,6 +183,43 @@ index b816545..f5b8892 100644
 +	return 0;
  #endif
  }
+diff --git a/libc-top-half/musl/src/process/_Fork.c b/libc-top-half/musl/src/process/_Fork.c
+index 7c2fd0e..ed568fd 100644
+--- a/libc-top-half/musl/src/process/_Fork.c
++++ b/libc-top-half/musl/src/process/_Fork.c
+@@ -43,6 +43,16 @@ pid_t _Fork(int copy_mem)
+ #ifdef __wasilibc_unmodified_upstream
+ 		self->tid = __syscall(SYS_gettid);
+ #else
++		/* POSIX: the child's set of pending signals starts out empty. Emptied
++		 * before any system call, which would hand over what has been sent
++		 * to the child already: `sleep 9 & kill %1` lost its signal here. */
++		memset(&self->sigpending, 0, sizeof self->sigpending);
++		/* The child is a fresh instance as far as the host is concerned, so
++		 * it has no signal callback registered even though the guest-side
++		 * bookkeeping was inherited and claims otherwise. Without this the
++		 * host discards every signal sent to the child, at the first call
++		 * that is not this one. */
++		__sig_register_callback();
+ 		int r = __wasi_thread_id(&self->tid);
+ 		if (r != 0) {
+ 			/* Beyond this point should be unreachable. */
+@@ -57,15 +67,6 @@ pid_t _Fork(int copy_mem)
+ 		__thread_list_lock = 0;
+ 		libc.threads_minus_1 = 0;
+ 		if (libc.need_locks) libc.need_locks = -1;
+-#ifndef __wasilibc_unmodified_upstream
+-		/* The child is a fresh instance as far as the host is concerned, so
+-		 * it has no signal callback registered even though the guest-side
+-		 * bookkeeping was inherited and claims otherwise. Without this the
+-		 * host discards every signal sent to the child. */
+-		__sig_register_callback();
+-		/* POSIX: the child's set of pending signals starts out empty. */
+-		memset(&self->sigpending, 0, sizeof self->sigpending);
+-#endif
+ 	}
+ 	UNLOCK(__abort_lock);
+ 	__aio_atfork(!ret);
 diff --git a/libc-top-half/musl/src/signal/kill.c b/libc-top-half/musl/src/signal/kill.c
 index ca43eb8..062383e 100644
 --- a/libc-top-half/musl/src/signal/kill.c
@@ -198,42 +265,97 @@ index c126453..64c2714 100644
  		errno = ret;
  		return -1;
 diff --git a/libc-top-half/musl/src/signal/sigaction.c b/libc-top-half/musl/src/signal/sigaction.c
-index 5adc742..a24f44c 100644
+index 5adc742..9042950 100644
 --- a/libc-top-half/musl/src/signal/sigaction.c
 +++ b/libc-top-half/musl/src/signal/sigaction.c
-@@ -25,20 +25,16 @@ void __get_handler_set(sigset_t *set)
+@@ -1,12 +1,15 @@
+ #include <signal.h>
+ #include <errno.h>
+ #include <string.h>
++#include <stdlib.h>
++#include <unistd.h>
+ #include <sysexits.h>
+ #include "syscall.h"
+ #include "pthread_impl.h"
+ #include "libc.h"
+ #include "lock.h"
+ #include "ksigaction.h"
++#include "wasix_groups.h"
+ #include "sigmask.h"
+ 
+ static int unmask_done;
+@@ -25,21 +28,15 @@ void __get_handler_set(sigset_t *set)
  
  _Noreturn
  static void core_handler(int sig) {
 -    fprintf(stderr, "Program recieved fatal signal: %s\n", strsignal(sig));
-     abort();
+-    abort();
++    _Exit(__EXIT_KILLED_BY | sig);
  }
  
  _Noreturn
  static void terminate_handler(int sig) {
 -    fprintf(stderr, "Program recieved termination signal: %s\n", strsignal(sig));
-     abort();
+-    abort();
++    _Exit(__EXIT_KILLED_BY | sig);
  }
  
 -_Noreturn
- static void stop_handler(int sig) {
+-static void stop_handler(int sig) {
 -    fprintf(stderr, "Program recieved stop signal: %s\n", strsignal(sig));
 -    abort();
-+    // the engine stops a program itself
- }
+-}
++static void stop_handler(int sig);
  
  static void continue_handler(int sig) {
-@@ -179,6 +175,9 @@ volatile int __eintr_valid_flag;
+     // do nothing
+@@ -175,10 +172,37 @@ static void __default_handler(int sig) {
+ 
+ static sighandler_t handlers[_NSIG];
+ 
++/* The engine stops a program, and has to know which ones want to hear of it
++ * themselves first. */
++static uint32_t job_signals_handled, job_signals_ignored;
++
++static void tell_job_signal(int sig, void (*handler)(int)) {
++	uint32_t bit = 1u << sig, handled = job_signals_handled & ~bit, ignored = job_signals_ignored & ~bit;
++	if (handler == SIG_IGN) ignored |= bit;
++	else if (handler) handled |= bit;
++	if (handled == job_signals_handled && ignored == job_signals_ignored) return;
++	job_signals_handled = handled;
++	job_signals_ignored = ignored;
++	__wasix_proc_job_signals(handled, ignored);
++}
++
++/* One held back until its handler was gone. */
++static void stop_handler(int sig) {
++	tell_job_signal(sig, 0);
++	kill(getpid(), sig);
++}
++
+ volatile int __eintr_valid_flag;
  
  #ifdef __wasilibc_unmodified_upstream
  #else
 +/* How many handlers have run in this thread, for sigsuspend() */
 +_Thread_local volatile unsigned __sig_handled;
 +
++static int is_job_signal(int sig) {
++	return sig == SIGCONT || (sig >= SIGTSTP && sig <= SIGTTOU);
++}
++
  /* Runs one delivery of `sig`, with the handler's mask installed for the
   * duration per POSIX: sa_mask, plus `sig` itself unless SA_NODEFER. */
  static void dispatch_signal(int sig) {
-@@ -204,6 +203,7 @@ static void dispatch_signal(int sig) {
+@@ -192,6 +216,7 @@ static void dispatch_signal(int sig) {
+ 		struct k_sigaction reset;
+ 		memset(&reset, 0, sizeof reset);
+ 		__eintr_handler_callbacks[sig] = reset;
++		if (is_job_signal(sig)) tell_job_signal(sig, 0);
+ 	}
+ 	UNLOCK(__eintr_handler_lock);
+ 
+@@ -204,6 +229,7 @@ static void dispatch_signal(int sig) {
  			__sigset_add(&self->sigmask, sig);
  		}
  
@@ -241,6 +363,16 @@ index 5adc742..a24f44c 100644
  		if (ksa.flags & SA_SIGINFO) {
  			/* A handler installed through `sa_sigaction` takes three
  			 * arguments. On wasm the argument count is part of the
+@@ -344,6 +370,9 @@ int __libc_sigaction(int sig, const struct sigaction *restrict sa, struct sigact
+ 			__eintr_handler_callbacks[sig] = ksa;
+ 		}
+ 		UNLOCK(__eintr_handler_lock);
++		if (sa && is_job_signal(sig)) {
++			tell_job_signal(sig, ksa.handler);
++		}
+ 		r = 0;
+ 	}
+ #endif
 diff --git a/libc-top-half/musl/src/signal/sigsuspend.c b/libc-top-half/musl/src/signal/sigsuspend.c
 index fd81cd7..fb0d24a 100644
 --- a/libc-top-half/musl/src/signal/sigsuspend.c

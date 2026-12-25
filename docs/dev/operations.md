@@ -68,6 +68,18 @@ nothing has changed what they would be, so it deploys only when:
 Otherwise it deploys nothing and says why, as a warning on a green run:
 deploy that one from a machine that builds the packages, with `deploy.sh`.
 
+The pad's own runtime — the engine, bash, git, vim and the rest — is built
+here as well, in containers, and `pad/scripts/runtime/built.json` names each
+file by a hash of what is in it. A change to it does not stop a CI deploy, as
+long as the files are on the relay before the push that names them:
+
+    pad/scripts/runtime/build.sh                    # or only the parts changed
+    deploy/deploy.sh ajar-relay --runtime           # adds files, changes nothing
+
+The new names are beside the old ones, so nobody's page changes until the push
+is deployed. [The runtime's README](../../pad/scripts/runtime/README.md),
+"Changing it", has every step.
+
 Set up once, by hand, with `deploy/ci-aws-setup.sh`, which says what it makes:
 the GitHub identity provider and the role in AWS, a key for CI alone in
 Parameter Store and in the relay's `authorized_keys`, and the two files to

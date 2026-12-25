@@ -1,10 +1,10 @@
 #!/bin/bash
 # Run by programs.sh, in its container.
-PACKAGES="xz-utils patch g++ ncurses-bin ncurses-term pkg-config"
+PACKAGES="xz-utils patch g++ ncurses-bin ncurses-term pkg-config zlib1g-dev python3"
 . /recipe/toolchain.sh
 . /recipe/programs.env
 export SOURCE_DATE_EPOCH=1766620800    # what vim says it was compiled at
-[ $# -gt 0 ] || set -- make git vim less perl procps lua zsh
+[ $# -gt 0 ] || set -- make git vim less perl procps lua zsh man
 
 HOST=wasm32-unknown-wasi
 FLAGS="-O2 $COMPILE"
@@ -24,7 +24,8 @@ logged() {
   "$@" >"$log" 2>&1 || { grep -nE 'error|undefined symbol|Error [0-9]' "$log" | head -30; tail -5 "$log"; exit 1; }
 }
 # finish <built> <name> [--asyncify]: with which fork and longjmp unwind the
-# stack, at nearly twice the size. make does neither: it spawns.
+# stack, at nearly twice the size. make does neither: it spawns. (The option goes
+# to wasm-opt as it is, so less gives its own.)
 finish() {
   wasm-opt -O2 ${3:-} $FEATURES --strip-debug "$1" -o "/out/$2.wasm"
 }
@@ -63,11 +64,16 @@ build_make() {
   finish make make
 }
 
-build_git() {
+zlib() {
+  [ ! -d /work/zlib ] || return 0
   unpack zlib
   cd /work/zlib
-  for f in adler32 crc32 deflate infback inffast inflate inftrees trees zutil compress uncompr; do $compile $FLAGS -c $f.c -o $f.o; done
+  for f in *.c; do $compile $FLAGS -DHAVE_UNISTD_H -c "$f"; done
   llvm-ar-18 rc libz.a ./*.o
+}
+
+build_git() {
+  zlib
   unpack git
   cd /work/git
   # Any file can be run here, so none is refused for having no such mode.
@@ -116,9 +122,13 @@ build_less() {
   terminal
   unpack less
   cd /work/less
-  INCLUDE=-I/work/tinfo/include SEARCH=-L/work/tinfo/lib logged conf.log configure --sysconfdir=/etc --with-editor=nano
-  logged build.log make -j4 less
-  finish less less --asyncify
+  # It leaves its signal handlers with a longjmp, which unwinding the stack
+  # cannot do from inside one: the browser's own exceptions can.
+  local throws="-mllvm -wasm-enable-sjlj -mexception-handling"
+  $compile $FLAGS $throws -c /recipe/programs/longjmp.c -o longjmp.o
+  INCLUDE="-I/work/tinfo/include -D_setjmp=setjmp -D_longjmp=longjmp" SEARCH=-L/work/tinfo/lib logged conf.log configure --sysconfdir=/etc --with-editor=nano
+  logged build.log make -j4 less CFLAGS="$FLAGS $throws" LIBS="longjmp.o -ltinfow $LIBRARIES"
+  finish less less --enable-exception-handling
 }
 
 build_vim() {
@@ -199,6 +209,44 @@ build_lua() {
   mkdir -p /out/lua
   finish lua lua/lua --asyncify
   finish luac lua/luac --asyncify
+}
+
+build_man() {
+  zlib
+  unpack man
+  cp -r /work/man /work/man-here
+  cd /work/man
+  # There is no fchdir: back to where it was by name.
+  sed -i 's/^\tstartdir = open(".", O_RDONLY | O_DIRECTORY);$/\tstartdir = getcwd(startname, sizeof startname) ? 0 : -1;/
+    s/(void)fchdir(startdir);/(void)chdir(startname);/; s/^\t\tclose(startdir);$//
+    s/^#include "mansearch.h"$/&\nstatic char startname[4096];/' main.c
+  # Its configure runs what it compiles, to learn what the C library has.
+  {
+    printf '%s="%s"\n' CC "$compile" CFLAGS "$FLAGS -I/work/zlib" LDFLAGS "$LINK -L/work/zlib $LIBRARIES" \
+      AR llvm-ar-18 OSENUM MANDOC_OS_OTHER UTF8_LOCALE C.UTF-8 STATIC ""
+    printf 'HAVE_%s=1\n' ATTRIBUTE ENDIAN GETLINE GETSUBOPT ISBLANK LESS_T MKDTEMP MKSTEMPS NANOSLEEP NTOHL O_DIRECTORY \
+      PATH_MAX REALLOCARRAY REWB_SYSV STRCASESTR STRLCAT STRLCPY STRNDUP STRPTIME STRSEP VASPRINTF WCHAR
+    printf 'HAVE_%s=0\n' CMSG DIRENT_NAMLEN EFTYPE ERR FTS FTS_COMPARE_CONST OHASH PLEDGE PROGNAME RECALLOCARRAY \
+      RECVMSG REWB_BSD SANDBOX_INIT STRINGLIST STRTONUM SYS_ENDIAN
+    printf 'MANPATH_%s=/usr/share/man\n' DEFAULT BASE
+  } >configure.local
+  logged conf.log ./configure
+  logged build.log make -j4 mandoc
+  finish mandoc man --asyncify
+  # The pages, and the index of them for `man -k`, by a mandoc of this machine's.
+  cd /work/man-here
+  printf 'CFLAGS="-O1 -w"\nSTATIC=\n' >configure.local
+  logged conf.log ./configure
+  logged build.log make -j4 mandoc
+  ln -s mandoc makewhatis
+  mkdir -p /work/debian
+  for deb in /in/sources/man/*.deb; do
+    dpkg-deb --fsys-tarfile "$deb" | tar -x -C /work/debian --wildcards './usr/share/man/man[12357]/*'
+  done
+  rm -rf /out/man
+  mkdir -p /out/man
+  python3 -I /recipe/programs/manpages.py /work/debian/usr/share/man /out/man
+  ./makewhatis /out/man
 }
 
 build_perl() {

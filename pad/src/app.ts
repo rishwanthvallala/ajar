@@ -23,7 +23,7 @@ import { JavacBridge } from "./javac/bridge";
 import { FetchBridge } from "./fetch-bridge";
 import { PreviewBrowser } from "./preview";
 import { at, interpreterFor, prefetch, prefetchBytes, ROOT, Runtime, spareConnection } from "./runtime";
-import { isMakefile, neededBy, quoted, recipesIn, runnerFor, TOOLCHAINS, scriptsIn, withoutHeredocs } from "./toolchains";
+import { interpretersIn, isMakefile, neededBy, quoted, recipesIn, runnerFor, TOOLCHAINS, scriptsIn, withoutHeredocs } from "./toolchains";
 import { type Finished, type Shell } from "./shell";
 import type { TerminalSession } from "./terminals";
 import { loadEditor } from "./editor-load";
@@ -3849,7 +3849,7 @@ export class App {
     // command quick enough to read it first — javac answered by the page, in
     // milliseconds — compiles the copy from before the edit.
     await this.queueWrite(() => this.flushModels(rt));
-    const runs = await this.withScripts(session, withoutHeredocs(command), rt);
+    const runs = await this.withScripts(session, command, rt);
     const fresh = await this.fetchFor(session, runs, rt, stopped);
     if (fresh === false || stopped.aborted) return null;
     if (RUNS_PYTHON.test(runs) && !/\bpip3?\b/.test(runs)) {
@@ -3863,9 +3863,11 @@ export class App {
    * needs is what any of them names. A script that is not one of the pad's
    * files, or is not there yet, adds nothing.
    */
-  private async withScripts(session: TerminalSession, command: string, rt: Runtime): Promise<string> {
-    let said = command, look = scriptsIn(command);
-    if (!look.length) return command;
+  private async withScripts(session: TerminalSession, line: string, rt: Runtime): Promise<string> {
+    let said = withoutHeredocs(line), look = scriptsIn(said);
+    if (!look.length) return said;
+    // One the line writes and then runs: what is to run it is in the line.
+    said += `\n${interpretersIn(line).join("\n")}`;
     const where = session.shell?.alive ? (await session.shell.query("pwd")).trim() || "/workspace" : "/workspace";
     const seen = new Set<string>();
     while (look.length && seen.size < 20) {
@@ -3875,9 +3877,12 @@ export class App {
         if (seen.has(path) || !path.startsWith("/workspace/")) continue;
         seen.add(path);
         const text = await rt.read(decodeURIComponent(path.slice("/workspace/".length))).catch(() => null);
+        if (!text || text.length > 200_000 || text.includes("\0")) continue;
+        // What its first line has it run by, `#!/usr/bin/env zsh`.
+        if (text.startsWith("#!")) said += `\n${interpretersIn(text.split("\n", 1)[0]!).join("")}`;
         // Another language's script names nothing a shell would run, whether
-        // its first line says so or its name does; nor does a program.
-        if (!text || text.length > 200_000 || text.includes("\0") || /^#!(?!.*sh\b)/.test(text)) continue;
+        // its first line says so or its name does.
+        if (/^#!(?!.*sh\b)/.test(text)) continue;
         if (!text.startsWith("#!") && (interpreterFor(path) || runnerFor(path))) continue;
         const body = isMakefile(path) ? recipesIn(text) : withoutHeredocs(text);
         said += `\n${body}`;

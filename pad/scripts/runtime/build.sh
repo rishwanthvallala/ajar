@@ -9,7 +9,7 @@
 # commit built.json with the change. README.md, "Changing it", has the rest.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-PROGRAMS=(make git vim less perl procps lua zsh)
+PROGRAMS=(make git vim less perl procps lua zsh man)
 [ $# -gt 0 ] || set -- engine bash "${PROGRAMS[@]}"
 engine='' bash='' programs=()
 for name; do
