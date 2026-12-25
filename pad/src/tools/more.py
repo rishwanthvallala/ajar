@@ -10,13 +10,13 @@ tar 1.35:
 - `cp -r` printed "operation not supported" for each folder, and `cp -a` and
   `cp -p` copied nothing
 - `mv` out of /workspace to /tmp was "Invalid argument": another filesystem
+- `dd` could not make its output file, nor write to a pipe (25 December)
 - `tar czf` could not start gzip, "Cannot fork", and a plain archive it did
   make recorded every file with no permissions at all
 
 And not there at all: chmod, timeout, whoami, less, file, bc and the rest.
 
-A file here has no permissions, owner or settable time — the filesystem keeps
-none — so chmod, chown and chgrp check what they are given and change nothing.
+A file here has no permissions or owner — the filesystem keeps none — so chmod, chown and chgrp check what they are given and change nothing.
 """
 
 import codecs
@@ -467,6 +467,227 @@ def cmd_chmod(argv):
 
     A file has no permissions in the pad: MODE and the files are checked, and nothing is changed."""
     return _marks("chmod", argv, "mode", MODE.match, "Rvcf")
+
+
+DD_SIZES = {"c": 1, "w": 2, "b": 512}
+DD_SIZES |= {u: 1024 ** n for n, u in enumerate("KMGTP", 1)} | {f"{u}iB": 1024 ** n for n, u in enumerate("KMGTP", 1)} | {f"{u}B": 1000 ** n for n, u in enumerate("KMGTP", 1)}
+DD_SIZES |= {"k": 1024, "kB": 1000}
+DD_CONV = {"notrunc", "ucase", "lcase", "swab", "sync", "noerror", "excl", "nocreat", "fsync", "fdatasync"}
+
+
+def _dd_number(text, what):
+    """`4k`, `2x512`, `1M`: and whether it was given in bytes, `4B`."""
+    total = 1
+    whole = text
+    in_bytes = text.endswith("B") and text[:-1].isdigit()
+    if in_bytes:
+        text = text[:-1]
+    for part in text.split("x"):
+        m = re.fullmatch(r"(\d+)(\w*)", part)
+        if not m or (m[2] and m[2] not in DD_SIZES):
+            raise Usage(f"invalid number: '{whole}'", 1)
+        total *= int(m[1]) * DD_SIZES.get(m[2], 1)
+    if what in ("bs", "ibs", "obs") and not total:
+        raise Usage(f"invalid number: '{whole}'", 1)
+    return total, in_bytes
+
+
+def cmd_dd(argv):
+    """usage: dd [if=FILE] [of=FILE] [bs=N] [count=N] [skip=N] [seek=N] [conv=...] [status=none|noxfer]
+
+    ibs=, obs=    a size for each side; a number takes c, b, k, M, G, kB, MB and 2x512
+    conv=         notrunc ucase lcase swab sync noerror excl nocreat fsync fdatasync
+    iflag=, oflag=  fullblock count_bytes skip_bytes seek_bytes append"""
+    o = {}
+    for a in argv:
+        name, eq, value = a.partition("=")
+        if not eq or name not in ("if", "of", "bs", "ibs", "obs", "count", "skip", "seek", "conv", "status", "iflag", "oflag", "iseek", "oseek"):
+            raise Usage(f"unrecognized operand '{a}'", 1)
+        o[{"iseek": "skip", "oseek": "seek"}.get(name, name)] = value
+    number = {k: _dd_number(o[k], k) for k in ("bs", "ibs", "obs", "count", "skip", "seek") if k in o}
+    ibs, obs = (number.get("bs", number.get(k, (512,)))[0] for k in ("ibs", "obs"))
+    conv = set(filter(None, o.get("conv", "").split(",")))
+    flags = {side: set(filter(None, o.get(side, "").split(","))) for side in ("iflag", "oflag")}
+    for given, known, what in ((conv, DD_CONV, "conversion"), (flags["iflag"], {"fullblock", "count_bytes", "skip_bytes"}, "input flag"), (flags["oflag"], {"append", "seek_bytes"}, "output flag")):
+        for word in given - known:
+            raise Usage(f"unsupported {what}: '{word}'", 1)
+    if o.get("status", "none") not in ("none", "noxfer", "progress"):
+        raise Usage(f"invalid status level: '{o['status']}'", 1)
+    if {"ucase", "lcase"} <= conv or {"excl", "nocreat"} <= conv:
+        raise Usage("cannot combine " + ("lcase and ucase" if "ucase" in conv else "excl and nocreat"), 1)
+
+    def measure(key, flag, size):
+        amount, in_bytes = number.get(key, (0, False))
+        return amount if in_bytes or flag in flags["iflag"] | flags["oflag"] else amount * size
+
+    skip, seek = measure("skip", "skip_bytes", ibs), measure("seek", "seek_bytes", obs)
+    in_bytes = "count" in number and (number["count"][1] or "count_bytes" in flags["iflag"])
+    left = number["count"][0] if "count" in number else None
+    source, target = 0, 1
+    try:
+        if "if" in o:
+            source = os.open(o["if"], os.O_RDONLY)
+            if os.path.isdir(o["if"]):
+                complain("dd", f"error reading '{o['if']}': Is a directory")
+                return 1
+        if "of" in o:
+            how = os.O_WRONLY | (0 if "nocreat" in conv else os.O_CREAT) | (os.O_EXCL if "excl" in conv else 0) | (os.O_APPEND if "append" in flags["oflag"] else 0)
+            target = os.open(o["of"], how, 0o666)
+    except OSError as e:
+        complain("dd", f"failed to open '{e.filename}': {e.strerror}")
+        return 1
+    device = "of" in o and not os.path.isfile(o["of"])
+    if "of" in o and not device and "notrunc" not in conv:
+        os.ftruncate(target, seek)
+    if seek and "append" not in flags["oflag"] and not device:
+        try:
+            os.lseek(target, seek, os.SEEK_CUR if target == 1 else os.SEEK_SET)
+        except OSError:
+            complain("dd", "'standard output': cannot seek: Illegal seek")
+            return 1
+
+    def read(size):
+        got = os.read(source, size)
+        while "fullblock" in flags["iflag"] and got and len(got) < size and (more := os.read(source, size - len(got))):
+            got += more
+        return got
+
+    status = 0
+    if skip:
+        try:
+            end = os.fstat(source).st_size
+            os.lseek(source, skip, os.SEEK_CUR)
+            if os.path.isfile(o.get("if", "")) and skip > end:
+                complain("dd", f"'{o['if']}': cannot skip to specified offset")
+        except OSError:
+            # A pipe: read past.
+            while skip and (got := os.read(source, min(skip, 1 << 16))):
+                skip -= len(got)
+    began, read_in, written, total, held = time.monotonic(), [0, 0], [0, 0], 0, b""
+
+    def write(data):
+        nonlocal total
+        written[len(data) < obs] += 1
+        while data:
+            n = os.write(target, data)
+            total += n
+            data = data[n:]
+
+    try:
+        while left is None or left > 0:
+            got = read(min(ibs, left) if in_bytes else ibs)
+            if not got:
+                break
+            read_in[len(got) < ibs] += 1
+            if left is not None:
+                left -= len(got) if in_bytes else 1
+            if "sync" in conv:
+                got = got.ljust(ibs, b"\0")
+            if "swab" in conv:
+                even = len(got) & ~1
+                swapped = bytearray(got)
+                swapped[0:even:2], swapped[1:even:2] = got[1:even:2], got[0:even:2]
+                got = bytes(swapped)
+            if "ucase" in conv or "lcase" in conv:
+                got = got.upper() if "ucase" in conv else got.lower()
+            # With bs= alone each block read is written as it came.
+            if "bs" in o:
+                write(got)
+                continue
+            held += got
+            while len(held) >= obs:
+                write(held[:obs])
+                held = held[obs:]
+        if held:
+            write(held)
+    except BrokenPipeError:
+        raise
+    except OSError as e:
+        complain("dd", f"error {'writing' if e.errno in (27, 28) else 'reading'} '{o.get('of') or o.get('if') or 'standard output'}': {e.strerror}")
+        status = 1
+    if o.get("status") != "none":
+        took = max(time.monotonic() - began, 1e-6)
+        said = f"{read_in[0]}+{read_in[1]} records in\n{written[0]}+{written[1]} records out\n"
+        if o.get("status") != "noxfer":
+            def scaled(n, step, units):
+                i = 0
+                while n >= step and i < len(units) - 1:
+                    n, i = n / step, i + 1
+                return f"{n:.0f} {units[i]}" if n >= 10 or not i else f"{n:.1f} {units[i]}"
+
+            size = "".join(f", {scaled(total, step, units)}" for step, units in ((1000, ("B", "kB", "MB", "GB")), (1024, ("B", "KiB", "MiB", "GiB"))) if total >= step).strip(", ")
+            said += f"{total} byte{'' if total == 1 else 's'}{f' ({size})' if size else ''} copied, {took:.6g} s, {scaled(total / took, 1000, ('B/s', 'kB/s', 'MB/s', 'GB/s')) if total else '0.0 kB/s'}\n"
+        sys.stderr.write(said)
+    return status
+
+
+def cmd_install(argv):
+    """usage: install [-Dvpb] [-m MODE] [-t FOLDER] SOURCE... DESTINATION, or install -d FOLDER...
+
+    -d  make folders    -D  make the folders DESTINATION is in    -C  leave a file that is the same    -v  say each"""
+    o, operands = options(argv, "dDvpbCcsT", "mtogS", {
+        "directory": "d", "mode": "m", "target-directory": "t", "no-target-directory": "T", "verbose": "v", "owner": "o", "group": "g",
+        "preserve-timestamps": "p", "compare": "C", "strip": "s", "backup": "b", "suffix": "S"})
+    if "m" in o and not MODE.match(o["m"]):
+        raise Usage(f"invalid mode '{o['m']}'", 1)
+
+    def folders(path):
+        made, at = [], path
+        while at and not os.path.isdir(at):
+            made.append(at)
+            at = os.path.dirname(at.rstrip("/"))
+        for folder in reversed(made):
+            os.mkdir(folder)
+            if "v" in o:
+                print(f"install: creating directory '{folder}'")
+
+    status = 0
+    if "d" in o:
+        if not operands:
+            raise Usage("missing file operand", 1)
+        for path in operands:
+            try:
+                folders(path)
+            except OSError as e:
+                complain("install", f"cannot create directory '{path}': {e.strerror}")
+                status = 1
+        return status
+    if "D" in o:
+        where = o.get("t") or (os.path.dirname(operands[-1]) if len(operands) == 2 else "")
+        try:
+            folders(where)
+        except OSError as e:
+            complain("install", f"cannot create directory '{where}': {e.strerror}")
+            return 1
+    for src, dst in _targets("install", operands, o):
+        try:
+            if not os.path.exists(src):
+                raise FileNotFoundError(2, f"cannot stat '{src}': No such file or directory")
+            if os.path.isdir(src):
+                raise OSError(21, f"omitting directory '{src}'")
+            if os.path.isdir(dst):
+                raise OSError(21, f"cannot overwrite directory '{dst}' with non-directory")
+            if os.path.exists(dst) and os.path.samefile(src, dst):
+                raise OSError(22, f"'{src}' and '{dst}' are the same file")
+            if "C" in o and os.path.isfile(dst) and not os.path.islink(dst):
+                with open(src, "rb") as a, open(dst, "rb") as b:
+                    if a.read() == b.read():
+                        continue
+            _back_up(o, dst)
+            if os.path.lexists(dst):
+                os.unlink(dst)    # a new file, so a link there is replaced and not written through
+                if "v" in o:
+                    print(f"removed '{dst}'")
+            _copy_bytes(src, dst)
+            if "p" in o:
+                there = os.stat(src)
+                os.utime(dst, ns=(there.st_atime_ns, there.st_mtime_ns))
+            if "v" in o:
+                print(f"'{src}' -> '{dst}'")
+        except OSError as e:
+            status = 1
+            complain("install", e.strerror if "'" in (e.strerror or "") else f"cannot create regular file '{dst}': {e.strerror}")
+    return status
 
 
 def cmd_chown(argv):
@@ -2430,7 +2651,7 @@ class Shell:
 
 
 COMMANDS = {
-    "rm": cmd_rm, "cp": cmd_cp, "mv": cmd_mv, "tar": cmd_tar,
+    "rm": cmd_rm, "cp": cmd_cp, "mv": cmd_mv, "tar": cmd_tar, "dd": cmd_dd, "install": cmd_install,
     "chmod": cmd_chmod, "chown": cmd_chown, "chgrp": cmd_chgrp,
     "whoami": cmd_whoami, "logname": cmd_whoami, "groups": cmd_whoami, "id": cmd_id, "hostname": cmd_hostname,
     "timeout": cmd_timeout, "watch": cmd_watch,

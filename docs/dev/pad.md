@@ -66,6 +66,7 @@ since 20 October it is The One True Awk, built for the sandbox (see
 |---|---|
 | `diff`, `patch`, `cmp`, `zip`, `unzip`, `bzip2`, `bunzip2`, `xz`, `unxz`, `tree`, `xargs`, `xxd`, `which` | No port published anywhere |
 | `sort`, `tail`, `split`, `stat`, `du`, `sha256sum`, `sha1sum`, `md5sum` | Advertised by the shipped coreutils and **not compiled into it** |
+| `dd`, `install` | The shipped coreutils' `dd` cannot make its output file or write to a pipe; it has no `install` |
 | `hexdump`, `cal`, `rev` | Published in `syrusakbary/util-linux`, where only `cal` runs |
 | `nano` / `edit` | None can be installed, and Python's curses cannot start |
 | `find` | Published and working, but it cannot spawn, so `-exec` produces nothing — and it exits 1 even on success, unable to restore its cwd |

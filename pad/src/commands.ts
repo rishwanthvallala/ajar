@@ -71,7 +71,7 @@ export const PYTHON_COMMANDS = [
   "find", "diff", "patch", "cmp", "tree", "du", "stat", "split", "xargs", "zip", "unzip", "bzip2", "bunzip2",
   "xz", "unxz", "hexdump", "xxd", "cal", "rev", "which", "sha256sum", "sha1sum", "md5sum",
   // more.py
-  "mv", "tar", "chmod", "chown", "chgrp", "whoami", "logname", "groups", "id", "hostname", "timeout", "watch",
+  "mv", "tar", "dd", "install", "chmod", "chown", "chgrp", "whoami", "logname", "groups", "id", "hostname", "timeout", "watch",
   "file", "strings", "column", "envsubst", "shasum", "uuidgen", "iconv", "dos2unix", "unix2dos",
   "tput", "stty", "bc", "sqlite3",
 ] as const;

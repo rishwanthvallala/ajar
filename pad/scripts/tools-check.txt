@@ -1326,7 +1326,7 @@ new.txt :: hi<enter><enter>x^O<enter>^X
 @ printf 'one\n' > t.txt; printf 'two\n' > u.txt
 t.txt :: A^O<bs><bs><bs><bs><bs>u.txt<enter>n^C^Xn
 == --help
-for c in sort tail find diff patch cmp tree du stat split xargs zip unzip bzip2 bunzip2 xz unxz hexdump xxd cal rev which sha256sum sha1sum md5sum mv cp rm tar chmod chown chgrp whoami logname groups id hostname timeout watch file strings column envsubst shasum uuidgen iconv dos2unix unix2dos tput stty bc sqlite3; do $c --help </dev/null 2>/dev/null | head -1 | grep -q "^usage: " || echo "$c"; done; echo asked
+for c in sort tail find diff patch cmp tree dd install du stat split xargs zip unzip bzip2 bunzip2 xz unxz hexdump xxd cal rev which sha256sum sha1sum md5sum mv cp rm tar chmod chown chgrp whoami logname groups id hostname timeout watch file strings column envsubst shasum uuidgen iconv dos2unix unix2dos tput stty bc sqlite3; do $c --help </dev/null 2>/dev/null | head -1 | grep -q "^usage: " || echo "$c"; done; echo asked
 > asked
 sort --help | sed -n 1p; timeout 5 rev --help
 > usage: sort [options] [FILE]...
@@ -1417,6 +1417,69 @@ for i in _tkinter_ mine google.cloud caught told; do PYTHONPATH=$SITE $PY p-$i.p
 > needs numpy
 > ModuleNotFoundError: No module named 'json.nosuch'
 > ZeroDivisionError: division by zero
+== dd
+@ printf 'one two three\nfour\n' > f; printf 0123456789 > n
+dd if=f of=new
+dd if=/dev/zero of=z bs=1k count=4; echo $(wc -c < z)
+echo $(dd if=f status=none | wc -c)
+printf abcdef | dd bs=2 count=2 2>/dev/null
+dd if=n bs=1 skip=3 count=4 2>/dev/null
+dd if=n bs=4 skip=1 2>/dev/null
+dd if=f of=n bs=1 seek=3 count=2 2>/dev/null; cat n
+dd if=f of=n bs=1 seek=3 count=2 conv=notrunc 2>/dev/null; cat n
+dd if=f of=far bs=1 seek=5 count=1 2>/dev/null; tr '\0' . < far
+dd if=f conv=ucase 2>/dev/null
+dd if=n conv=swab 2>/dev/null
+printf abc | dd conv=swab 2>/dev/null
+printf abc | dd ibs=8 conv=sync 2>/dev/null | tr '\0' .
+dd if=n ibs=3 obs=4 2>&1 | head -2
+dd if=n bs=3 2>&1 >/dev/null | head -2
+dd if=n bs=4 count=1 status=noxfer
+dd if=/dev/null of=n 2>&1 | sed 's/[^ ]* s,/S,/'
+echo $(dd if=/dev/zero bs=2x512 count=1 2>/dev/null | wc -c)
+echo $(dd if=/dev/zero bs=1kB count=1 2>/dev/null | wc -c)
+dd if=n bs=4 count=5B 2>/dev/null
+dd if=n bs=4 count=5 iflag=count_bytes 2>/dev/null
+dd if=n bs=4 skip=5 iflag=skip_bytes 2>/dev/null
+dd if=f of=n oflag=append conv=notrunc 2>/dev/null; cat n
+dd if=nosuch of=x
+dd if=f of=nosuch/x
+dd if=f of=n conv=excl
+dd if=f of=x conv=nocreat
+dd if=n bs=0
+dd if=n bs=4q
+dd if=n nonsense
+dd if=n conv=ucase,lcase
+dd if=n status=loud
+dd if=/dev/urandom of=r bs=1M count=1 2>/dev/null; echo $(wc -c < r); rm r
+dd if=/dev/zero bs=1500 count=1 2>&1 >/dev/null | sed -n '3s/ copied.*//p'
+dd if=/dev/zero bs=2M count=3 2>&1 >/dev/null | sed -n '3s/ copied.*//p'
+
+== install
+@ mkdir -p src dst; echo 1 > src/a; echo 2 > src/b; echo old > dst/a
+install src/a new; cat new
+install -m 755 src/a src/b dst
+install -d x/y/z w
+install -dv x/y | sort
+install -D src/a p/q/r
+install -Dv src/a p/q/r
+install -D -t p/q src/a src/b
+install -t dst src/a
+install src dst
+install nosuch dst; echo $?
+install src/a src/b nosuch
+install src/a nosuch/x
+install src/a
+install
+install -v src/a src/b dst
+install -b src/b dst/a; cat dst/a dst/a~
+ln -s a dst/l; install src/b dst/l; cat dst/a dst/l
+install -m bogus src/a new
+install -T src/a dst
+install src/a src/a
+install -C src/a dst/b; cat dst/b
+install -p src/a new; [ new -nt src/a ] || [ src/a -nt new ] || echo same
+
 == c++
 # With a compiler that says what it was asked for.
 @ mkdir p; printf '%s\n' '#!/bin/sh' 'case " $* " in *" -### "*) printf " \"clang\"" >&2; for a; do [ "$a" = "-###" ] || printf " \"%s\"" "$a"; done >&2; echo >&2 ;; *) echo "$*" | sed "s/.* a.cpp//; s/ -lunwind.*//; s/ -###//; s, [^ ]*uncaught.o.*main_void,," ;; esac' > p/cxx-llvm; chmod +x p/cxx-llvm; echo > a.cpp

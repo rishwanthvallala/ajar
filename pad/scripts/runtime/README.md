@@ -48,6 +48,10 @@ Against wasmer `5bd2b7d3`, MIT:
 - **`abort()` inside a handler ends the program.** The C library's default
   action is that call, and it came back to the same handler for ever.
 - **A forked child hears signals.** Its instance had no callback.
+- **`set +o vi` gives the usual keys back**, and does not turn line editing off:
+  the page edits the line, and without it bash read the rest of a typed line from
+  the keyboard. bash's repository keeps the C made from its `.def` files, and
+  that is what is compiled: a change goes in both.
 - **Files by number**: `exec 3< file`, `/dev/fd/3`, `<( )` and `>( )`. The
   first three numbers after stderr were the sandbox's own folders'.
 - **A pipe is a stream, not "unknown"**, to a WASIX program: `node … | sort`

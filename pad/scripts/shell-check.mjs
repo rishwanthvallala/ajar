@@ -329,7 +329,12 @@ try {
   expect("and reads a line typed at it", /got typed\n1\n2\n3$/.test(await output()), await output());
   // The runtime gave a file the time it was made, for good: make rebuilt
   // nothing, and git saw no change that kept a file's length.
-  await prints("writing a file again changes its time, renaming it does not", "echo a > t1; sleep 1.1; echo b > t2; echo c > t1; [ t1 -nt t2 ] || [ ! t2 -nt t1 ] && echo newer; touch -d @5 t2 2>/dev/null; mv t2 t3; python -c 'import os,time; print(time.time() - os.stat(\"t1\").st_mtime < 1.05, int(os.stat(\"t3\").st_mtime) < 1000)'; rm -f t1 t3", /^newer\nTrue (True|False)$/);
+  await prints("writing a file again changes its time, renaming it does not", "echo a > t1; sleep 1.1; echo b > t2; echo c > t1; [ t1 -ot t2 ] || echo newer; touch -d @5 t2; mv t2 t3; date -r t3 +%s; rm -f t1 t3", "newer\n5");
+
+  // The shipped dd could do neither, and `set +o vi` left the terminal waiting.
+  await prints("dd makes a file, and writes to a pipe", "dd if=/dev/zero of=z bs=1k count=4 status=none; dd if=z status=none | wc -c; rm z", "4096");
+  await prints("vi's keys can be asked for, and given up", "set -o vi; set +o vi; echo on", "on");
+  await prints("and the terminal goes on", "echo still", "still");
 
   // ---- a language, first named in a script ----
   if (LANGUAGES) {

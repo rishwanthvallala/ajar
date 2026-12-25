@@ -11,6 +11,44 @@ index 972fcc7..6b8bdaf 100644
        pathexp \
        pcomplete \
        pcomplib \
+diff --git a/builtins/set.c b/builtins/set.c
+index f5ab289..d5b47e3 100644
+--- a/builtins/set.c
++++ b/builtins/set.c
+@@ -330,9 +330,11 @@ set_edit_mode (
+       isemacs = rl_editing_mode == 1;
+       if ((isemacs && *option_name == 'e') || (!isemacs && *option_name == 'v'))
+ 	{
+-	  if (interactive)
+-	    with_input_from_stream (stdin, "stdin");
+-	  no_line_editing = 1;
++	  /* The pad's page edits the line, not readline, so there is nothing
++	     to turn off: the usual keys again.  Without line editing bash
++	     prompts from inside the eval a typed line runs in, and reads
++	     the rest of that line from the keyboard. */
++	  rl_variable_bind ("editing-mode", "emacs");
+ 	}
+     }
+   return 1-no_line_editing;
+diff --git a/builtins/set.def b/builtins/set.def
+index 8ee0165..2a59b1a 100644
+--- a/builtins/set.def
++++ b/builtins/set.def
+@@ -443,9 +443,11 @@ set_edit_mode (on_or_off, option_name)
+       isemacs = rl_editing_mode == 1;
+       if ((isemacs && *option_name == 'e') || (!isemacs && *option_name == 'v'))
+ 	{
+-	  if (interactive)
+-	    with_input_from_stream (stdin, "stdin");
+-	  no_line_editing = 1;
++	  /* The pad's page edits the line, not readline, so there is nothing
++	     to turn off: the usual keys again.  Without line editing bash
++	     prompts from inside the eval a typed line runs in, and reads
++	     the rest of that line from the keyboard. */
++	  rl_variable_bind ("editing-mode", "emacs");
+ 	}
+     }
+   return 1-no_line_editing;
 diff --git a/builtins/wait.c b/builtins/wait.c
 index 06919f2..08f3d80 100644
 --- a/builtins/wait.c

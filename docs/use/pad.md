@@ -743,8 +743,7 @@ It is bash, on a sandbox that is not quite a computer. Not here, with what to
 do instead:
 
 - **`mkfifo`.** `<( … )` and `>( … )` are here, and `coproc`.
-- **Permissions and times.** `chmod` succeeds and changes nothing — any file can
-  be run — and `touch -d` cannot set a time.
+- **Permissions.** `chmod` succeeds and changes nothing — any file can be run.
 - **A pipe, on a busy computer,** now and then finishes its work and never
   ends. Ctrl-C brings the prompt back and no file is lost. If it happens again,
   write to a file and read that: `sort big.txt > /tmp/s`, then `tail /tmp/s`.
