@@ -391,6 +391,24 @@ const state = () => page.evaluate(() => window.__pad?.preview?.());
 await page.locator("#terminal .xterm-helper-textarea").focus();
 await page.keyboard.press("Control+C");
 await page.waitForTimeout(1500);
+// A server waiting for its first visitor heard no ctrl-c: it was ended from
+// outside, and its port stayed taken (25 December). Then kill, and kill -9.
+const WAITS = "import socket\ns = socket.socket()\ns.bind(('127.0.0.1', 5052))\ns.listen()\nprint('it waits', flush=True)\ns.accept()\n";
+await page.keyboard.type(`echo ${Buffer.from(WAITS, "utf8").toString("base64")} | base64 -d > waits.py; clear\n`);
+await page.waitForTimeout(1500);
+const waiting = [];
+for (let i = 0; i < 2; i++) {
+  await page.keyboard.type("clear; python3 waits.py\n");
+  waiting.push(await until(async () => /^it waits/m.test(await terminalText("terminal")), 10_000));
+  await page.waitForTimeout(500);
+  await page.keyboard.press("Control+C");
+  waiting.push(await until(async () => /KeyboardInterrupt/.test(await terminalText("terminal")), 5000));
+}
+await page.keyboard.type("clear; for s in TERM KILL INT; do python3 waits.py & sleep 2; kill -$s $!; wait $! 2>/dev/null; echo ended $?; done\n");
+waiting.push(await until(async () => /ended 143[^]*it waits[^]*ended 137[^]*it waits[^]*ended \d/.test(await terminalText("terminal")), 20_000));
+waiting.every(Boolean)
+  ? ok("a server waiting for its first visitor ends at ctrl-c, kill and kill -9, and the next has its port")
+  : fail(`a server waiting for its first visitor: ${waiting}, and the terminal ${JSON.stringify((await terminalText("terminal")).slice(-600))}`);
 // The API in a terminal of its own, then the app: the one started last is what the preview opens on.
 await page.click("#new-terminal");
 await page.locator("#terminal-2 .xterm-helper-textarea").focus();
