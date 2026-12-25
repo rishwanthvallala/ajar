@@ -215,8 +215,9 @@ grep sed awk find diff patch cmp xargs tree stat du split which rev
 tar gzip gunzip zip unzip bzip2 xz         archives
 sha256sum md5sum sha1sum hexdump xxd       checksums and bytes
 python3 pip qjs jq curl wget              scripting, data and fetching
-sqlite3 bc watch timeout less file         and these
-nano                                       an editor in the terminal
+sqlite3 bc watch timeout file              and these
+git make perl less                         fetched when you first use them
+nano vim                                   editors in the terminal
 ```
 
 `awk` is The One True Awk — the awk on a Mac — with `system()`, pipes to and
@@ -306,9 +307,8 @@ each the height of the screen.
 **Screen reader**, beside New terminal, lets a screen reader read what the
 terminals print. Your browser remembers it, as it does the theme.
 
-What does not run here is anything that takes over the whole screen — vim, top.
-`less` prints the whole file, and you scroll back. `python3` on its own gives
-you its prompt, and `nano` is below.
+Programs that take over the whole screen work: `vim`, `less`, `nano`. There is
+no `top`. `python3` on its own gives you its prompt, and `nano` is below.
 
 ### Running a server
 
@@ -660,9 +660,26 @@ running a compiled class under one. In a browser too old for the fast compiler
 compiling takes several seconds instead. Programs read input with `Scanner` as
 usual. There is no `jshell`, and nothing that opens a window.
 
-**No `gcc`, no Ruby, no `git` or `make`.** There is no `gcc` for this kind of
+**Perl is Perl 5.42**, with the modules that come with it and none from CPAN.
+
+**`make` is GNU make 4.4.1.** What a makefile's recipes need — a compiler, say —
+is fetched before it starts. A makefile written on the same line as the `make`
+that reads it is not looked into, so there run `make` as a line of its own.
+
+**`git` is git 2.51, for this tab.** Commits, branches, merges, rebases, stashes
+and hooks work, and so do `clone`, `pull` and `push` between folders. Two things
+do not:
+
+- **The history is not kept.** A `.git` folder is not saved with the pad, so a
+  reload has your files and none of your commits.
+- **No GitHub, or any other site.** The sandbox has no network for git, and it
+  says so.
+
+Before the first commit, tell it who you are, as on any new machine:
+`git config --global user.name "…"` and `user.email "…"`.
+
+**No `gcc`, no Ruby.** There is no `gcc` for this kind of
 sandbox at all; C is clang. Ruby and Zig exist but do not work well enough yet.
-A Makefile is kept and indented with tabs, but nothing here runs it.
 
 **What a pad keeps.** As many files and bytes as its plan allows (below). A
 file a command makes that the pad cannot keep — past the count, or with a name it cannot hold, a
@@ -674,7 +691,7 @@ what tools leave behind: `__pycache__` and `.pyc` files, `node_modules`, a
 your terminals share, and `/tmp` is each terminal's own; both are the sandbox's
 and gone after a reload.
 
-**No `ssh` or `vim`.** `nano` is there.
+**No `ssh`.** Nothing here can open such a connection.
 
 **Nothing is private** in a pad anyone opens: anyone with the link can read
 and change the folder. Pads you control decide who can, but every pad is
@@ -734,7 +751,7 @@ do instead:
 - **`pip install … | tail`** installs, and is not written down. An install goes
   into `requirements.txt` when it is a line of its own; joined with `;` or a
   pipe it does not, because the line's result is then `tail`'s, not pip's.
-- **`git`, `ssh`, `apt`, `docker`, `make`, `man`** are not here, and say so.
+- **`ssh`, `apt`, `docker`, `man`** are not here, and say so.
 
 ## If a command hangs
 

@@ -1,0 +1,231 @@
+#!/usr/bin/env node
+// The programs the pad builds for itself — make, git, vim, less and perl —
+// used as they are used anywhere: a source edited and built again, a merge, a
+// page of a log, a file changed by vim's keys, a script with modules.
+//
+//   npx vite build && node scripts/programs-check.mjs
+//   PAD_ORIGIN=https://code.rishwanth.dev node scripts/programs-check.mjs
+//
+// They come from build-programs.mjs, and this passes with nothing checked
+// where they have not been built, as on CI.
+
+import { createServer } from "node:http";
+import { existsSync } from "node:fs";
+import { readFile, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { extname, join, normalize } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+
+const { chromium } = createRequire(new URL("../../web/package.json", import.meta.url))("playwright");
+import { marked } from "./check-mark.mjs";
+const ROOT = fileURLToPath(new URL("../dist/", import.meta.url));
+const PORT = 5253;
+const LIVE = process.env.PAD_ORIGIN ?? null;
+// Built by runtime/programs.sh and build-programs.mjs, which CI does not run.
+const own = existsSync(join(ROOT, "packages/own.json")) ? await readFile(join(ROOT, "packages/own.json"), "utf8") : "";
+if (!LIVE && !own.includes('"ajar/git"')) {
+  console.log("  the pad's own programs are not in its packages (build-programs.mjs): nothing to check");
+  process.exit(0);
+}
+const TYPES = {
+  ".html": "text/html", ".css": "text/css", ".json": "application/json", ".map": "application/json",
+  ".wasm": "application/wasm", ".webc": "application/webc", ".js": "text/javascript", ".mjs": "text/javascript",
+};
+
+const server = createServer(async (req, res) => {
+  res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+  res.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
+  res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+  const path = normalize(new URL(req.url, "http://x").pathname).replace(/^(\.\.[/\\])+/, "");
+  if (path.startsWith("/api/pad/")) {
+    res.setHeader("Content-Type", "application/json");
+    return res.end(req.method === "PUT" ? JSON.stringify({ seq: 1 }) : JSON.stringify({ exists: false, seq: 0, files: {} }));
+  }
+  if (path === "/sw.js") res.setHeader("Service-Worker-Allowed", "/");
+  try {
+    const file = join(ROOT, path);
+    const body = await readFile(file);
+    res.setHeader("Content-Type", TYPES[extname(file)] ?? "application/octet-stream");
+    res.end(body);
+  } catch {
+    res.setHeader("Content-Type", "text/html");
+    res.end(await readFile(join(ROOT, "index.html")));
+  }
+});
+if (!LIVE) await new Promise((r) => server.listen(PORT, r));
+const ORIGIN = LIVE ?? `http://127.0.0.1:${PORT}`;
+
+const profile = process.env.PROFILE ?? (await mkdtemp(join(tmpdir(), "pad-programs-")));
+const context = await marked(await chromium.launchPersistentContext(profile, { channel: process.env.PAD_BROWSER_CHANNEL || undefined, headless: true, viewport: { width: 1280, height: 800 } }), ORIGIN);
+const page = context.pages()[0] ?? (await context.newPage());
+const pageErrors = [];
+page.on("pageerror", (e) => pageErrors.push(e.message));
+
+const failed = [];
+const expect = (name, pass, detail) => {
+  console.log(pass ? `  ok   ${name}` : `  FAIL ${name}\n         ${detail}`);
+  if (!pass) failed.push(`  FAIL ${name}`);
+};
+
+// A page that has stopped answers no question, and playwright waits for one
+// without end: on CI the job was cancelled after its hour, and its output with
+// it (22 December). So this ends itself, and says where it was.
+let doing = "opening the pad";
+const DEADLINE = 10 * 60_000;
+setTimeout(() => {
+  console.log(`  FAIL stopped after ${DEADLINE / 60_000} minutes at: ${doing}`);
+  process.exit(1);
+}, DEADLINE).unref();
+
+const settle = (ms = 150) => page.waitForTimeout(ms);
+const idle = (ms) => page.waitForFunction(() => window.__pad?.shellBusy() === false, null, { timeout: ms }).then(() => true, () => false);
+/** What the last command printed, without its colours and what a pager sets. */
+const output = async () => (await page.evaluate(() => window.__pad.lastOutput() ?? "")).replace(/\r|\x1b(\[[?>\d;]*[A-Za-z]|[=>])/g, "").trimEnd();
+const screen = () => page.evaluate(() => (document.querySelector("#terminal .xterm-rows")?.innerText ?? "").replace(/\u00a0/g, " "));
+const lastLine = async () => (await screen()).split("\n").map((l) => l.trimEnd()).filter(Boolean).at(-1) ?? "";
+const press = (key) => page.keyboard.press(key);
+async function paste(text) {
+  await page.evaluate((t) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", t);
+    document.querySelector("#terminal .xterm-helper-textarea").dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  }, text);
+}
+/** Paste a command, of however many lines, press Enter, and give back what it printed. */
+async function run(command, ms = 30_000) {
+  doing = command.slice(0, 200);
+  const before = await page.evaluate(() => window.__pad.ran());
+  await paste(command);
+  await press("Enter");
+  // One more has ended than had. That the shell is free would not say so: it
+  // is before the command begins, too, and a slow machine is slow to begin.
+  const ended = await page.waitForFunction((n) => window.__pad.ran() > n, before, { timeout: ms }).then(() => true, () => false);
+  // Over, and staying so: a paste of several commands is several of them.
+  const over = ended && (await idle(ms)) && (await settle(80), await idle(ms));
+  return over ? await output() : `still running after ${ms} ms: ${await lastLine()}`;
+}
+/**
+ * One command and what it has to print: the text, or a pattern. A pipe that
+ * does not end is stopped and asked once more, and that is said: on a busy
+ * machine the runtime loses the end of one now and then, `cat x | grep y` too
+ * (docs/open-points.md), and all after it would fail for that.
+ */
+async function prints(name, command, want, ms) {
+  let got = await run(command, ms);
+  if (got.startsWith("still running") && command.includes("|")) {
+    console.log(`  note: a pipe did not end, and is asked again: ${command.slice(0, 80)}`);
+    await press("Control+c");
+    await idle(10_000);
+    got = await run(command, ms);
+  }
+  expect(name, want instanceof RegExp ? want.test(got) : got === want, `got ${JSON.stringify(got.slice(-400))}, wanted ${want instanceof RegExp ? want : JSON.stringify(want)}`);
+}
+
+try {
+  await page.goto(`${ORIGIN}/`, { waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => window.__pad, null, { timeout: 60_000 });
+  // The editor comes last: before it the terminal shows a prompt and may not
+  // be listening, and a line pasted then is lost.
+  await page.waitForFunction(() => window.monaco, null, { timeout: 60_000 });
+  await idle(60_000);
+  await page.click("#terminal");
+  // Not `idle`: the runtime may still be on its way, from Wasmer's CDN where
+  // there is no mirror, and until it is here nothing is busy.
+  await paste("echo ready"); await press("Enter");
+  const answered = await page.waitForFunction(() => /^ready/.test(window.__pad.lastOutput() ?? ""), null, { timeout: 240_000 }).then(() => true, () => false);
+  expect("the shell answers", answered, await lastLine());
+  await idle(30_000);
+
+  const type = (text) => page.keyboard.type(text);
+  /** A full-screen program: started, given keys, and what is on the screen. */
+  async function keys(command, ...presses) {
+    doing = command;
+    await paste(command);
+    await press("Enter");
+    // Here, and drawing: its first use fetches it.
+    await page.waitForFunction(() => window.__pad.shellBusy(), null, { timeout: 60_000 }).catch(() => {});
+    await settle(2500);
+    for (const p of presses) {
+      if (/^(Enter|Escape|Arrow\w+|Control\+.)$/.test(p)) await press(p);
+      else await type(p);
+      await settle(250);
+    }
+  }
+  const shows = async (name, want) => { const got = await screen(); expect(name, want.test(got), JSON.stringify(got.slice(-500))); };
+
+  // ---- make ----
+  await run("printf 'out: in\\n\\tsort $< > $@\\nall: a b\\na b:\\n\\t@sleep .2; echo made $@ $(shell echo x)\\nbad:\\n\\tfalse\\nsub:\\n\\t$(MAKE) out\\n' > Makefile; printf 'b\\na\\n' > in");
+  await prints("make builds, and says when there is nothing to do", "make; make; cat out", "sort in > out\nmake: 'out' is up to date.\na\nb", 120_000);
+  await prints("a source changed is built again, though it is as long", "sleep 1; printf 'd\\nc\\n' > in; make; cat out", "sort in > out\nc\nd");
+  await prints("several at once, and a makefile's own shell", "make -j2 all | sort", "made a x\nmade b x");
+  await prints("a recipe that fails fails make, and says where", "make bad; echo $?; make none; echo $?", /^false\nmake: \*\*\* \[Makefile:7: bad\] Error 1\n2\nmake: \*\*\* No rule to make target 'none'\. {2}Stop\.\n2$/);
+  await prints("make runs make", "touch in; sleep 1; touch in; make sub", /make\[1\]: Entering directory.*\nsort in > out\nmake\[1\]: Leaving directory/);
+  await run("printf 'int puts(const char*);int main(){puts(\"built\");}' > p.c; printf 'p: p.o\\n' > c.mk");
+  await prints("what a makefile compiles with is fetched before it runs", "make -f c.mk p && ./p", /cc +-c -o p\.o p\.c\ncc +p\.o +-o p\nbuilt$/, 300_000);
+
+  // ---- git ----
+  await run("rm -f ./*; git config --global user.name 'A Person'; git config --global user.email a@example.com; git config --global init.defaultBranch main", 120_000);
+  await prints("git commits every change, those of a moment and a length included", "git init -q g; cd g; for i in 1 2 3 4 5; do echo $i > f; git add .; git commit -qm \"commit $i\"; done; git log --oneline | wc -l; git status --short; find .git -name 'tmp_*' | wc -l", "5\n0");
+  await prints("a branch, a merge and its graph", "git switch -qc side; echo s > s; git add .; git commit -qm side; git switch -q -; echo 6 > f; git commit -qam six; git merge -q side -m merged; git log --format=%s --graph | head -4", /^\* {3}merged\n\|\\ {2}\n\| \* side\n\* \| six$/);
+  await prints("a conflict is marked, and given up", "git switch -qc other HEAD~2; echo x > f; git commit -qam x; git merge main; echo $?; cat f; git merge --abort; git status --short; git switch -q main", /CONFLICT \(content\).*\n.*\n1\n<<<<<<< HEAD\nx\n=======\n6\n>>>>>>> main$/);
+  await prints("stash, rebase and gc", "echo y >> f; git stash -q; git stash pop -q; git diff --stat | tail -1; git checkout -q f; git rebase -q HEAD~1; echo $?; git gc -q; git fsck 2>/dev/null; git count-objects -v | grep ^garbage:", / 1 file changed, 1 insertion\(\+\)\n0\n(.*\n)*garbage: 0$/);
+  await prints("another folder is cloned, pulled from and pushed to", "cd ..; git clone -q g h; cd h; echo n > n; git add n; git commit -qm n; git push -q origin HEAD:pushed; git -C ../g log -1 --format=%s pushed; git pull -q; echo $?; cd ../g", "n\n0");
+  await prints("a site is not, and why is said", "git clone https://github.com/a/b 2>&1 | grep network", /a pad has no network for git/);
+  await prints("a hook runs", "mkdir -p .git/hooks; printf '#!/bin/sh\\necho hook ran\\n' > .git/hooks/pre-commit; echo h > h; git add h; git commit -qm h; rm .git/hooks/pre-commit", "hook ran");
+  await run("for i in $(seq 30); do echo $i > f; git commit -qam \"many $i\"; done");
+  await keys("git log", "/many 7", "Enter");
+  await shows("a long log is paged, and searched", /many 7\n/);
+  await press("q"); await idle(10_000);
+  await keys("git commit --amend", "Control+k", "amended", "Control+x", "y", "Enter"); await idle(10_000);
+  await prints("a message is written in the editor", "git log -1 --format=%s", "amended");
+  await run("echo z >> f");
+  await keys("git add -p", "y", "Enter"); await idle(10_000);
+  await prints("and part of a file is staged by answering", "git status --short; git commit -qm z", "M  f");
+
+  // ---- less ----
+  await keys("seq 500 | less", "G");
+  await shows("less reads a pipe, and its keys from the terminal", /499\n500\n\(END\)/);
+  await press("q"); await idle(10_000);
+  await prints("into a pipe it only passes on, and more ends by itself", "seq 3 | less | wc -l; seq 2 | more", "3\n1\n2");
+
+  // ---- vim ----
+  await run("cd ..; printf 'def f(x):\\n    return x\\n' > a.py; vim --version | head -1", 120_000);
+  await keys("vim a.py", "Go", "print(f(3))", "Escape", ":set nu", "Enter");
+  await shows("vim edits, by its own keys", /1 def f\(x\):\n +2 +return x\n +3 +print\(f\(3\)\)\n/);
+  await type(":w"); await press("Enter"); await settle(300);
+  await type(":!python %"); await press("Enter"); await settle(1500);
+  await shows("runs a command", /\n3\n+Press ENTER/);
+  await press("Enter"); await settle(300);
+  await type(":help undo"); await press("Enter"); await settle(800);
+  await shows("has its help", /undo\.txt \[Help\]/);
+  await type(":qa"); await press("Enter"); await idle(10_000);
+  await prints("and what it wrote is there", "tail -1 a.py", "print(f(3))");
+  await keys("vim a.py", "dd", "Control+z"); await idle(10_000);
+  await prints("ctrl-z leaves it stopped", "jobs", /Stopped +vim a\.py/);
+  await keys("fg", ":q!", "Enter"); await idle(10_000);
+  await prints("and fg goes on with it", "jobs; tail -1 a.py", "print(f(3))");
+
+  // ---- perl ----
+  await prints("perl's one line", "printf 'a b\\nc d\\n' | perl -lane 'print $F[1]'; perl -pi -e 's/x/y/g' a.py; head -1 a.py", "b\nd\ndef f(y):", 120_000);
+  await run([
+    "cat > t.pl <<'E'", "#!/usr/bin/perl", "use strict; use warnings;", "use Data::Dumper; use List::Util qw(sum); use JSON::PP; use POSIX qw(floor); use Digest::MD5 qw(md5_hex); use Storable qw(dclone); use Encode;",
+    "$Data::Dumper::Indent = 0;", "print Dumper(dclone({ a => [1, 2**40] })), ' ', sum(1 .. 10), ' ', encode_json([1, 'x']), ' ', md5_hex('a'), \"\\n\";",
+    "my $said = `echo from shell`; print $said; system('sh', '-c', 'exit 3'); print $? >> 8, \"\\n\";",
+    "my $pid = fork() // die; if (!$pid) { exit 5 } waitpid($pid, 0); print $? >> 8, \"\\n\";",
+    "eval { local $SIG{ALRM} = sub { die \"alarm\\n\" }; alarm 1; sleep 5 }; print $@;", "E",
+  ].join("\n"));
+  await prints("its modules, a program's output, a fork and an alarm", "chmod +x t.pl; ./t.pl", "$VAR1 = {'a' => [1,'1099511627776']}; 55 [1,\"x\"] 0cc175b9c0f1b6a831c399e269772661\nfrom shell\n3\n5\nalarm");
+
+  expect("no page errors", pageErrors.length === 0, pageErrors.join(" | "));
+} catch (e) {
+  expect("the run completed", false, String(e.message).split("\n")[0]);
+} finally {
+  await context.close();
+  if (!process.env.PROFILE) await rm(profile, { recursive: true, force: true });
+  server.close();
+}
+
+if (failed.length) console.log(`\n  failed:\n${failed.join("\n")}`);
+console.log(failed.length ? `\n  ${failed.length} failed` : "\n  make, git, vim, less and perl are what they are anywhere");
+process.exit(failed.length ? 1 : 0);

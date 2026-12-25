@@ -963,14 +963,6 @@ printf '%s\n' '$HOMEX $(x) ${A}x \$A $NOPE. $1 $$' | A=1 envsubst
 printf '$A $B\n' | A=1 B=2 envsubst '$A'
 printf '${A:-def}\n' | envsubst
 envsubst -v '$A ${B} $A'
-less t
-less -p x t
-less -R -p two t
-less -N t >/dev/null; echo $?
-less nosuch 2>&1; echo $?
-> less: nosuch: No such file or directory
-> 1
-cat t | less
 dos2unix crlf; echo $?
 dos2unix *; echo $?
 dos2unix i.png; echo $?
@@ -1334,7 +1326,7 @@ new.txt :: hi<enter><enter>x^O<enter>^X
 @ printf 'one\n' > t.txt; printf 'two\n' > u.txt
 t.txt :: A^O<bs><bs><bs><bs><bs>u.txt<enter>n^C^Xn
 == --help
-for c in sort tail find diff patch cmp tree du stat split xargs zip unzip bzip2 bunzip2 xz unxz hexdump xxd cal rev which sha256sum sha1sum md5sum mv cp rm tar chmod chown chgrp whoami logname groups id hostname timeout watch less more file strings column envsubst shasum uuidgen iconv dos2unix unix2dos tput stty bc sqlite3; do $c --help </dev/null 2>/dev/null | head -1 | grep -q "^usage: " || echo "$c"; done; echo asked
+for c in sort tail find diff patch cmp tree du stat split xargs zip unzip bzip2 bunzip2 xz unxz hexdump xxd cal rev which sha256sum sha1sum md5sum mv cp rm tar chmod chown chgrp whoami logname groups id hostname timeout watch file strings column envsubst shasum uuidgen iconv dos2unix unix2dos tput stty bc sqlite3; do $c --help </dev/null 2>/dev/null | head -1 | grep -q "^usage: " || echo "$c"; done; echo asked
 > asked
 sort --help | sed -n 1p; timeout 5 rev --help
 > usage: sort [options] [FILE]...

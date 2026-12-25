@@ -326,7 +326,7 @@ export class Shell {
       // it the pad's own commands (commands.ts), and last those pip installs
       // with a package: black, pytest, http.
       `export PATH="${BIN}:$PATH:${DEPS}/bin"`,
-      "export USER=root LOGNAME=root SHELL=/bin/bash TERM=xterm-256color LANG=C.UTF-8 PAGER=cat EDITOR=nano",
+      "export USER=root LOGNAME=root SHELL=/bin/bash TERM=xterm-256color LANG=C.UTF-8 PAGER=cat MORE=-EX GIT_PAGER=less GIT_SSH_COMMAND=git-remote-https EDITOR=nano",
       // Where `pip install` puts things, and where python looks for them.
       //
       // Neither is a convenience. python's own site-packages is under a

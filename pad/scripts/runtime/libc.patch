@@ -1,3 +1,42 @@
+diff --git a/libc-bottom-half/cloudlibc/src/libc/sys/select/pselect.c b/libc-bottom-half/cloudlibc/src/libc/sys/select/pselect.c
+index d555040..1b2c405 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/sys/select/pselect.c
++++ b/libc-bottom-half/cloudlibc/src/libc/sys/select/pselect.c
+@@ -18,12 +18,11 @@ int pselect(int nfds, fd_set *restrict readfds, fd_set *restrict writefds,
+     return -1;
+   }
+ 
+-  // This implementation does not support polling for exceptional
+-  // conditions, such as out-of-band data on TCP sockets.
+-  if (errorfds != NULL && errorfds->__nfds > 0) {
+-    errno = ENOSYS;
+-    return -1;
+-  }
++  // There are no exceptional conditions here, such as out-of-band data on a
++  // TCP socket, so there are none to tell of. It was an error to ask, which
++  // vim does whenever it waits for a key.
++  if (errorfds != NULL)
++    FD_ZERO(errorfds);
+ 
+   // Replace NULL pointers by the empty set.
+   fd_set empty;
+diff --git a/libc-bottom-half/cloudlibc/src/libc/sys/stat/stat_impl.h b/libc-bottom-half/cloudlibc/src/libc/sys/stat/stat_impl.h
+index 99269cc..119633a 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/sys/stat/stat_impl.h
++++ b/libc-bottom-half/cloudlibc/src/libc/sys/stat/stat_impl.h
+@@ -44,6 +44,12 @@ static inline void to_public_stat(const __wasi_filestat_t *in,
+       .st_ctim = timestamp_to_timespec(in->ctim),
+   };
+ 
++  // The engine keeps no permissions. Anything may be read, written and run,
++  // so that is what is said: with none at all, vim opened every file
++  // read-only, and git and others found no program they could run.
++  out->st_mode = in->filetype == __WASI_FILETYPE_SYMBOLIC_LINK ? 0777
++      : in->filetype == __WASI_FILETYPE_CHARACTER_DEVICE ? 0620 : 0755;
++
+   // Convert file type to legacy types encoded in st_mode.
+   switch (in->filetype) {
+     case __WASI_FILETYPE_BLOCK_DEVICE:
 diff --git a/libc-top-half/musl/src/internal/wasix_groups.h b/libc-top-half/musl/src/internal/wasix_groups.h
 new file mode 100644
 index 0000000..40c6dd7
@@ -244,6 +283,43 @@ index 2fa834f..9481cee 100644
 -#endif
 +	return 0;
  }
+diff --git a/libc-top-half/musl/src/unistd/setsid.c b/libc-top-half/musl/src/unistd/setsid.c
+index 0bba631..4c35a94 100644
+--- a/libc-top-half/musl/src/unistd/setsid.c
++++ b/libc-top-half/musl/src/unistd/setsid.c
+@@ -1,15 +1,23 @@
+ #include <unistd.h>
+ #include <errno.h>
+-#ifdef __wasilibc_unmodified_upstream
+-#include "syscall.h"
+-#endif
++#include "wasix_groups.h"
+ 
++/*
++ * A group of its own, which the terminal's keys no longer reach. The engine
++ * has no call for a session apart from the terminal's: closing the terminal
++ * still ends it.
++ */
+ pid_t setsid(void)
+ {
+-#ifdef __wasilibc_unmodified_upstream
+-	return syscall(SYS_setsid);
+-#else
+-	errno = EINVAL;
+-	return -1;
+-#endif
++	pid_t self = getpid();
++	if (getpgrp() == self) {
++		errno = EPERM;
++		return -1;
++	}
++	int e = __wasix_proc_group_set(0, 0);
++	if (e) {
++		errno = e;
++		return -1;
++	}
++	return self;
+ }
 diff --git a/libc-top-half/musl/src/unistd/tcgetpgrp.c b/libc-top-half/musl/src/unistd/tcgetpgrp.c
 index 15fc0c3..1ef9e7c 100644
 --- a/libc-top-half/musl/src/unistd/tcgetpgrp.c
@@ -311,4 +387,47 @@ index 1afb473..4f9c836 100644
 +	}
  	return 0;
 -#endif
+ }
+diff --git a/libc-top-half/musl/src/unistd/ttyname_r.c b/libc-top-half/musl/src/unistd/ttyname_r.c
+index 48487bf..fea7bbc 100644
+--- a/libc-top-half/musl/src/unistd/ttyname_r.c
++++ b/libc-top-half/musl/src/unistd/ttyname_r.c
+@@ -4,7 +4,6 @@
+ #ifdef __wasilibc_unmodified_upstream /* WASI has no ttyname */
+ #include "syscall.h"
+ #else
+-#include <wasi/api.h>
+ #include <string.h>
+ #endif
+ 
+@@ -32,24 +31,11 @@ int ttyname_r(int fd, char *name, size_t size)
+ 
+ 	return 0;
+ #else
+-	__wasi_tty_t tty;
+-	int r = __wasi_tty_get(&tty);
+-	if (r != 0) {
+-		errno = r;
+-		return 0;
+-	}
+-	if (fd == 0 && tty.stdin_tty == __WASI_BOOL_TRUE)  {
+-		strncpy(name, "/dev/stdin", size);
+-		return 0;
+-	}
+-	if (fd == 1 && tty.stdout_tty == __WASI_BOOL_TRUE)  {
+-		strncpy(name, "/dev/stdout", size);
+-		return 0;
+-	}
+-	if (fd == 2 && tty.stderr_tty == __WASI_BOOL_TRUE)  {
+-		strncpy(name, "/dev/stderr", size);
+-		return 0;
+-	}
+-	return ENOTTY;
++	/* One terminal, and one name that opens it for keys and screen both:
++	 * /dev/stderr, which this said, cannot be read. */
++	if (!isatty(fd)) return errno;
++	if (size < sizeof "/dev/tty") return ERANGE;
++	strcpy(name, "/dev/tty");
++	return 0;
+ #endif
  }

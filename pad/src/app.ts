@@ -23,7 +23,7 @@ import { JavacBridge } from "./javac/bridge";
 import { FetchBridge } from "./fetch-bridge";
 import { PreviewBrowser } from "./preview";
 import { at, interpreterFor, prefetch, prefetchBytes, ROOT, Runtime, spareConnection } from "./runtime";
-import { neededBy, quoted, runnerFor, TOOLCHAINS, scriptsIn, withoutHeredocs } from "./toolchains";
+import { isMakefile, neededBy, quoted, recipesIn, runnerFor, TOOLCHAINS, scriptsIn, withoutHeredocs } from "./toolchains";
 import { type Finished, type Shell } from "./shell";
 import type { TerminalSession } from "./terminals";
 import { loadEditor } from "./editor-load";
@@ -3879,7 +3879,7 @@ export class App {
         // its first line says so or its name does; nor does a program.
         if (!text || text.length > 200_000 || text.includes("\0") || /^#!(?!.*sh\b)/.test(text)) continue;
         if (!text.startsWith("#!") && (interpreterFor(path) || runnerFor(path))) continue;
-        const body = withoutHeredocs(text);
+        const body = isMakefile(path) ? recipesIn(text) : withoutHeredocs(text);
         said += `\n${body}`;
         next.push(...scriptsIn(body));
       }

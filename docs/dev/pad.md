@@ -67,7 +67,7 @@ since 20 October it is The One True Awk, built for the sandbox (see
 | `diff`, `patch`, `cmp`, `zip`, `unzip`, `bzip2`, `bunzip2`, `xz`, `unxz`, `tree`, `xargs`, `xxd`, `which` | No port published anywhere |
 | `sort`, `tail`, `split`, `stat`, `du`, `sha256sum`, `sha1sum`, `md5sum` | Advertised by the shipped coreutils and **not compiled into it** |
 | `hexdump`, `cal`, `rev` | Published in `syrusakbary/util-linux`, where only `cal` runs |
-| `nano` / `edit` | Neither nano nor vim can be installed, and curses cannot start |
+| `nano` / `edit` | None can be installed, and Python's curses cannot start |
 | `find` | Published and working, but it cannot spawn, so `-exec` produces nothing — and it exits 1 even on success, unable to restore its cwd |
 
 `sort` and `tail` are a file each, being large. The rest of these live in
@@ -598,12 +598,22 @@ Still real and unfixed:
 `find -exec` was on this list — it produced nothing in all three forms, being
 unable to spawn — until `find` became a shim like the rest.
 
-**`git` works, and needs `--no-pager`.** `git log` alone spawns a pager that
-does not exist and exits 79 with no output — indistinguishable from a commit
-that never happened, and reported that way here before being diagnosed. If git
-is ever shipped, `shell.ts` has to set `GIT_PAGER=cat`. Asked for on 30 October
-and left for a decision — where its history would live, and whether remotes
-are wanted: [open-points.md](../open-points.md#git-in-the-pad).
+**`make`, `git`, `vim`, `less` and `perl` are ours**, since 25 December: built
+from source for the pad's own runtime (`scripts/runtime/programs.sh`), packed by
+`scripts/build-programs.mjs`, and fetched when a line first names one, as a
+language is. `programs-check.mjs` uses them as a person does. Four things about
+them are not plain from the code:
+
+- **They need our runtime**, not the registry's. `less` and vim read their keys
+  from `/dev/tty`, and make and git go by the time a file changed; the
+  registry's engine has an empty file for the first, and never updated the
+  second.
+- **`less` is git's pager and nobody else's.** `PAGER` is `cat`: a program that
+  pages unasked would fetch `less`, and wait on a key, in a script too.
+- **A makefile is read before `make` runs** (`recipesIn`), for the compilers its
+  recipes name. One that is made on the same line is not there to be read.
+- **git's history goes with the tab**, and there are no remotes:
+  [open-points.md](../open-points.md#git-in-the-pad).
 
 Registry presence is **not** installability. Every `kilyanni/*` and `liftm/*`
 package returns full metadata from the GraphQL API and then fails
@@ -2238,9 +2248,8 @@ Cache Storage, and the switch.
   command exit, which is a real transaction boundary — it either ran or it did
   not, and a half-written file is never shared. Fine for paste-run-look; wrong
   for a dev server.
-- **No `make`, `ssh`, `vim` or `less`.** `ssh` is impossible rather than
-  unbuilt. `curl` is the page's (above), not curl's. `make` is possible now that spawning works
-  and is simply not written. `nano` exists; `vim` does not.
+- **No `ssh`**, which is impossible rather than unbuilt. `curl` is the page's
+  (above), not curl's.
 
 ## Saving when it goes wrong (audit of 17 October)
 

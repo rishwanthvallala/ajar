@@ -993,31 +993,6 @@ def _inputs(name, paths):
             yield path, None
 
 
-def cmd_less(argv):
-    """usage: less FILE...
-
-    All of it, at once: the terminal scrolls back, and holds more than a page. Its options are taken, and change nothing."""
-    paths, i = [], 0
-    while i < len(argv):
-        a = argv[i]
-        i += 1
-        if a == "-" or not a.startswith(("-", "+")):
-            paths.append(a)
-        elif re.fullmatch(r"-[a-zA-Z~#?]*[bhjkopPtTxyzDO#]", a):
-            i += 1    # its value, in the next word
-    if not paths and os.isatty(0):
-        raise Usage("missing file name")
-    status = 0
-    for path, data in _inputs("less", paths):
-        if data is None:
-            status = 1
-            continue
-        sys.stdout.buffer.write(data)
-        if data and not data.endswith(b"\n") and os.isatty(1):
-            sys.stdout.buffer.write(b"\n")
-    return status
-
-
 MAGIC = [
     (b"\x89PNG\r\n\x1a\n", "PNG image data", "image/png"), (b"\xff\xd8\xff", "JPEG image data", "image/jpeg"),
     (b"GIF8", "GIF image data", "image/gif"), (b"%PDF-", "PDF document", "application/pdf"),
@@ -2459,7 +2434,7 @@ COMMANDS = {
     "chmod": cmd_chmod, "chown": cmd_chown, "chgrp": cmd_chgrp,
     "whoami": cmd_whoami, "logname": cmd_whoami, "groups": cmd_whoami, "id": cmd_id, "hostname": cmd_hostname,
     "timeout": cmd_timeout, "watch": cmd_watch,
-    "less": cmd_less, "more": cmd_less, "file": cmd_file, "strings": cmd_strings, "column": cmd_column, "envsubst": cmd_envsubst,
+    "file": cmd_file, "strings": cmd_strings, "column": cmd_column, "envsubst": cmd_envsubst,
     "shasum": cmd_shasum, "gunzip": cmd_gunzip, "uuidgen": cmd_uuidgen, "iconv": cmd_iconv,
     "dos2unix": cmd_dos2unix, "unix2dos": cmd_unix2dos,
     "tput": cmd_tput, "stty": cmd_stty, "bc": cmd_bc, "sqlite3": cmd_sqlite3,

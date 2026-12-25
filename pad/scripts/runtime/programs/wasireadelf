@@ -1,0 +1,7 @@
+#!/usr/bin/env python3
+# `readelf --syms`, of a WebAssembly object: the size of each symbol, which is all perl-cross asks.
+import re, subprocess, sys
+out = subprocess.run(["llvm-readobj-18", "--symbols", sys.argv[-1]], capture_output=True, text=True).stdout
+for i, block in enumerate(out.split("Symbol {")[1:]):
+    name, size = re.search(r"Name: (\S+)", block), re.search(r"\bSize: (\w+)", block)
+    if name: print(f"{i:6}: 00000000 {int(size[1], 0) if size else 0:5} OBJECT GLOBAL DEFAULT 1 {name[1]}")

@@ -72,9 +72,11 @@ export const PYTHON_COMMANDS = [
   "xz", "unxz", "hexdump", "xxd", "cal", "rev", "which", "sha256sum", "sha1sum", "md5sum",
   // more.py
   "mv", "tar", "chmod", "chown", "chgrp", "whoami", "logname", "groups", "id", "hostname", "timeout", "watch",
-  "less", "more", "file", "strings", "column", "envsubst", "shasum", "uuidgen", "iconv", "dos2unix", "unix2dos",
+  "file", "strings", "column", "envsubst", "shasum", "uuidgen", "iconv", "dos2unix", "unix2dos",
   "tput", "stty", "bc", "sqlite3",
 ] as const;
+
+const NO_REMOTE = `echo "git: a pad has no network for git, so nothing to clone from or push to but another folder here" >&2; exit 128`;
 
 /** In place of a native command that is right except for something: each a script that puts that right and runs it. */
 const SCRIPTS: Record<string, string> = {
@@ -124,6 +126,10 @@ exec ${LIB}/awk "\${args[@]}"`,
   // takes both for `gzip -cdf`, which copies out what is not gzip, status 0.
   gunzip: `exec /usr/bin/gzip -d "$@"`,
   zcat: `exec /usr/bin/gzip -cd "$@"`,
+  // What git runs to reach another machine. Said here, or it is "'remote-https'
+  // is not a git command"; shell.ts names the first as git's ssh too.
+  "git-remote-https": NO_REMOTE,
+  "git-remote-http": NO_REMOTE,
   egrep: `exec grep -E "$@"`,
   fgrep: `exec grep -F "$@"`,
   // Everything here is root already: what its options say is passed over, and
@@ -155,17 +161,16 @@ if [[ $shell ]]; then (( $# )) && exec bash -c "$*"; exec bash; fi
  * found" can be said: bash calls `command_not_found_handle` with the line.
  */
 const MISSING: readonly (readonly [string, string])[] = [
-  ["git", "there is no git in the pad yet. Files are saved as you go, and Download takes them all as a zip"],
-  ["vi|vim|nvim|emacs|view", "use `nano FILE`, or open the file in the editor"],
+  ["nvim|emacs", "use `vim FILE` or `nano FILE`, or open the file in the editor"],
   ["ps|top|htop|pgrep|pkill|killall|lsof|free|df|uptime|dmesg|mount", "a pad's programs cannot see each other or the machine"],
   ["ssh|scp|sftp|rsync|ping|telnet|nc|ncat|dig|nslookup|host|traceroute|ftp|ifconfig|ip|netstat|ss", "a pad has no network of its own. `curl` works for sites that answer web pages, and `pip` for packages"],
   ["apt|apt-get|yum|dnf|apk|brew|snap|dpkg", "nothing can be installed this way. `pip install` works, and C, C++, Go, Java, Node, PHP are fetched when first used"],
   ["man|info", "no manuals here; most commands answer `--help`"],
   ["npx", "not in the pad. `node FILE` runs a file"],
-  ["make|cmake", "not in the pad. A shell script does it: `bash build.sh`"],
+  ["cmake|ninja|meson", "not in the pad. `make` is, and a shell script does it too: `bash build.sh`"],
   ["docker|podman|kubectl|systemctl|service|crontab|at|screen|tmux|su", "not something a sandbox in a browser can run"],
   ["mkfifo|mknod", "this filesystem has no pipes or devices. Write to a file and read it back"],
-  ["rustc|cargo|ruby|perl|lua|gdb|strace", "not available for this sandbox"],
+  ["rustc|cargo|ruby|lua|gdb|strace", "not available for this sandbox"],
   ["xdg-open|open", "click the file in the tree"],
   // A line that names one has it fetched first, and so has a script that does
   // (App.prepare); this is what is left, a script the line itself wrote.

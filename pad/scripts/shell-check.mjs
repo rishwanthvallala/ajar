@@ -321,6 +321,16 @@ try {
     expect("a pipe between two of the pad's commands ends, in a new browser", all.every(Boolean), `${all.filter(Boolean).length} of ${all.length} did | ${said.join(" | ")}`);
   }
 
+  // ---- the terminal by its name, and the time a file changed ----
+  await prints("a program finds the terminal behind a pipe", "seq 3 | (exec 3</dev/tty; [ -t 3 ] && echo is a terminal; echo shown > /dev/tty)", "is a terminal\nshown");
+  doing = "read < /dev/tty";
+  await paste("seq 3 | (read x < /dev/tty; echo \"got $x\"; cat)"); await press("Enter");
+  await settle(800); await page.keyboard.type("typed"); await press("Enter"); await idle(10_000);
+  expect("and reads a line typed at it", /got typed\n1\n2\n3$/.test(await output()), await output());
+  // The runtime gave a file the time it was made, for good: make rebuilt
+  // nothing, and git saw no change that kept a file's length.
+  await prints("writing a file again changes its time, renaming it does not", "echo a > t1; sleep 1.1; echo b > t2; echo c > t1; [ t1 -nt t2 ] || [ ! t2 -nt t1 ] && echo newer; touch -d @5 t2 2>/dev/null; mv t2 t3; python -c 'import os,time; print(time.time() - os.stat(\"t1\").st_mtime < 1.05, int(os.stat(\"t3\").st_mtime) < 1000)'; rm -f t1 t3", /^newer\nTrue (True|False)$/);
+
   // ---- a language, first named in a script ----
   if (LANGUAGES) {
     await run("N=9; printf 'node -p 6*7 | sort\\n' > n.sh");

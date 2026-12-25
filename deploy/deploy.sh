@@ -223,10 +223,10 @@ if [ ! -f pad/public/packages/registry.json ]; then
     echo "      npm run build:pad && node pad/scripts/fetch-packages.mjs --registry-only" >&2
     exit 1
 fi
-# Java and C++ are packages of our own, which no registry has: without
-# own.json, or without one of them in it, the first `java` or `g++` says the
-# package does not exist.
-for own in ajar/java:build-java ajar/cxx:build-cxx; do
+# Java, C++, make, git, vim, less and perl are packages of our own, which no
+# registry has: without own.json, or without one of them in it, the first
+# `java` or `git` says the package does not exist.
+for own in ajar/java:build-java ajar/cxx:build-cxx ajar/{make,git,vim,less,perl}:build-programs; do
     if ! grep -q "\"${own%%:*}\"" pad/public/packages/own.json 2>/dev/null; then
         echo "  pad/public/packages/own.json has no ${own%%:*} — run:" >&2
         echo "      node pad/scripts/${own##*:}.mjs" >&2

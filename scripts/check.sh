@@ -190,6 +190,7 @@ part_pad() {
     node pad/scripts/browser-check.mjs
     node pad/scripts/terminal-check.mjs
     node pad/scripts/shell-check.mjs
+    node pad/scripts/programs-check.mjs
     node pad/scripts/user-check.mjs
     node pad/scripts/upload-check.mjs
     node pad/scripts/search-check.mjs

@@ -1,0 +1,206 @@
+#!/bin/bash
+# Run by programs.sh, in its container.
+PACKAGES="xz-utils patch g++ ncurses-bin ncurses-term"
+. /recipe/toolchain.sh
+. /recipe/programs.env
+export SOURCE_DATE_EPOCH=1766620800    # what vim says it was compiled at
+[ $# -gt 0 ] || set -- make git vim less perl
+
+HOST=wasm32-unknown-wasi
+FLAGS="-O2 $COMPILE"
+compile="clang-18 --target=wasm32-wasi --sysroot=$SYSROOT"
+$compile $FLAGS -c /recipe/programs/compat.c -o /work/compat.o
+LIBRARIES="/work/compat.o $LIBRARIES"
+
+# unpack <name>: its source, in /work/<name>.
+unpack() {
+  mkdir -p "/work/$1"
+  tar -xf /in/sources/"$1"-[0-9]* -C "/work/$1" --strip-components 1 --no-same-owner
+}
+# logged <file> <command...>: quiet, unless it fails.
+logged() {
+  local log=$1
+  shift
+  "$@" >"$log" 2>&1 || { grep -nE 'error|undefined symbol|Error [0-9]' "$log" | head -30; tail -5 "$log"; exit 1; }
+}
+# finish <built> <name> [--asyncify]: with which fork and longjmp unwind the
+# stack, at nearly twice the size. make does neither: it spawns.
+finish() {
+  wasm-opt -O2 ${3:-} $FEATURES --strip-debug "$1" -o "/out/$2.wasm"
+}
+# configure <more...>: a GNU configure, for this compiler.
+configure() {
+  CC="$compile" AR=llvm-ar-18 RANLIB=llvm-ranlib-18 CFLAGS="$FLAGS" CPPFLAGS="${INCLUDE:-}" LDFLAGS="$LINK ${SEARCH:-}" LIBS="$LIBRARIES" \
+    ./configure --host=$HOST --prefix=/usr "$@"
+}
+
+terminal() {
+  [ ! -d /work/ncurses ] || return 0
+  # The terminals a pad is ever told it is, built in: there is no database here.
+  unpack ncurses
+  cd /work/ncurses
+  logged conf.log configure --prefix=/work/tinfo --build="$(uname -m)-unknown-linux-gnu" --with-build-cc=gcc \
+    --with-build-cflags= --with-build-ldflags= --with-build-libs= --without-shared --without-debug --without-ada \
+    --without-cxx --without-cxx-binding --without-manpages --without-tests --without-progs --with-termlib \
+    --enable-widec --enable-overwrite --disable-db-install --disable-stripping \
+    --with-fallbacks=xterm-256color,xterm,screen-256color,tmux-256color,vt100,linux,dumb,ansi \
+    --with-default-terminfo-dir=/usr/share/terminfo --with-tic-path="$(command -v tic)" --with-infocmp-path="$(command -v infocmp)"
+  logged build.log make -j4 libs
+  logged inst.log make install.libs install.includes
+}
+
+build_make() {
+  unpack make
+  cd /work/make
+  # A name in a folder is of any length here, where Linux declares 256; and
+  # clang calls a WebAssembly main with two arguments.
+  sed -i 's/sizeof (\*d) - sizeof (d->d_name) + len;/sizeof (*d) + len;/' src/dir.c
+  sed -i 's/^main (int argc, char \*\*argv, char \*\*envp)$/main (int argc, char **argv)/; s/^  int makefile_status = MAKE_SUCCESS;$/  char **envp = environ;\n&/' src/main.c
+  logged conf.log configure --disable-nls --without-guile --disable-load --enable-posix-spawn --disable-dependency-tracking \
+    ac_cv_func_mkfifo=no make_cv_sys_gnu_glob=no
+  # --output-sync needs file locks, of which there are none.
+  logged build.log make -j4 CFLAGS="$FLAGS -DNO_OUTPUT_SYNC"
+  finish make make
+}
+
+build_git() {
+  unpack zlib
+  cd /work/zlib
+  for f in adler32 crc32 deflate infback inffast inflate inftrees trees zutil compress uncompr; do $compile $FLAGS -c $f.c -o $f.o; done
+  llvm-ar-18 rc libz.a ./*.o
+  unpack git
+  cd /work/git
+  # Any file can be run here, so none is refused for having no such mode.
+  sed -i 's/^\treturn st.st_mode & S_IXUSR;$/\treturn S_IXUSR;/' run-command.c
+  cat > config.mak <<M
+CC = $compile
+AR = llvm-ar-18
+CFLAGS = $FLAGS -include /recipe/programs/compat.h -I/work/zlib
+LDFLAGS = $LINK -L/work/zlib
+EXTLIBS = $LIBRARIES
+NO_OPENSSL = 1
+NO_CURL = 1
+NO_EXPAT = 1
+NO_GETTEXT = 1
+NO_PERL = 1
+NO_PYTHON = 1
+NO_TCLTK = 1
+NO_ICONV = 1
+NO_MMAP = 1
+NO_PTHREADS = 1
+NO_UNIX_SOCKETS = 1
+NO_IPV6 = 1
+NO_REGEX = NeedsStartEnd
+NO_NSEC = 1
+NO_RUST = 1
+NO_INSTALL_HARDLINKS = 1
+OBJECT_CREATION_USES_RENAMES = 1
+CSPRNG_METHOD = getentropy
+SHELL_PATH = /bin/bash
+prefix = /usr
+gitexecdir = /usr/libexec/git-core
+template_dir = /usr/share/git-core/templates
+sysconfdir = /etc
+DEFAULT_PAGER = less
+DEFAULT_EDITOR = nano
+M
+  logged build.log make -j4 uname_S=WASIX uname_O=WASIX uname_M=wasm32 git
+  finish git git --asyncify
+  rm -rf /out/git
+  mkdir -p /out/git/templates/info
+  cp --no-preserve=mode templates/info/exclude /out/git/templates/info/exclude
+  cp --no-preserve=mode templates/description /out/git/templates/description
+}
+
+build_less() {
+  terminal
+  unpack less
+  cd /work/less
+  INCLUDE=-I/work/tinfo/include SEARCH=-L/work/tinfo/lib logged conf.log configure --sysconfdir=/etc --with-editor=nano
+  logged build.log make -j4 less
+  finish less less --asyncify
+}
+
+build_vim() {
+  terminal
+  unpack vim
+  cd /work/vim/src
+  # What its configure would run a program to find out.
+  export ac_cv_type_rlim_t=yes ac_cv_type_stack_t=yes ac_cv_small_wchar_t=no vim_cv_toupper_broken=no vim_cv_terminfo=yes \
+    vim_cv_tgetent=zero vim_cv_getcwd_broken=no vim_cv_stat_ignores_slash=no vim_cv_memmove_handles_overlap=yes \
+    vim_cv_bcopy_handles_overlap=yes vim_cv_memcpy_handles_overlap=yes vim_cv_tty_group=tty vim_cv_tty_mode=0620 \
+    vim_cv_ipv4_networking=no vim_cv_ipv6_networking=no vim_cv_timer_create=no vim_cv_timer_create_with_lrt=no \
+    vim_cv_uname_output=WASIX vim_cv_uname_r_output= vim_cv_uname_m_output=wasm32
+  INCLUDE=-I/work/tinfo/include SEARCH=-L/work/tinfo/lib logged conf.log configure --with-features=normal --with-tlib=tinfow \
+    --disable-gui --without-x --disable-nls --disable-netbeans --disable-channel --disable-terminal --disable-selinux \
+    --disable-gpm --disable-sysmouse --disable-acl --disable-canberra --disable-libsodium
+  logged build.log make -j4 vim
+  finish vim vim --asyncify
+  rm -rf /out/vim
+  mkdir -p /out/vim/tutor
+  cd ../runtime
+  cp -r --no-preserve=mode autoload colors compiler doc ftplugin import indent macros pack plugin syntax ./*.vim /out/vim/
+  cp --no-preserve=mode tutor/tutor tutor/tutor1 tutor/tutor2 tutor/tutor.vim tutor/tutor.tutor /out/vim/tutor/ 2>/dev/null || true
+  cd /out/vim
+  rm -rf doc/*.1 doc/*.man doc/*UTF-8* doc/*.awk doc/*.pl doc/*.py doc/doctags.* doc/tagsrch.txt syntax/testdir syntax/generator indent/testdir colors/tools
+  find . \( -name Makefile -o -name 'README*' \) -delete
+}
+
+build_perl() {
+  unpack perl
+  unpack perl-cross
+  cd /work/perl
+  cp -r ../perl-cross/. .
+  # Its configure takes a compiler of one word, tries it without the linker's
+  # options, and reads a type's size out of a Linux object file.
+  cat > /work/cc <<C
+#!/bin/bash
+exec $compile -nodefaultlibs -Wl,--shared-memory,--max-memory=4294967296,--import-memory -Wno-unused-command-line-argument "\$@"
+C
+  chmod +x /work/cc
+  mkdir -p /work/root
+  ln -sfn $SYSROOT /work/root/usr
+  ln -sfn $SYSROOT/include /work/root/include
+  ln -sfn $SYSROOT/lib /work/root/lib
+  # The lc_all ones: how this C library writes LC_ALL when its parts differ.
+  # `re` is a second copy of the regular expressions, for debugging them, and
+  # cannot be linked beside the first; its Perl half works without.
+  logged conf.log ./configure --target=$HOST --with-cc=/work/cc --host-cc=gcc -Dar=llvm-ar-18 -Dnm=llvm-nm-18 \
+    -Dranlib=llvm-ranlib-18 -Dobjdump=llvm-objdump-18 -Dreadelf=/recipe/programs/wasireadelf -Dbyteorder=12345678 \
+    -Duse64bitint -Dd_nanosleep=define -Dd_perl_lc_all_uses_name_value_pairs=undef -Dd_perl_lc_all_separator=define \
+    -Dperl_lc_all_separator='";"' -Dd_perl_lc_all_category_positions_init=define \
+    -Dperl_lc_all_category_positions_init='{ 0, 1, 2, 3, 4, 5 }' --prefix=/usr -Dsysroot=/work/root --all-static \
+    --disable-mod=re --no-dynaloader -Dccflags="$FLAGS -DNO_ENV_ARRAY_IN_MAIN" -Dldflags="$LINK" -Dlibs="$LIBRARIES" \
+    -Dperllibs="$LIBRARIES" -Doptimize=-O2 -Dosname=wasix -Darchname=wasm32-wasix
+  # A 64-bit number is %lld to this C library, not %Ld.
+  sed -i -E "s/^(sPRI[A-Za-z]+64|[iu]v[a-zA-Z]+format)='\"L([a-zA-Z])\"'\$/\1='\"ll\2\"'/" config.sh
+  rm -f config.h
+  logged build.log make -j4 perl
+  logged rest.log make -j4
+  # The Perl half of the extensions linked in: perl-cross puts it in place only
+  # for those loaded at run time, and nothing is here.
+  for m in cpan/*/Makefile dist/*/Makefile ext/*/Makefile; do
+    d=$(dirname "$m")
+    rm -f "$d/pm_to_blib"
+    make -C "$d" PERL_CORE=1 LIBPERL=libperl.a LINKTYPE=static pm_to_blib subdirs >/tmp/pm.log 2>&1 ||
+      logged /tmp/pm.log make -C "$d" PERL_CORE=1 LIBPERL=libperl.a LINKTYPE=static pm_to_blib
+  done
+  logged inst.log make DESTDIR=/work/inst install
+  finish perl perl --asyncify
+  rm -rf /out/perl
+  mkdir -p /out/perl
+  # Some of it is read-only, and what is copied to a Mac's folder has to be
+  # writable while it is.
+  chmod -R u+w lib /work/inst ext/re
+  cp -r --no-preserve=mode lib/. /out/perl/
+  rm -f /out/perl/Config*.p[lm]
+  cp --no-preserve=mode /work/inst/usr/lib/perl5/*/wasm32-wasix/Config*.p[lm] ext/re/re.pm /out/perl/
+  cd /out/perl
+  rm -rf unicore/*.txt unicore/mktables* unicore/TestProp*
+  find . -depth -type d -name t -exec rm -rf {} +
+  find . \( -name '*.t' -o -name '*.pod' -o -name '*.bs' -o -name '*.h' -o -name '*.a' -o -name .packlist \) -delete
+}
+
+for name; do
+  (build_"$name")
+done

@@ -56,6 +56,182 @@ index 09525ad..1f81e4d 100644
  pub use entities::*;
 +pub use error::let_exception_through;
  pub use utils::*;
+diff --git a/lib/virtual-fs/src/mem_fs/file.rs b/lib/virtual-fs/src/mem_fs/file.rs
+index d050266..f0cf881 100644
+--- a/lib/virtual-fs/src/mem_fs/file.rs
++++ b/lib/virtual-fs/src/mem_fs/file.rs
+@@ -239,15 +239,18 @@ impl VirtualFile for FileHandle {
+                 file.buffer
+                     .resize(new_size.try_into().map_err(|_| FsError::UnknownError)?, 0)?;
+                 metadata.len = new_size;
++                metadata.modified = time();
+             }
+             Some(Node::OffloadedFile(OffloadedFileNode { file, metadata, .. })) => {
+                 file.resize(new_size, 0);
+                 metadata.len = new_size;
++                metadata.modified = time();
+             }
+             Some(Node::CustomFile(node)) => {
+                 let mut file = node.file.lock().unwrap();
+                 file.set_len(new_size)?;
+                 node.metadata.len = new_size;
++                node.metadata.modified = time();
+             }
+             Some(Node::ReadOnlyFile { .. }) => return Err(FsError::PermissionDenied),
+             Some(Node::ArcFile { .. }) => {
+@@ -616,6 +619,35 @@ mod test_virtual_file {
+         assert!(file.last_modified() > 0, "last modified time is not zero");
+     }
+ 
++    #[tokio::test]
++    async fn test_modified_by_writing_and_truncating() {
++        let fs = FileSystem::default();
++        let open = |truncate| {
++            fs.new_open_options()
++                .write(true)
++                .create(true)
++                .truncate(truncate)
++                .open(path!("/foo.txt"))
++                .expect("failed to open the file")
++        };
++        let modified = || fs.metadata(path!("/foo.txt")).unwrap().modified;
++
++        let mut file = open(false);
++        let made = modified();
++        std::thread::sleep(std::time::Duration::from_millis(5));
++        file.write_all(b"foo").await.unwrap();
++        let written = modified();
++        assert!(written > made, "writing changes it");
++
++        std::thread::sleep(std::time::Duration::from_millis(5));
++        drop(open(false));
++        assert_eq!(modified(), written, "opening does not");
++
++        std::thread::sleep(std::time::Duration::from_millis(5));
++        drop(open(true));
++        assert!(modified() > written, "opening to truncate does");
++    }
++
+     #[tokio::test]
+     async fn test_created_time() {
+         let fs = FileSystem::default();
+@@ -1099,18 +1131,21 @@ impl AsyncWrite for FileHandle {
+                     cursor = self.write_cursor(node.file.len() as u64);
+                     let bytes_written = node.file.write(buf, &mut cursor)?;
+                     node.metadata.len = node.file.len().try_into().unwrap();
++                    node.metadata.modified = time();
+                     bytes_written
+                 }
+                 Some(Node::OffloadedFile(node)) => {
+                     cursor = self.write_cursor(node.file.len());
+                     let bytes_written = node.file.write(OffloadWrite::Buffer(buf), &mut cursor)?;
+                     node.metadata.len = node.file.len();
++                    node.metadata.modified = time();
+                     bytes_written
+                 }
+                 Some(Node::ReadOnlyFile(node)) => {
+                     cursor = self.write_cursor(node.file.len() as u64);
+                     let bytes_written = node.file.write(buf, &mut cursor)?;
+                     node.metadata.len = node.file.len().try_into().unwrap();
++                    node.metadata.modified = time();
+                     bytes_written
+                 }
+                 Some(Node::CustomFile(node)) => {
+@@ -1133,6 +1168,7 @@ impl AsyncWrite for FileHandle {
+                     };
+                     cursor += bytes_written as u64;
+                     node.metadata.len = guard.size();
++                    node.metadata.modified = time();
+                     bytes_written
+                 }
+                 Some(Node::ArcFile(_)) => {
+@@ -1185,6 +1221,7 @@ impl AsyncWrite for FileHandle {
+                         .map_or(&[][..], |b| &**b);
+                     let bytes_written = node.file.write(buf, &mut cursor)?;
+                     node.metadata.len = node.file.buffer.len() as u64;
++                    node.metadata.modified = time();
+                     Poll::Ready(Ok(bytes_written))
+                 }
+                 Some(Node::OffloadedFile(node)) => {
+@@ -1195,6 +1232,7 @@ impl AsyncWrite for FileHandle {
+                         .map_or(&[][..], |b| &**b);
+                     let bytes_written = node.file.write(OffloadWrite::Buffer(buf), &mut cursor)?;
+                     node.metadata.len = node.file.len();
++                    node.metadata.modified = time();
+                     Poll::Ready(Ok(bytes_written))
+                 }
+                 Some(Node::ReadOnlyFile(node)) => {
+@@ -1205,6 +1243,7 @@ impl AsyncWrite for FileHandle {
+                         .map_or(&[][..], |b| &**b);
+                     let bytes_written = node.file.write(buf, &mut cursor)?;
+                     node.metadata.len = node.file.buffer.len() as u64;
++                    node.metadata.modified = time();
+                     Poll::Ready(Ok(bytes_written))
+                 }
+                 Some(Node::CustomFile(node)) => {
+diff --git a/lib/virtual-fs/src/mem_fs/file_opener.rs b/lib/virtual-fs/src/mem_fs/file_opener.rs
+index d1df05f..e1c5b81 100644
+--- a/lib/virtual-fs/src/mem_fs/file_opener.rs
++++ b/lib/virtual-fs/src/mem_fs/file_opener.rs
+@@ -402,6 +402,7 @@ impl crate::FileOpener for FileSystem {
+                         if truncate {
+                             file.truncate();
+                             metadata.len = 0;
++                            metadata.modified = time();
+                         }
+ 
+                         lifecycle.clone()
+@@ -420,6 +421,7 @@ impl crate::FileOpener for FileSystem {
+                         if truncate {
+                             file.truncate();
+                             metadata.len = 0;
++                            metadata.modified = time();
+                         }
+ 
+                         lifecycle.clone()
+@@ -446,6 +448,7 @@ impl crate::FileOpener for FileSystem {
+                         if truncate {
+                             file.set_len(0)?;
+                             node.metadata.len = 0;
++                            node.metadata.modified = time();
+                         }
+ 
+                         node.lifecycle.clone()
+@@ -470,6 +473,7 @@ impl crate::FileOpener for FileSystem {
+                         if truncate {
+                             file.set_len(0)?;
+                             node.metadata.len = 0;
++                            node.metadata.modified = time();
+                         }
+ 
+                         // Keep the descriptor opened above: subsequent metadata
+diff --git a/lib/virtual-fs/src/mem_fs/filesystem.rs b/lib/virtual-fs/src/mem_fs/filesystem.rs
+index 069837a..932c1dc 100644
+--- a/lib/virtual-fs/src/mem_fs/filesystem.rs
++++ b/lib/virtual-fs/src/mem_fs/filesystem.rs
+@@ -1063,8 +1063,9 @@ impl FileSystemInner {
+     pub(super) fn update_node_name(&mut self, inode: Inode, new_name: OsString) -> Result<()> {
+         let node = self.storage.get_mut(inode).ok_or(FsError::UnknownError)?;
+ 
++        // Its contents are as they were, and so is when they last changed:
++        // `make` and git go by that.
+         node.set_name(new_name);
+-        node.metadata_mut().modified = time();
+ 
+         Ok(())
+     }
+@@ -1765,9 +1766,9 @@ mod test_filesystem {
+                 }) if
+                     accessed == foo_metadata.accessed &&
+                     created == foo_metadata.created &&
+-                    modified > foo_metadata.modified
++                    modified == foo_metadata.modified
+             ),
+-            "the modified time is updated when file is renamed",
++            "the modified time stays when file is renamed",
+         );
+         assert!(
+             matches!(
 diff --git a/lib/wasi-types/src/wasi/wasix_manual.rs b/lib/wasi-types/src/wasi/wasix_manual.rs
 index c91eaae..09f90c2 100644
 --- a/lib/wasi-types/src/wasi/wasix_manual.rs
@@ -157,10 +333,18 @@ index ecc5f31..b108df2 100644
 +    fn js_console_error(text: &str);
 +}
 diff --git a/lib/wasix/src/fs/mod.rs b/lib/wasix/src/fs/mod.rs
-index 7a1f788..7af99b2 100644
+index 7a1f788..fcc7e61 100644
 --- a/lib/wasix/src/fs/mod.rs
 +++ b/lib/wasix/src/fs/mod.rs
-@@ -579,6 +579,10 @@ impl FileSystem for WasiFsRoot {
+@@ -14,6 +14,7 @@
+ // under the map lock before any `await`; never resolve I/O by fd number after dropping
+ // the lock.
+ 
++pub mod terminal;
+ mod fd;
+ mod fd_list;
+ mod inode_guard;
+@@ -579,6 +580,10 @@ impl FileSystem for WasiFsRoot {
  pub struct WasiFs {
      //pub repo: Repo,
      pub preopen_fds: RwLock<Vec<u32>>,
@@ -171,7 +355,7 @@ index 7a1f788..7af99b2 100644
      pub fd_map: RwLock<FdList>,
      pub current_dir: Mutex<String>,
      pub root_fs: WasiFsRoot,
-@@ -712,6 +716,7 @@ impl WasiFs {
+@@ -712,6 +717,7 @@ impl WasiFs {
      pub fn fork(&self) -> Self {
          Self {
              preopen_fds: RwLock::new(self.preopen_fds.read().unwrap().clone()),
@@ -179,7 +363,7 @@ index 7a1f788..7af99b2 100644
              fd_map: RwLock::new(self.fd_map.read().unwrap().clone()),
              current_dir: Mutex::new(self.current_dir.lock().unwrap().clone()),
              is_wasix: AtomicBool::new(self.is_wasix.load(Ordering::Acquire)),
-@@ -745,6 +750,7 @@ impl WasiFs {
+@@ -745,6 +751,7 @@ impl WasiFs {
              let mut flush_targets = Vec::new();
              for fd in to_close {
                  let outcome = Self::close_fd_locked(&mut fd_map, fd);
@@ -187,7 +371,7 @@ index 7a1f788..7af99b2 100644
                  if let Some(target) = outcome.flush_target {
                      flush_targets.push(target);
                  }
-@@ -872,6 +878,7 @@ impl WasiFs {
+@@ -872,6 +879,7 @@ impl WasiFs {
  
          let wasi_fs = Self {
              preopen_fds: RwLock::new(vec![]),
@@ -195,7 +379,7 @@ index 7a1f788..7af99b2 100644
              fd_map: RwLock::new(FdList::new()),
              current_dir: Mutex::new("/".to_string()),
              is_wasix: AtomicBool::new(false),
-@@ -1813,6 +1820,23 @@ impl WasiFs {
+@@ -1813,6 +1821,81 @@ impl WasiFs {
              .map(|v| (v, new_entity_name))
      }
  
@@ -216,10 +400,68 @@ index 7a1f788..7af99b2 100644
 +        number.parse().ok()
 +    }
 +
++    /// Whether a path is `/dev/tty`, sent as `dev_fd` says.
++    pub(crate) fn is_dev_tty(dirfd: WasiFd, path: &str) -> bool {
++        path == "/dev/tty" || (dirfd == VIRTUAL_ROOT_FD && path == "dev/tty")
++    }
++
++    /// The terminal these streams are, for the session's `/dev/tty`.
++    pub(crate) fn terminal(&self) -> Option<terminal::Terminal> {
++        let handle = |fd| {
++            let inode = self.get_fd(fd).ok()?.inode;
++            match &*inode.kind.read().unwrap() {
++                Kind::File {
++                    handle: Some(handle),
++                    ..
++                } => Some(handle.clone()),
++                _ => None,
++            }
++        };
++        Some(terminal::Terminal {
++            keys: handle(__WASI_STDIN_FILENO)?,
++            screen: handle(__WASI_STDOUT_FILENO)?,
++        })
++    }
++
++    /// A new descriptor for the terminal.
++    pub(crate) fn open_terminal(
++        &self,
++        inodes: &WasiInodes,
++        terminal: terminal::Terminal,
++        rights: Rights,
++        flags: Fdflags,
++        fd_flags: Fdflagsext,
++        open_flags: u16,
++        at: Option<WasiFd>,
++    ) -> Result<WasiFd, Errno> {
++        let inode = inodes.add_inode_val(InodeVal {
++            stat: RwLock::new(Filestat {
++                st_filetype: Filetype::CharacterDevice,
++                st_ino: FS_STDIN_INO.as_u64(),
++                ..Filestat::default()
++            }),
++            is_preopened: false,
++            name: RwLock::new("tty".into()),
++            kind: RwLock::new(Kind::File {
++                fd: None,
++                handle: Some(Arc::new(RwLock::new(Box::new(terminal)))),
++                path: "".into(),
++            }),
++        });
++        // Not one to seek in, which is how the C library's isatty tells.
++        let rights = rights.difference(Rights::FD_SEEK | Rights::FD_TELL);
++        match at {
++            Some(fd) => self
++                .with_fd(rights, rights, flags, fd_flags, open_flags, inode, fd)
++                .map(|()| fd),
++            None => self.create_fd(rights, rights, flags, fd_flags, open_flags, inode),
++        }
++    }
++
      pub fn get_fd(&self, fd: WasiFd) -> Result<Fd, Errno> {
          let ret = self
              .fd_map
-@@ -1829,11 +1853,35 @@ impl WasiFs {
+@@ -1829,11 +1912,35 @@ impl WasiFs {
          }
      }
  
@@ -255,7 +497,7 @@ index 7a1f788..7af99b2 100644
          self.fd_map
              .read()
              .unwrap()
-@@ -1843,7 +1891,7 @@ impl WasiFs {
+@@ -1843,7 +1950,7 @@ impl WasiFs {
      }
  
      pub fn filestat_fd(&self, fd: WasiFd) -> Result<Filestat, Errno> {
@@ -264,7 +506,31 @@ index 7a1f788..7af99b2 100644
          let guard = inode.stat.read().unwrap();
          Ok(*guard.deref())
      }
-@@ -1895,7 +1943,11 @@ impl WasiFs {
+@@ -1875,7 +1982,13 @@ impl WasiFs {
+                     fs_rights_inheriting: Rights::empty(),
+                 });
+             }
+-            VIRTUAL_ROOT_FD => {
++            // Unless a program has since opened something else by that number
++            VIRTUAL_ROOT_FD
++                if matches!(
++                    &*entry.inode.read(),
++                    Kind::Root { .. } | Kind::Dir { .. }
++                ) =>
++            {
+                 return Ok(Fdstat {
+                     fs_filetype: Filetype::Directory,
+                     fs_flags: Fdflags::empty(),
+@@ -1892,10 +2005,20 @@ impl WasiFs {
+         let deref = guard.deref();
+         Ok(Fdstat {
+             fs_filetype: match deref {
++                // The terminal by another number, from `exec 5<&0` or `/dev/tty`
++                Kind::File { .. }
++                    if fd.inode.stat.read().unwrap().st_filetype == Filetype::CharacterDevice =>
++                {
++                    Filetype::CharacterDevice
++                }
                  Kind::File { .. } => Filetype::RegularFile,
                  Kind::Dir { .. } => Filetype::Directory,
                  Kind::Symlink { .. } => Filetype::SymbolicLink,
@@ -277,7 +543,7 @@ index 7a1f788..7af99b2 100644
                  Kind::Socket { socket } => match &socket.inner.protected.read().unwrap().kind {
                      InodeSocketKind::TcpStream { .. } => Filetype::SocketStream,
                      InodeSocketKind::Raw { .. } => Filetype::SocketRaw,
-@@ -1958,7 +2010,7 @@ impl WasiFs {
+@@ -1958,7 +2081,7 @@ impl WasiFs {
          is_preopened: bool,
          name: Cow<'static, str>,
      ) -> InodeGuard {
@@ -286,7 +552,7 @@ index 7a1f788..7af99b2 100644
          self.create_inode_with_stat(inodes, kind, is_preopened, name, stat)
      }
  
-@@ -2183,14 +2235,6 @@ impl WasiFs {
+@@ -2183,14 +2306,6 @@ impl WasiFs {
                  return Ok(None);
              }
  
@@ -301,7 +567,7 @@ index 7a1f788..7af99b2 100644
              let new_fd_entry = Fd {
                  inner: FdInner {
                      offset: fd_entry.inner.offset.clone(),
-@@ -2392,7 +2436,7 @@ impl WasiFs {
+@@ -2392,7 +2507,7 @@ impl WasiFs {
                  self.root_inode.clone(),
              )
              .map_err(|e| format!("Could not create root fd: {e}"))?;
@@ -310,7 +576,7 @@ index 7a1f788..7af99b2 100644
          Ok(())
      }
  
-@@ -2447,7 +2491,7 @@ impl WasiFs {
+@@ -2447,7 +2562,7 @@ impl WasiFs {
                      }
                  }
              }
@@ -319,7 +585,7 @@ index 7a1f788..7af99b2 100644
          }
  
          for PreopenedDir {
-@@ -2570,7 +2614,7 @@ impl WasiFs {
+@@ -2570,7 +2685,7 @@ impl WasiFs {
                      }
                  }
              }
@@ -328,7 +594,7 @@ index 7a1f788..7af99b2 100644
          }
  
          Ok(())
-@@ -2774,7 +2818,17 @@ impl WasiFs {
+@@ -2774,7 +2889,17 @@ impl WasiFs {
      /// Lock order: `fd_map` write, then inode read (never the reverse).
      pub(crate) fn close_fd_and_capture_flush(&self, fd: WasiFd) -> CloseFdOutcome {
          let mut fd_map = self.fd_map.write().unwrap();
@@ -347,6 +613,107 @@ index 7a1f788..7af99b2 100644
      }
  
      /// Closes an open FD in an already write-locked fd map.
+diff --git a/lib/wasix/src/fs/terminal.rs b/lib/wasix/src/fs/terminal.rs
+new file mode 100644
+index 0000000..2ab0565
+--- /dev/null
++++ b/lib/wasix/src/fs/terminal.rs
+@@ -0,0 +1,95 @@
++//! `/dev/tty`: the terminal a program is in, whatever its own streams are.
++
++use std::{
++    io,
++    pin::Pin,
++    sync::{Arc, RwLock},
++    task::{Context, Poll},
++};
++
++use tokio::io::{AsyncRead, AsyncSeek, AsyncWrite, ReadBuf};
++use virtual_fs::VirtualFile;
++
++type Handle = Arc<RwLock<Box<dyn VirtualFile + Send + Sync + 'static>>>;
++
++/// The stdin and stdout the host gave a session's first program. A pager
++/// reads its keys here while its stdin is the pipe it shows, and `read x <
++/// /dev/tty` asks here from inside a pipeline.
++#[derive(Debug, Clone)]
++pub struct Terminal {
++    pub(super) keys: Handle,
++    pub(super) screen: Handle,
++}
++
++impl VirtualFile for Terminal {
++    fn last_accessed(&self) -> u64 {
++        0
++    }
++
++    fn last_modified(&self) -> u64 {
++        0
++    }
++
++    fn created_time(&self) -> u64 {
++        0
++    }
++
++    fn size(&self) -> u64 {
++        0
++    }
++
++    fn set_len(&mut self, _new_size: u64) -> virtual_fs::Result<()> {
++        Ok(())
++    }
++
++    fn unlink(&mut self) -> virtual_fs::Result<()> {
++        Ok(())
++    }
++
++    fn poll_read_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
++        Pin::new(self.keys.write().unwrap().as_mut()).poll_read_ready(cx)
++    }
++
++    fn poll_write_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
++        Pin::new(self.screen.write().unwrap().as_mut()).poll_write_ready(cx)
++    }
++}
++
++impl AsyncRead for Terminal {
++    fn poll_read(
++        self: Pin<&mut Self>,
++        cx: &mut Context<'_>,
++        buf: &mut ReadBuf<'_>,
++    ) -> Poll<io::Result<()>> {
++        Pin::new(self.keys.write().unwrap().as_mut()).poll_read(cx, buf)
++    }
++}
++
++impl AsyncWrite for Terminal {
++    fn poll_write(
++        self: Pin<&mut Self>,
++        cx: &mut Context<'_>,
++        buf: &[u8],
++    ) -> Poll<io::Result<usize>> {
++        Pin::new(self.screen.write().unwrap().as_mut()).poll_write(cx, buf)
++    }
++
++    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
++        Pin::new(self.screen.write().unwrap().as_mut()).poll_flush(cx)
++    }
++
++    // Closing this is not closing the terminal.
++    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
++        Poll::Ready(Ok(()))
++    }
++}
++
++impl AsyncSeek for Terminal {
++    fn start_seek(self: Pin<&mut Self>, _position: io::SeekFrom) -> io::Result<()> {
++        Ok(())
++    }
++
++    fn poll_complete(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<u64>> {
++        Poll::Ready(Ok(0))
++    }
++}
 diff --git a/lib/wasix/src/lib.rs b/lib/wasix/src/lib.rs
 index a4df279..138b5c3 100644
 --- a/lib/wasix/src/lib.rs
@@ -415,7 +782,7 @@ index 18e8ada..d56fe51 100644
      pub fn get_process(&self, pid: WasiProcessId) -> Option<WasiProcess> {
          self.state
 diff --git a/lib/wasix/src/os/task/process.rs b/lib/wasix/src/os/task/process.rs
-index d2b5349..57ade47 100644
+index d2b5349..2a690cb 100644
 --- a/lib/wasix/src/os/task/process.rs
 +++ b/lib/wasix/src/os/task/process.rs
 @@ -10,7 +10,7 @@ use std::{
@@ -427,7 +794,7 @@ index d2b5349..57ade47 100644
      },
      task::Waker,
      time::Duration,
-@@ -84,6 +84,43 @@ impl std::fmt::Debug for WasiProcessId {
+@@ -84,6 +84,46 @@ impl std::fmt::Debug for WasiProcessId {
      }
  }
  
@@ -440,6 +807,8 @@ index d2b5349..57ade47 100644
 +    foreground: AtomicU32,
 +    /// Told when a process in it stops or goes on
 +    pub(crate) changed: tokio::sync::Notify,
++    /// What `/dev/tty` is in it: the streams the host gave its first program
++    pub(crate) terminal: std::sync::OnceLock<crate::fs::terminal::Terminal>,
 +    compute: WasiControlPlaneHandle,
 +}
 +
@@ -449,6 +818,7 @@ index d2b5349..57ade47 100644
 +            leader: AtomicU32::new(0),
 +            foreground: AtomicU32::new(0),
 +            changed: tokio::sync::Notify::new(),
++            terminal: Default::default(),
 +            compute,
 +        }
 +    }
@@ -471,7 +841,7 @@ index d2b5349..57ade47 100644
  pub type LockableWasiProcessInner = Arc<(Mutex<WasiProcessInner>, Condvar)>;
  pub(crate) type ChildExitResult = Result<ExitCode, Arc<WasiRuntimeError>>;
  pub(crate) type ReapedChild = (WasiProcessId, ChildExitResult);
-@@ -157,6 +194,16 @@ impl Into<Range<u64>> for MemorySnapshotRegion {
+@@ -157,6 +197,16 @@ impl Into<Range<u64>> for MemorySnapshotRegion {
  pub struct WasiProcessInner {
      /// Unique ID of this process
      pub pid: WasiProcessId,
@@ -488,7 +858,7 @@ index d2b5349..57ade47 100644
      /// Number of threads waiting for children to exit
      pub(crate) waiting: Arc<AtomicU32>,
      /// The threads that make up this process
-@@ -429,9 +476,15 @@ impl WasiProcess {
+@@ -429,9 +479,15 @@ impl WasiProcess {
          let max_cpu_cool_off_time = Duration::from_millis(500);
  
          let waiting = Arc::new(AtomicU32::new(0));
@@ -504,7 +874,7 @@ index d2b5349..57ade47 100644
                  threads: Default::default(),
                  thread_count: Default::default(),
                  signal_intervals: Default::default(),
-@@ -494,6 +547,96 @@ impl WasiProcess {
+@@ -494,6 +550,96 @@ impl WasiProcess {
  
      pub(super) fn set_pid(&mut self, pid: WasiProcessId) {
          self.pid = pid;
@@ -601,7 +971,7 @@ index d2b5349..57ade47 100644
      }
  
      /// Gets the process ID of this process
-@@ -503,12 +646,7 @@ impl WasiProcess {
+@@ -503,12 +649,7 @@ impl WasiProcess {
  
      /// Gets the process ID of the parent process
      pub fn ppid(&self) -> WasiProcessId {
@@ -615,7 +985,7 @@ index d2b5349..57ade47 100644
      }
  
      /// Gains access to the process internals
-@@ -603,7 +741,7 @@ impl WasiProcess {
+@@ -603,7 +744,7 @@ impl WasiProcess {
  
          if let Some(thread) = inner.threads.get(&tid) {
              if signal == Signal::Sigkill {
@@ -624,7 +994,7 @@ index d2b5349..57ade47 100644
                  thread.signal(Signal::Sigwakeup);
              } else {
                  thread.signal(signal);
-@@ -782,18 +920,25 @@ impl WasiProcess {
+@@ -782,18 +923,25 @@ impl WasiProcess {
              Some(a) => a,
          };
  
@@ -652,7 +1022,7 @@ index d2b5349..57ade47 100644
      /// Returns the number of active threads for this process
      pub fn active_threads(&self) -> u32 {
          let inner = self.inner.0.lock().unwrap();
-@@ -854,7 +999,71 @@ impl WasiProcess {
+@@ -854,7 +1002,71 @@ impl WasiProcess {
          })
      }
  
@@ -724,7 +1094,7 @@ index d2b5349..57ade47 100644
      pub(crate) async fn join_child(
          &self,
          pid: WasiProcessId,
-@@ -973,6 +1182,53 @@ fn signal_process_internal(
+@@ -973,6 +1185,53 @@ fn signal_process_internal(
          };
      }
  
@@ -778,7 +1148,7 @@ index d2b5349..57ade47 100644
      // Check if there are subprocesses that will receive this signal
      // instead of this process
      if route_to_waited_child && guard.waiting.load(Ordering::Acquire) > 0 {
-@@ -994,7 +1250,7 @@ fn signal_process_internal(
+@@ -994,7 +1253,7 @@ fn signal_process_internal(
      if signal == Signal::Sigkill {
          wake_atomic_waiters(&guard, signal);
          for thread in guard.threads.values() {
@@ -787,7 +1157,7 @@ index d2b5349..57ade47 100644
              thread.signal(Signal::Sigwakeup);
          }
          return;
-@@ -1007,6 +1263,13 @@ fn signal_process_internal(
+@@ -1007,6 +1266,13 @@ fn signal_process_internal(
      }
  }
  
@@ -801,7 +1171,7 @@ index d2b5349..57ade47 100644
  fn wake_atomic_waiters(process: &WasiProcessInner, signal: Signal) {
      let Some(memory) = &process.memory else {
          return;
-@@ -1058,6 +1321,17 @@ impl SignalHandlerAbi for WasiProcess {
+@@ -1058,6 +1324,17 @@ impl SignalHandlerAbi for WasiProcess {
              Err(SignalDeliveryError)
          }
      }
@@ -999,7 +1369,7 @@ index 1f67566..bcc025c 100644
              if options.echo {
                  self.write_stdout(&data).await;
 diff --git a/lib/wasix/src/state/env.rs b/lib/wasix/src/state/env.rs
-index 3eec737..e5a3873 100644
+index 3eec737..9d50a2a 100644
 --- a/lib/wasix/src/state/env.rs
 +++ b/lib/wasix/src/state/env.rs
 @@ -284,6 +284,7 @@ impl WasiEnv {
@@ -1019,7 +1389,17 @@ index 3eec737..e5a3873 100644
              *self.state.fs.current_dir.lock().unwrap() = "/".to_string();
  
              // We need to rebuild the basic file descriptors
-@@ -733,6 +734,20 @@ impl WasiEnv {
+@@ -480,6 +481,9 @@ impl WasiEnv {
+             context_switching_environment: None,
+         };
+         env.owned_handles.push(thread);
++        if let Some(terminal) = env.state.fs.terminal() {
++            env.process.session().terminal.get_or_init(|| terminal);
++        }
+ 
+         // TODO: should not be here - should be callers responsibility!
+         for pkg in &init.webc_dependencies {
+@@ -733,6 +737,20 @@ impl WasiEnv {
  
      /// Processes any signals that are batched up or any forced exit codes
      pub fn process_signals_and_exit(ctx: &mut FunctionEnvMut<'_, Self>) -> WasiResult<bool> {
@@ -1040,7 +1420,7 @@ index 3eec737..e5a3873 100644
          // If a signal handler has never been set then we need to handle signals
          // differently
          let env = ctx.data();
-@@ -759,6 +774,11 @@ impl WasiEnv {
+@@ -759,6 +777,11 @@ impl WasiEnv {
                          || sig == Signal::Sigkill
                          || sig == Signal::Sigabrt
                          || sig == Signal::Sigpipe
@@ -1052,7 +1432,7 @@ index 3eec737..e5a3873 100644
                      {
                          let exit_code = env.thread.set_or_get_exit_code_for_signal(sig);
                          return Err(WasiError::Exit(exit_code));
-@@ -811,7 +831,7 @@ impl WasiEnv {
+@@ -811,7 +834,7 @@ impl WasiEnv {
  
      pub(crate) fn process_signals_internal(
          ctx: &mut FunctionEnvMut<'_, Self>,
@@ -1061,7 +1441,7 @@ index 3eec737..e5a3873 100644
      ) -> Result<bool, WasiError> {
          let env = ctx.data();
          let env_inner = env
-@@ -819,33 +839,8 @@ impl WasiEnv {
+@@ -819,33 +842,8 @@ impl WasiEnv {
              .ok_or_else(|| WasiError::Exit(Errno::Fault.into()))?;
          let inner = env_inner.main_module_instance_handles();
          if let Some(handler) = inner.signal.clone() {
@@ -1097,7 +1477,7 @@ index 3eec737..e5a3873 100644
              for signal in signals {
                  // Skip over Sigwakeup, which is host-side-only
                  if matches!(signal, Signal::Sigwakeup) {
-@@ -857,7 +852,16 @@ impl WasiEnv {
+@@ -857,7 +855,16 @@ impl WasiEnv {
                      ?signal,
                      "processing signal via handler",
                  );
@@ -1115,7 +1495,7 @@ index 3eec737..e5a3873 100644
                      match err.downcast::<WasiError>() {
                          Ok(wasi_err) => {
                              tracing::warn!(
-@@ -868,6 +872,31 @@ impl WasiEnv {
+@@ -868,6 +875,31 @@ impl WasiEnv {
                              return Err(wasi_err);
                          }
                          Err(runtime_err) => {
@@ -1147,7 +1527,7 @@ index 3eec737..e5a3873 100644
                              // anything other than a kill command should report
                              // the error, killed things may not gracefully close properly
                              if signal != Signal::Sigkill {
-@@ -877,7 +906,9 @@ impl WasiEnv {
+@@ -877,7 +909,9 @@ impl WasiEnv {
                                      "signal handler runtime error",
                                  );
                              }
@@ -1158,7 +1538,7 @@ index 3eec737..e5a3873 100644
                          }
                      }
                  }
-@@ -885,8 +916,9 @@ impl WasiEnv {
+@@ -885,8 +919,9 @@ impl WasiEnv {
                      pid=%ctx.data().pid(),
                      "signal processed",
                  );
@@ -1732,10 +2112,10 @@ index 30aa2f7..084b5d8 100644
  pub use proc_join::*;
  pub use proc_parent::*;
 diff --git a/lib/wasix/src/syscalls/wasix/path_open2.rs b/lib/wasix/src/syscalls/wasix/path_open2.rs
-index 63d0ea9..0576bbc 100644
+index 63d0ea9..108b61c 100644
 --- a/lib/wasix/src/syscalls/wasix/path_open2.rs
 +++ b/lib/wasix/src/syscalls/wasix/path_open2.rs
-@@ -167,6 +167,14 @@ pub(crate) fn path_open_internal(
+@@ -167,6 +167,34 @@ pub(crate) fn path_open_internal(
      fd_flags: Fdflagsext,
      with_fd: Option<WasiFd>,
  ) -> Result<Result<WasiFd, Errno>, WasiError> {
@@ -1747,10 +2127,30 @@ index 63d0ea9..0576bbc 100644
 +            None => env.state.fs.clone_fd_ext(fd, 0, Some(cloexec)),
 +        });
 +    }
++    if WasiFs::is_dev_tty(dirfd, path)
++        && let Some(terminal) = env.process.session().terminal.get()
++    {
++        let mut open_flags = 0;
++        if fs_rights_base.contains(Rights::FD_READ) {
++            open_flags |= Fd::READ;
++        }
++        if fs_rights_base.contains(Rights::FD_WRITE) {
++            open_flags |= Fd::WRITE;
++        }
++        return Ok(env.state.fs.open_terminal(
++            &env.state.inodes,
++            terminal.clone(),
++            fs_rights_base,
++            fs_flags,
++            fd_flags,
++            open_flags,
++            with_fd,
++        ));
++    }
      path_open_internal_with_symlink_depth(
          env,
          dirfd,
-@@ -226,7 +234,7 @@ fn path_open_internal_with_symlink_depth(
+@@ -226,7 +254,7 @@ fn path_open_internal_with_symlink_depth(
          dirfd
      };
      let path_arg = std::path::PathBuf::from(path);

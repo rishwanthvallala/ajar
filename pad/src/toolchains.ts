@@ -25,6 +25,8 @@ export interface Toolchain {
   pkg: string;
   /** The commands it provides; naming one installs it. */
   commands: readonly string[];
+  /** Commands of other toolchains it runs itself, fetched with it. */
+  with?: readonly string[];
   /** Roughly what a first use downloads, said before it starts. */
   mb: number;
   /** How Run runs a file of this kind, by extension. */
@@ -111,6 +113,48 @@ export const TOOLCHAINS: readonly Toolchain[] = [
     // Said only when the fast javac is not there (App.prepare).
     note: "javac compiles in the sandbox here, which takes several seconds; a compiled class runs in under one",
     runs: { java: (f) => `java ${quoted(f)}` },
+  },
+  {
+    // Ours too, by the same script. Without a network: what `clone`, `fetch`
+    // and `push` reach is another folder here.
+    name: "git",
+    pkg: "ajar/git@=2.51.2",
+    // The last three are how git asks a repository in another folder for its commits.
+    commands: ["git", "git-upload-pack", "git-receive-pack", "git-upload-archive"],
+    with: ["less"],
+    mb: 2,
+    // sync.ts leaves `.git` out of the pad: where its history should live is
+    // undecided (docs/open-points.md, "git in the pad").
+    note: "commits are kept in this tab only, and go when the page is closed or reloaded; the files themselves are the pad's as ever. It has no network: no clone from a site, no push",
+  },
+  {
+    // Ours: GNU make, built with the C library the pad's bash is
+    // (scripts/runtime/tools.sh). What a makefile's recipes run is fetched
+    // with it (`recipesIn`), as a script's commands are.
+    name: "GNU make",
+    pkg: "ajar/make@=4.4.1",
+    commands: ["make", "gmake"],
+    mb: 0.1,
+  },
+  {
+    // GNU less, and `more`, which is less under that name.
+    name: "less",
+    pkg: "ajar/less@=668.0.0",
+    commands: ["less", "more"],
+    mb: 0.2,
+  },
+  {
+    name: "Perl",
+    pkg: "ajar/perl@=5.42.0",
+    commands: ["perl"],
+    mb: 5,
+    runs: { pl: (f) => `perl ${quoted(f)}` },
+  },
+  {
+    name: "Vim",
+    pkg: "ajar/vim@=9.1.1900",
+    commands: ["vim", "vi", "view", "ex", "vimdiff"],
+    mb: 6,
   },
   {
     // Its one command is called `repl`; there is no `clisp`. A file passed to
@@ -291,6 +335,49 @@ export function withoutHeredocs(command: string): string {
   return kept.join("\n");
 }
 
+/** The makefiles `make` with these words reads: every name it might, as only one is there. */
+function makefilesIn(words: readonly string[]): string[] {
+  let folder = "";
+  const named: string[] = [];
+  for (let i = 0; i < words.length; i++) {
+    const [, option, value] = /^(-C|-f|--directory=|--file=|--makefile=)(.*)$/.exec(words[i]!) ?? [];
+    if (!option) continue;
+    const what = value || words[++i];
+    if (!what) break;
+    if (option === "-C" || option === "--directory=") folder += `${what}/`;
+    else named.push(what);
+  }
+  return (named.length ? named : ["GNUmakefile", "makefile", "Makefile"]).map((f) => (f.startsWith("/") ? f : folder + f));
+}
+
+/** Whether a file is one `make` reads, by its name. */
+export const isMakefile = (path: string) => /(^|\/)(GNUm|[mM])akefile$|\.mk$/.test(path);
+
+/**
+ * What a makefile's recipes run, as lines of shell: `$(CC)` and the like as
+ * what they stand for, and the compiler its built-in rules would run when it
+ * names an object file and leaves the rest to them.
+ */
+export function recipesIn(text: string): string {
+  const values = new Map([["CC", "cc"], ["CXX", "g++"], ["MAKE", "make"], ["RM", "rm -f"]]);
+  const lines = text.replace(/\\\n/g, " ").split("\n");
+  for (const line of lines) {
+    const [, name, value] = /^\s*(?:export\s+|override\s+)?([\w.-]+)\s*(?:\?|::?|)=\s*(.*?)\s*(?:#.*)?$/.exec(line) ?? [];
+    if (name && !line.startsWith("\t")) values.set(name, value!);
+  }
+  const expand = (s: string, depth = 0): string =>
+    depth > 5 ? s : s.replace(/\$[({]([\w.-]+)[)}]/g, (_, name: string) => expand(values.get(name) ?? "", depth + 1)).replace(/\$\$/g, "$");
+  const recipes = lines
+    .flatMap((line) => (line.startsWith("\t") ? [line] : [/^[^#=]*:[^=;]*;(.*)$/.exec(line)?.[1] ?? ""]))
+    .map((line) => expand(line.replace(/^[\s@+-]+/, "")))
+    .filter(Boolean);
+  if (/\.o\b/.test(text)) {
+    if (/\.(cpp|cc|cxx)\b|\bCXX/.test(text)) recipes.push(values.get("CXX")!);
+    else recipes.push(values.get("CC")!);
+  }
+  return recipes.join("\n");
+}
+
 /**
  * The files a line runs as shell scripts: `./build.sh`, `bash build.sh`,
  * `source env.sh`. What they in turn run is not on the line, and is as much
@@ -303,6 +390,10 @@ export function withoutHeredocs(command: string): string {
 export function scriptsIn(line: string): string[] {
   const found: string[] = [];
   for (const [command, ...rest] of simpleCommands(line)) {
+    if (command === "make" || command === "gmake") {
+      found.push(...makefilesIn(rest));
+      continue;
+    }
     const shell = SHELL.test(command!);
     if (!shell && command !== "source" && command !== ".") {
       if (command!.includes("/")) found.push(command!);
@@ -320,10 +411,13 @@ export function scriptsIn(line: string): string[] {
 /** The toolchains a line needs that are not installed yet, in the order it names them. */
 export function neededBy(line: string, installed: ReadonlySet<string>): Toolchain[] {
   const needed: Toolchain[] = [];
-  for (const command of commandsIn(line)) {
+  const need = (command: string) => {
     const t = TOOLCHAINS.find((c) => c.commands.includes(command));
-    if (t && !installed.has(t.pkg) && !needed.includes(t)) needed.push(t);
-  }
+    if (!t || needed.includes(t)) return;
+    if (!installed.has(t.pkg)) needed.push(t);
+    t.with?.forEach(need);
+  };
+  for (const command of commandsIn(line)) need(command);
   return needed;
 }
 

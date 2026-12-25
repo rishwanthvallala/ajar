@@ -14,7 +14,7 @@ import { LIB } from "./commands";
 import { RuntimeNotices, Shell } from "./shell";
 import { jsonBytes, mintName, type Pad, pick, pieces, plan, Store, StoreError, storedHash } from "./store";
 import { DOC_AWARENESS, DOC_NONE, DOC_UPDATE, DOC_WANT, docPayload, MAX_DOC_MESSAGE, Peers, readDoc, streamFor } from "./peers";
-import { commandsIn, neededBy, runnerFor, scriptsIn, TOOLCHAINS } from "./toolchains";
+import { commandsIn, neededBy, runnerFor, scriptsIn, TOOLCHAINS, recipesIn } from "./toolchains";
 import { JavacBridge } from "./javac/bridge";
 import { decodeAnswer, decodeRequest, encodeAnswer, encodeRequest } from "./javac/protocol";
 import { seedFiles } from "./seed";
@@ -1313,6 +1313,12 @@ async function main() {
     is([neededBy("g++ x.cpp", none)[0]?.pkg, neededBy("c++ x.cpp", none)[0]?.pkg, runnerFor("hello.cpp")?.toolchain.pkg].join(" "), "ajar/cxx@=1.0.0 ajar/cxx@=1.0.0 ajar/cxx@=1.0.0", "and g++, c++ and Run on it fetch C++, ours, not C's clang");
     is(neededBy("gcc hi.c && ./a.out", none)[0]?.pkg, runnerFor("hi.c")?.toolchain.pkg, "and gcc is clang's, so typing it fetches C");
     is(runnerFor("notes.txt"), null, "and nothing runs what no language does");
+    // What `make` will run is fetched before it starts, as a script's commands are.
+    const makes = (text: string) => neededBy(recipesIn(text), none).map((t) => t.name).join(", ");
+    is([makes("all: a.o\n\t@$(CC) -o p $^\n"), makes("CC := clang\np: p.c\n\t-${CC} p.c\n"), makes("CXX = g++\np: p.o q.o\n"), makes("x: ; go build\n"), makes("a b:\n\tnode $@.js && \\\n\t  python t.py\n"), makes("# gcc\nt:\n\techo gcc\n")].join(" | "),
+      "C (clang) | C (clang) | C++ (clang 22) | Go | Node.js | ", "a makefile's recipes name what they need: by a variable, after a semicolon, across lines, or by a built-in rule");
+    is([scriptsIn("make -C src -j4 all"), scriptsIn("make -f build.mk")].map(String).join(" "), "src/GNUmakefile,src/makefile,src/Makefile build.mk", "and make's makefile is the one it will read");
+    is(neededBy("git log", none).map((t) => t.name).join(), "git,less", "git brings its pager");
     is(neededBy("javac Main.java && java Main", none).map((t) => t.name).join(","), "Java", "javac and java are one language, fetched once");
     is(runnerFor("src/Main.java")?.line, "java 'src/Main.java'", "and Run runs a .java file as a source file");
     // The fast javac's files: what the sandbox sends and gets back, intact.
