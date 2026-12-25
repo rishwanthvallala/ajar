@@ -341,13 +341,7 @@ export class Shell {
       `export PYTHONPATH=${DEPS}:${SITE}`,
       // For sitecustomize.py alone, which takes it back: commands.ts, FIRST_PY.
       "export PYTHONDONTWRITEBYTECODE=pad",
-      // No progress bar, because drawing one starts a thread — see
-      // tools/sitecustomize.py. Measured on production on 27 September:
-      // `pip install requests` froze the page for good with it, and finished
-      // in 6 s without it — the same freeze the user guide put down to
-      // installing several dependencies at once.
-      //
-      // And no warning about running as root, or check for a newer pip: the
+      // No warning about running as root, or check for a newer pip: the
       // first is true of every install here and says nothing, the second is a
       // network request and a notice on every one.
       //
@@ -361,7 +355,7 @@ export class Shell {
       // ctrl-c or a closed tab, left half a package that no later install
       // repaired: `aws`, 8,000 files, then failed with "No module named
       // 'awscli.utils'" until .deps was deleted by hand (16 December).
-      "export PIP_PROGRESS_BAR=off PIP_ROOT_USER_ACTION=ignore PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1 PIP_UPGRADE=1",
+      "export PIP_ROOT_USER_ACTION=ignore PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1 PIP_UPGRADE=1",
       // numpy, pandas, matplotlib and the rest that are not pure python:
       // Wasmer builds them for this runtime and keeps them in an index of its
       // own, beside PyPI, which pip asks too. The egress endpoint lets it

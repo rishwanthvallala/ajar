@@ -8,9 +8,7 @@ set -euo pipefail
 . "$(dirname "$0")/common.sh"
 
 compiler
-source_at "$WORK/bash" "$BASH_REPO" "$BASH_COMMIT"
-git -C "$WORK/bash" checkout -q -f "$BASH_COMMIT"
-git -C "$WORK/bash" apply "$HERE/bash.patch"
+patched bash "$BASH_REPO" "$BASH_COMMIT" bash.patch
 library
 mkdir -p "$WORK/out"
 podman run --rm -v "$WORK/bash":/in/bash:ro -v "$WORK/out":/out "${IN[@]}" "$UBUNTU_IMAGE" bash /recipe/bash-build.sh

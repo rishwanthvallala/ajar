@@ -73,13 +73,10 @@ export function at(path: string): string {
  * from the line that guessed it.
  */
 export const PACKAGES = {
-  // bash 1.0.25, not sharrattj's 1.0.18. The older build takes SIGINT on
-  // `$(...)` and dies — exit 130 — so command substitution killed the session
-  // shell and the next command started fresh at the folder root with no
-  // variables. Backticks were unaffected, which is why it went unnoticed.
-  // The same upgrade fixes shell functions, which used to define fine and hang
-  // when called. Both are asserted in the package probe.
-  shell: "wasmer/bash@=1.0.25",
+  // Our own build of bash 5.1.16, with job control (scripts/runtime/). The
+  // registry's wasmer/bash 1.0.25, here from September to December, has none,
+  // and does not know the jobs and groups this engine does.
+  shell: "ajar/bash@=5.1.16",
   // No coreutils of our own. bash depends on wasmer/coreutils (^1.0.19, held
   // to 1.0.27 in public/sw.js), and pinning sharrattj/coreutils as well meant
   // every first visit downloaded both: 1.2 MB for a second copy of the same

@@ -17,6 +17,34 @@ source_at() {
   fi
 }
 
+# edits <name>: how that checkout differs from its source, as a patch. Of the
+# SDK only its Rust: engine.sh changes the rest of it for each build.
+edits() {
+  local within=.
+  [ "$1" != sdk ] || within=rust
+  git -C "$WORK/$1" add -AN "$within"
+  git -C "$WORK/$1" diff --no-ext-diff --no-color -- "$within"
+}
+
+# patched <name> <repo> <commit> <patch>: that source, with the patch here in
+# it. What was changed in the checkout since and not saved stops it, as this
+# would throw it away.
+patched() {
+  source_at "$WORK/$1" "$2" "$3"
+  if [ -e "$WORK/$1.patched" ] && [ "$(edits "$1" | git hash-object --stdin)" != "$(cat "$WORK/$1.patched")" ] &&
+    [ "$(edits "$1" | git hash-object --stdin)" != "$(git hash-object "$HERE/$4")" ]; then
+    echo "$WORK/$1 has changes that $4 has not." >&2
+    echo "Keep them: $HERE/save.sh $1    Or drop them: rm $WORK/$1.patched" >&2
+    exit 1
+  fi
+  git -C "$WORK/$1" checkout -q -f "$3"
+  # Not what is ignored: that is what the last build made, and the next goes on from.
+  git -C "$WORK/$1" reset -q
+  git -C "$WORK/$1" clean -qfd
+  git -C "$WORK/$1" apply "$HERE/$4"
+  edits "$1" | git hash-object --stdin >"$WORK/$1.patched"
+}
+
 # compiler: what the containers need beside Ubuntu's clang. The compiler's own
 # builtins come from the registry's clang/clang, which the pad's mirror holds
 # (pad/scripts/fetch-packages.mjs), and Wasmer's CLI, which unpacks it, from
@@ -37,9 +65,6 @@ P
 
 # library: the C library's source, as pins.env and libc.patch have it.
 library() {
-  source_at "$WORK/libc" "$LIBC_REPO" "$LIBC_COMMIT"
-  git -C "$WORK/libc" checkout -q -f "$LIBC_COMMIT"
-  git -C "$WORK/libc" clean -qfd
-  git -C "$WORK/libc" apply "$HERE/libc.patch"
+  patched libc "$LIBC_REPO" "$LIBC_COMMIT" libc.patch
   IN=(-v "$WORK/libc":/in/libc:ro -v "$HERE":/recipe:ro -v "$CLANG_WEBC":/in/clang.webc:ro -v "$WASMER_TAR":/in/wasmer.tar.gz:ro)
 }

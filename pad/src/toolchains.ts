@@ -144,6 +144,28 @@ export const TOOLCHAINS: readonly Toolchain[] = [
     mb: 0.2,
   },
   {
+    // Ours: the programs a Linux machine has for looking at itself, reading the
+    // engine's /proc.
+    name: "procps",
+    pkg: "ajar/procps@=4.0.5",
+    commands: ["ps", "top", "free", "uptime", "pgrep", "pkill", "pidof", "vmstat"],
+    mb: 0.5,
+  },
+  {
+    name: "Lua",
+    pkg: "ajar/lua@=5.4.7",
+    commands: ["lua", "luac"],
+    mb: 0.3,
+    runs: { lua: (f) => `lua ${quoted(f)}` },
+  },
+  {
+    name: "zsh",
+    pkg: "ajar/zsh@=5.9.0",
+    commands: ["zsh"],
+    mb: 1,
+    runs: { zsh: (f) => `zsh ${quoted(f)}` },
+  },
+  {
     name: "Perl",
     pkg: "ajar/perl@=5.42.0",
     commands: ["perl"],

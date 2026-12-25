@@ -14,7 +14,7 @@ tar 1.35:
 - `tar czf` could not start gzip, "Cannot fork", and a plain archive it did
   make recorded every file with no permissions at all
 
-And not there at all: chmod, timeout, whoami, less, file, bc and the rest.
+And not there at all: chmod, timeout, whoami, file, bc and the rest.
 
 A file here has no permissions or owner — the filesystem keeps none — so chmod, chown and chgrp check what they are given and change nothing.
 """
@@ -1107,26 +1107,36 @@ def _seconds(text, code=2):
 
 
 def cmd_timeout(argv):
-    """usage: timeout [-s SIGNAL] [-k AFTER] [--preserve-status] TIME COMMAND [ARGUMENT]...
+    """usage: timeout [-s SIGNAL] [-k AFTER] [-v] [--preserve-status] TIME COMMAND [ARGUMENT]...
 
     TIME is in seconds, or with s, m, h or d after it. What runs past it is
-    killed: status 124, or with --preserve-status the command's own."""
+    sent TERM, or SIGNAL, and KILL if it is there AFTER that: status 124, or
+    with --preserve-status the command's own."""
     import signal
 
-    i, name, own = 0, "TERM", False
+    i, name, after, own, loud = 0, "TERM", None, False, False
     while i < len(argv) and argv[i].startswith("-") and len(argv[i]) > 1:
         a = argv[i]
         i += 1
         if a == "--":
             break
-        if a in ("-s", "-k", "--signal", "--kill-after"):
-            name = argv[i] if a in ("-s", "--signal") and i < len(argv) else name
-            i += 1
-        elif re.match(r"^(-s.+|--signal=.*)$", a):
-            name = a.partition("=")[2] if a.startswith("--") else a[2:]
+        value = re.match(r"^(-[sk]|--signal|--kill-after)=?(.*)$", a, re.S)
+        if value:
+            said = value[2]
+            if not said:
+                if i >= len(argv):
+                    raise Usage(f"option requires an argument -- '{a.lstrip('-')}'", 125)
+                said = argv[i]
+                i += 1
+            if value[1] in ("-s", "--signal"):
+                name = said
+            else:
+                after = _seconds(said, 125)
         elif a == "--preserve-status":
             own = True
-        elif not re.match(r"^(-k.+|--kill-after=.*|--foreground|-v|--verbose)$", a):
+        elif a in ("-v", "--verbose"):
+            loud = True
+        elif a != "--foreground":
             raise Usage(f"unsupported option '{a}'", 125)
     if len(argv) < i + 2:
         raise Usage("usage: timeout SECONDS COMMAND [ARGUMENTS...]", 125)
@@ -1138,24 +1148,32 @@ def cmd_timeout(argv):
         child = subprocess.Popen(line)
     except OSError as e:
         raise Usage(f"failed to run command '{line[0]}': {e.strerror}", 127 if isinstance(e, FileNotFoundError) else 126)
-    until = time.monotonic() + limit if limit else float("inf")
-    while child.poll() is None:
-        if time.monotonic() >= until:
-            # SIGKILL, whatever was asked: a sleeping program here does not
-            # hear the others until it wakes (22 December).
-            child.kill()
-            gone = time.monotonic() + 1
-            while child.poll() is None and time.monotonic() < gone:
-                time.sleep(0.02)
-            # Said, because the status that says it anywhere else, 124,
-            # cannot be told here: the runtime makes any past 78 a 79.
-            complain("timeout", f"stopped {line[0]} after {argv[i]}")
-            sys.stderr.flush()
-            os._exit(128 + number if own else 137 if number == 9 else 124)
-        time.sleep(0.02)
+
+    def send(signum):
+        if loud:
+            complain("timeout", f"sending signal {signal.Signals(signum).name.removeprefix('SIG')} to command '{line[0]}'")
+        child.send_signal(signum)
+
+    late = False
+    try:
+        child.wait(limit or None)
+    except subprocess.TimeoutExpired:
+        late = True
+        send(number)
+        try:
+            child.wait(after or None)
+        except subprocess.TimeoutExpired:
+            number = signal.SIGKILL
+            send(number)
+            child.wait()
+    if late and not own:
+        return 137 if number == signal.SIGKILL else 124
     if child.returncode < 0:
-        complain("timeout", f"{line[0]} was ended by signal {-child.returncode}")
-        return 128 - child.returncode
+        # As its command did, so that the shell says so.
+        sys.stdout.flush()
+        if -child.returncode != signal.SIGKILL:
+            signal.signal(-child.returncode, signal.SIG_DFL)
+        os.kill(os.getpid(), -child.returncode)
     return child.returncode
 
 
@@ -2662,9 +2680,9 @@ COMMANDS = {
 }
 
 
-def main(name, argv):
+def main(name, argv, commands=COMMANDS):
     try:
-        code = COMMANDS[name](argv) or 0
+        code = commands[name](argv) or 0
         sys.stdout.flush()
     except Usage as e:
         complain(name, str(e))

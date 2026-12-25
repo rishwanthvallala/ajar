@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { defineConfig, type Plugin } from "vite";
 import { oneSanitizer } from "../packages/workspace-ui/build/one-sanitizer.ts";
+import { runtime } from "./scripts/runtime/built.mjs";
 
 /**
  * Cross-origin isolation.
@@ -52,9 +53,16 @@ const isolation: Plugin = {
  */
 const sdkEntry = createRequire(import.meta.url).resolve("@wasmer/sdk");
 const sdkRoot = new URL("../", pathToFileURL(sdkEntry));
+/**
+ * The package's JavaScript with an engine of our own under it, in place of its
+ * `pkg/`: scripts/runtime/README.md. Not in git; got here, with our bash and
+ * programs, by whatever builds or serves the pad first (built.mjs).
+ */
+const engineRoot = await runtime(console.log);
+const SDK_PARTS: [URL, string][] = [[sdkRoot, "dist"], [engineRoot, "pkg"]];
 
-/** Twelve hex digits of a hash of every file under `dirs` of `root`, with their names. */
-function contentHash(root: URL, dirs: string[]): string {
+/** Twelve hex digits of a hash of every file in these folders, with their names. */
+function contentHash(parts: [URL, string][]): string {
   const hash = createHash("sha256");
   const walk = (dir: URL, rel: string) => {
     for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
@@ -62,11 +70,11 @@ function contentHash(root: URL, dirs: string[]): string {
       else hash.update(`${rel}${entry.name}\0`).update(readFileSync(new URL(entry.name, dir)));
     }
   };
-  for (const dir of dirs) walk(new URL(`${dir}/`, root), `${dir}/`);
+  for (const [root, dir] of parts) walk(new URL(`${dir}/`, root), `${dir}/`);
   return hash.digest("hex").slice(0, 12);
 }
 
-const SDK_URL = `/vendor/wasmer/${contentHash(sdkRoot, ["dist", "pkg"])}`;
+const SDK_URL = `/vendor/wasmer/${contentHash(SDK_PARTS)}`;
 // The SDK's WISP transport is the one file in it that assumes a bundler:
 // `wisp-network.js` opens with a bare `import … from
 // "@mercuryworkshop/wisp-js/client"`, and nothing resolves that in a browser.
@@ -99,8 +107,8 @@ const vendorSdk: Plugin = {
     const wasmer = new URL("./public/vendor/wasmer/", import.meta.url);
     await rm(wasmer, { recursive: true, force: true });
     const to = new URL(`.${SDK_URL.slice("/vendor/wasmer".length)}/`, wasmer);
-    for (const dir of ["dist", "pkg"]) {
-      await cp(new URL(`${dir}/`, sdkRoot), new URL(`${dir}/`, to), { recursive: true });
+    for (const [root, dir] of SDK_PARTS) {
+      await cp(new URL(`${dir}/`, root), new URL(`${dir}/`, to), { recursive: true });
     }
     // The SDK's half of the preview (/wasmer-host.js in deploy/nginx/), at a
     // name the preview origin can find without knowing the version. It is

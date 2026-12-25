@@ -1,26 +1,8 @@
 """Imported by every python the pad starts, before the program: see SITE in commands.ts.
 
-A thread cannot start in this runtime. The first `Thread.start()` traps inside
-the WebAssembly engine ("table index is out of bounds"), and the program then
-waits forever with nothing on screen: no error, no output, no end. Measured on
-27 September with the python package exactly as the registry publishes it, so
-it is the runtime and not anything the pad changed.
+What wants something the sandbox has not is put right here, each only once its
+module is imported, so a python that never uses it pays nothing for it:
 
-Refusing at `start()` turns that silence into a traceback that says why.
-asyncio and subprocesses do not need threads, and both work.
-
-Three things that wanted a thread, or a network the sandbox does not have,
-are put right here — each only once its module is imported, so a python that
-never uses them pays nothing for them:
-
-- socketserver's ThreadingMixIn, under `python -m http.server` and
-  http.server's ThreadingHTTPServer, serves each request in the thread that
-  took it. It started a thread per request, refused above, so
-  the server answered nothing — until 15 October `python -m http.server` was
-  the one server everybody reaches for and the one that did not work.
-- Werkzeug's development server — Flask's `app.run(debug=True)` and `flask
-  run --debug` — runs without its reloader, which watches for changes on a
-  thread. It said so with this file's traceback instead of serving.
 - multiprocessing's resource tracker is not started. It is a process of its
   own, started by the first lock or shared value — Flask's debugger makes one
   — and while any process a program started is still running, ctrl-c here
@@ -32,28 +14,22 @@ never uses them pays nothing for them:
   sandbox's own sockets reach PyPI and nothing else; the browser reaches any
   site that answers web pages. pip keeps its sockets: it has its own copy of
   requests, which is left alone.
-
-And one about pip (22 December): installing into a folder (`--target`) with
---upgrade, it replaces a folder that several packages share with the newest
-one's: `.deps/bin`, where their commands are, and namespaces like `google/`.
-They are merged.
+- pip, installing into a folder (`--target`) with --upgrade, replaces a folder
+  that several packages share with the newest one's: `.deps/bin`, where their
+  commands are, and namespaces like `google/`. They are merged.
+- A virtual environment has no copy of pip, which this python comes without
+  the means to make: it uses this one's, and installs into the environment.
+- The clocks that say how long a program has worked are read as they are here:
+  this python takes them for a thousand times less.
 
 And a program that ends for want of a package says how to have it.
+
+Until 25 December starting a thread was refused here, and so were the servers
+that start one: the engine of the time stopped for good at the first.
 """
 
 import os
 import sys
-import threading
-
-
-def _refuse(self, *args, **kwargs):
-    raise RuntimeError(
-        "threads cannot start in the pad: the WebAssembly runtime it runs on "
-        "stops the program when one does. asyncio and subprocess both work."
-    )
-
-
-threading.Thread.start = _refuse
 
 
 # What to change in a module once it has loaded, by its name.
@@ -108,6 +84,85 @@ class _Finder:
 sys.meta_path.insert(0, _Finder)
 
 
+def _clocks():
+    """process_time, thread_time and os.times: of this python, clock() and times() count in the wrong unit."""
+    import time
+
+    def reading(clock, get):
+        return lambda: get(clock)
+
+    for name, clock in (("process_time", time.CLOCK_PROCESS_CPUTIME_ID), ("thread_time", time.CLOCK_THREAD_CPUTIME_ID)):
+        setattr(time, name, reading(clock, time.clock_gettime))
+        setattr(time, name + "_ns", reading(clock, time.clock_gettime_ns))
+
+    def times():
+        with open("/proc/self/stat") as f:
+            children = int(f.read().rpartition(")")[2].split()[13]) / 100
+        return os.times_result((time.process_time(), 0.0, children, 0.0, time.monotonic()))
+
+    os.times = times
+
+
+_clocks()
+
+
+# Where a pad's packages are, which an environment has none of (shell.ts, PYTHONPATH).
+_DEPS = "/workspace/.deps"
+
+
+class _SharedPip:
+    """Last on sys.meta_path in an environment: this python's own pip, for one that has none."""
+
+    @staticmethod
+    def find_spec(name, path=None, target=None):
+        if name != "pip":
+            return None
+        from importlib.machinery import PathFinder
+
+        return PathFinder.find_spec(name, [f"{sys.base_prefix}/lib/python{sys.version_info[0]}.{sys.version_info[1]}/site-packages"])
+
+
+def _in_environment():
+    try:
+        with open(os.path.join(sys.prefix, "pyvenv.cfg")) as f:
+            shared = "include-system-site-packages = true" in f.read()
+    except OSError:
+        shared = False
+    if not shared:
+        sys.path[:] = [folder for folder in sys.path if folder != _DEPS]
+    # pip installs here then, and not there; and it takes a platform's name
+    # only with a folder's, so it is told that below.
+    for name in ("PIP_TARGET", "PIP_UPGRADE", "PIP_PLATFORM"):
+        os.environ.pop(name, None)
+    sys.meta_path.append(_SharedPip)
+
+
+if sys.prefix != sys.base_prefix:
+    _in_environment()
+
+    @_when_imported("pip._vendor.packaging.tags")
+    def _wheels_for_here(tags):
+        original = tags.platform_tags
+
+        def platform_tags():
+            yield "wasix_wasm32"
+            yield from original()
+
+        tags.platform_tags = platform_tags
+
+
+@_when_imported("venv")
+def _environments_with_pip(venv):
+    def setup_pip(self, context):
+        """`pip` in its bin, as ensurepip would leave it: the wheels that would copy it are not here."""
+        text = f"#!{context.env_exe}\nimport sys\nfrom pip._internal.cli.main import main\nsys.exit(main())\n"
+        for name in ("pip", "pip3", f"pip{sys.version_info[0]}.{sys.version_info[1]}"):
+            with open(os.path.join(context.bin_path, name), "w") as f:
+                f.write(text)
+
+    venv.EnvBuilder._setup_pip = setup_pip
+
+
 # What to install for a name that is not the package's own.
 _PACKAGES = {
     "attr": "attrs", "bs4": "beautifulsoup4", "Crypto": "pycryptodome", "cv2": "opencv-python-headless", "dateutil": "python-dateutil", "docx": "python-docx",
@@ -116,8 +171,7 @@ _PACKAGES = {
     "OpenSSL": "pyopenssl", "PIL": "pillow", "pkg_resources": "setuptools", "pptx": "python-pptx", "psycopg2": "psycopg2-binary", "pylab": "matplotlib",
     "serial": "pyserial", "skimage": "scikit-image", "sklearn": "scikit-learn", "slugify": "python-slugify", "socks": "pysocks", "telegram": "python-telegram-bot",
     "umap": "umap-learn", "usb": "pyusb", "websocket": "websocket-client", "yaml": "pyyaml", "zmq": "pyzmq",
-    # It runs git, which is not here (commands.ts, MISSING).
-    "git": None,
+    "git": "GitPython",
     # A name many packages share says nothing of which.
     "google": None, "google.protobuf": "protobuf", "google.genai": "google-genai", "google.generativeai": "google-generativeai",
     "google.cloud": None, "google.cloud.storage": "google-cloud-storage", "google.cloud.bigquery": "google-cloud-bigquery", "azure": None,
@@ -161,35 +215,6 @@ def _said_how(kind, error, trace):
 
 
 sys.excepthook = _said_how
-
-
-@_when_imported("socketserver")
-def _serve_in_line(socketserver):
-    # BaseServer's own: finish the request, then close it, right here.
-    socketserver.ThreadingMixIn.process_request = socketserver.BaseServer.process_request
-
-
-@_when_imported("werkzeug.serving")
-def _no_reloader(serving):
-    run_simple = serving.run_simple
-
-    def run(*args, **kwargs):
-        # run_simple(hostname, port, application, use_reloader, ...): asked
-        # for in its place, or by name.
-        if (len(args) > 3 and args[3]) or kwargs.get("use_reloader"):
-            if len(args) > 3:
-                args = (*args[:3], False, *args[4:])
-            else:
-                kwargs["use_reloader"] = False
-            print(
-                " * Reloader: off in the pad, which cannot start the thread it needs."
-                " After a change, Ctrl-C and run it again.",
-                file=sys.stderr,
-                flush=True,
-            )
-        return run_simple(*args, **kwargs)
-
-    serving.run_simple = run
 
 
 @_when_imported("multiprocessing.resource_tracker")

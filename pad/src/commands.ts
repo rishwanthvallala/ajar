@@ -21,7 +21,9 @@
 import SORT_PY from "./tools/sort.py?raw";
 import TAIL_PY from "./tools/tail.py?raw";
 import BOX_PY from "./tools/box.py?raw";
+import MACHINE_PY from "./tools/machine.py?raw";
 import MORE_PY from "./tools/more.py?raw";
+import RESOURCE_PY from "./tools/resource.py?raw";
 import RUN_PY from "./tools/run.py?raw";
 import EDIT_PY from "./tools/edit.py?raw";
 import SITE_PY from "./tools/sitecustomize.py?raw";
@@ -74,6 +76,8 @@ export const PYTHON_COMMANDS = [
   "mv", "tar", "dd", "install", "chmod", "chown", "chgrp", "whoami", "logname", "groups", "id", "hostname", "timeout", "watch",
   "file", "strings", "column", "envsubst", "shasum", "uuidgen", "iconv", "dos2unix", "unix2dos",
   "tput", "stty", "bc", "sqlite3",
+  // machine.py
+  "df", "mount", "killall", "man", "getconf", "locale",
 ] as const;
 
 const NO_REMOTE = `echo "git: a pad has no network for git, so nothing to clone from or push to but another folder here" >&2; exit 128`;
@@ -162,15 +166,16 @@ if [[ $shell ]]; then (( $# )) && exec bash -c "$*"; exec bash; fi
  */
 const MISSING: readonly (readonly [string, string])[] = [
   ["nvim|emacs", "use `vim FILE` or `nano FILE`, or open the file in the editor"],
-  ["ps|top|htop|pgrep|pkill|killall|lsof|free|df|uptime|dmesg|mount", "a pad's programs cannot see each other or the machine"],
+  ["htop|btop", "use `top`"],
+  ["lsof|dmesg|sysctl", "there is no such record here. `ps` and `top` show what is running"],
   ["ssh|scp|sftp|rsync|ping|telnet|nc|ncat|dig|nslookup|host|traceroute|ftp|ifconfig|ip|netstat|ss", "a pad has no network of its own. `curl` works for sites that answer web pages, and `pip` for packages"],
   ["apt|apt-get|yum|dnf|apk|brew|snap|dpkg", "nothing can be installed this way. `pip install` works, and C, C++, Go, Java, Node, PHP are fetched when first used"],
-  ["man|info", "no manuals here; most commands answer `--help`"],
+  ["info|apropos|whatis", "no manuals here; most commands answer `--help`"],
   ["npx", "not in the pad. `node FILE` runs a file"],
   ["cmake|ninja|meson", "not in the pad. `make` is, and a shell script does it too: `bash build.sh`"],
   ["docker|podman|kubectl|systemctl|service|crontab|at|screen|tmux|su", "not something a sandbox in a browser can run"],
   ["mkfifo|mknod", "this filesystem has no pipes or devices. Write to a file and read it back"],
-  ["rustc|cargo|ruby|lua|gdb|strace", "not available for this sandbox"],
+  ["rustc|cargo|ruby|gdb|strace", "not available for this sandbox"],
   ["xdg-open|open", "click the file in the tree"],
   // A line that names one has it fetched first, and so has a script that does
   // (App.prepare); this is what is left, a script the line itself wrote.
@@ -301,7 +306,7 @@ export async function installCommands(rt: Runtime, run: (command: string) => Pro
     return null;
   });
   const modules: Record<string, string> = {
-    "sort.py": SORT_PY, "tail.py": TAIL_PY, "box.py": BOX_PY, "more.py": MORE_PY, "run.py": RUN_PY,
+    "sort.py": SORT_PY, "tail.py": TAIL_PY, "box.py": BOX_PY, "more.py": MORE_PY, "machine.py": MACHINE_PY, "run.py": RUN_PY,
     "edit.py": EDIT_PY, "curl.py": CURL_PY, "go.py": GO_PY, "cxx.py": CXX_PY,
   };
   const setup = `.ajar/setup-${++setups}`;
@@ -320,6 +325,7 @@ export async function installCommands(rt: Runtime, run: (command: string) => Pro
     file(`${SITE}/sitecustomize.py`, FIRST_PY),
     file(`${SITE}/_padsite.py`, SITE_PY),
     file(`${SITE}/_padfetch.py`, PADFETCH_PY),
+    file(`${SITE}/resource.py`, RESOURCE_PY),
     file(`${LIB}/functions.sh`, FUNCTIONS),
     file("/etc/inputrc", INPUTRC),
     ...Object.entries(SCRIPTS).map(([name, text]) => command(name, `#!/bin/bash\n${text}\n`)),

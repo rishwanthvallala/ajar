@@ -21,7 +21,7 @@ HOST="${1:-}"
 MODE="${2:-}"
 TARGET="${AJAR_TARGET:-aarch64-unknown-linux-gnu}"
 DOMAIN="${AJAR_DOMAIN:-ajar.rishwanth.dev}"
-[ -n "$HOST" ] || { echo "usage: $0 user@host [--bootstrap | --config-only]" >&2; exit 1; }
+[ -n "$HOST" ] || { echo "usage: $0 user@host [--bootstrap | --config-only | --runtime]" >&2; exit 1; }
 
 # How long a connection to the box may say nothing, for every ssh, scp and
 # rsync below. ssh has no limit of its own on either: on 22 December the tunnel
@@ -148,6 +148,33 @@ if [ "$MODE" = "--config-only" ]; then
     exit 0
 fi
 
+# The pad's engine, bash and programs, where a build of them has made new ones
+# (pad/scripts/runtime/README.md, "Changing it"), and nothing else. Each is
+# named for what is in it and no page asks for one until a deploy brings
+# built.json, so this changes nothing for anybody: it is what lets CI, which
+# cannot build them, fetch them, check them and deploy them. None is taken away
+# here; the deploy does that.
+if [ "$MODE" = "--runtime" ]; then
+    say "sending the pad's engine, bash and programs"
+    node pad/scripts/runtime/built.mjs
+    node pad/scripts/brotli-packages.mjs
+    # Each with the copies nginx sends in its place.
+    sending=$(mktemp)
+    python3 -c 'import json
+for built in json.load(open("pad/scripts/runtime/built.json")).values():
+    for copy in ("", ".br", ".gz", ".zst"):
+        print(built["file"] + copy)' | while read -r file; do
+        if [ -f "pad/public/packages/$file" ]; then echo "$file"; fi
+    done > "$sending"
+    ssh "$HOST" "mkdir -p /tmp/ajar-runtime"
+    # -L: a worktree's mirror is links into another's.
+    rsync -aL --checksum --files-from="$sending" -e "ssh ${SSH_LIMITS[*]}" pad/public/packages/ "$HOST:/tmp/ajar-runtime/"
+    rm -f "$sending"
+    ssh "$HOST" "$SUDO rsync -a --checksum --chown=root:root --chmod=a+r /tmp/ajar-runtime/ /srv/ajar/pad/packages/ && rm -rf /tmp/ajar-runtime"
+    say "they are at $HOST; built.json, committed and pushed, is what moves the pad to them"
+    exit 0
+fi
+
 # ---------------------------------------------------------------- build
 
 say "building the relay for $TARGET"
@@ -223,10 +250,11 @@ if [ ! -f pad/public/packages/registry.json ]; then
     echo "      npm run build:pad && node pad/scripts/fetch-packages.mjs --registry-only" >&2
     exit 1
 fi
-# Java, C++, make, git, vim, less and perl are packages of our own, which no
-# registry has: without own.json, or without one of them in it, the first
-# `java` or `git` says the package does not exist.
-for own in ajar/java:build-java ajar/cxx:build-cxx ajar/{make,git,vim,less,perl}:build-programs; do
+# Java and C++ are packages of our own, which no registry has: without
+# own.json, or without one of them in it, the first `java` says the package
+# does not exist. The engine, bash and the programs beside it are the pad's
+# build's to see to, which stops without them (runtime/built.mjs).
+for own in ajar/java:build-java ajar/cxx:build-cxx; do
     if ! grep -q "\"${own%%:*}\"" pad/public/packages/own.json 2>/dev/null; then
         echo "  pad/public/packages/own.json has no ${own%%:*} — run:" >&2
         echo "      node pad/scripts/${own##*:}.mjs" >&2

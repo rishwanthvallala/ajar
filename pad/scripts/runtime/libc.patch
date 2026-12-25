@@ -37,12 +37,41 @@ index 99269cc..119633a 100644
    // Convert file type to legacy types encoded in st_mode.
    switch (in->filetype) {
      case __WASI_FILETYPE_BLOCK_DEVICE:
+diff --git a/libc-bottom-half/sources/__main_void.c b/libc-bottom-half/sources/__main_void.c
+index fcf6f69..4570aac 100644
+--- a/libc-bottom-half/sources/__main_void.c
++++ b/libc-bottom-half/sources/__main_void.c
+@@ -5,6 +5,10 @@
+ // The user's `main` function, expecting arguments.
+ int __main_argc_argv(int argc, char *argv[]);
+ 
++// What __libc_start_main sets elsewhere, and nothing did here: err(3) said
++// "(null): ", and pkill did not know that it was not pgrep.
++extern char *__progname, *__progname_full;
++
+ // If the user's `main` function expects arguments, the compiler will rename
+ // it to `__main_argc_argv`, and this version will get linked in, which
+ // initializes the argument data and calls `__main_argc_argv`.
+@@ -49,6 +53,13 @@ int __main_void(void) {
+         _Exit(EX_OSERR);
+     }
+ 
++    if (argc > 0 && argv[0]) {
++        __progname = __progname_full = argv[0];
++        for (char *c = argv[0]; *c; c++) {
++            if (*c == '/') __progname = c + 1;
++        }
++    }
++
+     // Call `__main_argc_argv` with the arguments!
+     return __main_argc_argv(argc, argv);
+ }
 diff --git a/libc-top-half/musl/src/internal/wasix_groups.h b/libc-top-half/musl/src/internal/wasix_groups.h
 new file mode 100644
-index 0000000..40c6dd7
+index 0000000..f066053
 --- /dev/null
 +++ b/libc-top-half/musl/src/internal/wasix_groups.h
-@@ -0,0 +1,12 @@
+@@ -0,0 +1,14 @@
 +#ifndef WASIX_GROUPS_H
 +#define WASIX_GROUPS_H
 +/* Process groups, which the published engine does not have: these four are
@@ -50,32 +79,64 @@ index 0000000..40c6dd7
 +#include <stdint.h>
 +#include <sys/types.h>
 +#define WASIX_IMPORT(name) __attribute__((__import_module__("wasix_32v1"), __import_name__(name)))
++/* Nanoseconds: how long the process has worked, and the children it waited for */
++int32_t __wasix_proc_times(uint64_t *own, uint64_t *children) WASIX_IMPORT("proc_times");
 +int32_t __wasix_proc_group_get(int32_t pid, pid_t *group) WASIX_IMPORT("proc_group_get");
 +int32_t __wasix_proc_group_set(int32_t pid, int32_t group) WASIX_IMPORT("proc_group_set");
 +int32_t __wasix_tty_group_get(pid_t *group) WASIX_IMPORT("tty_group_get");
 +int32_t __wasix_tty_group_set(int32_t group) WASIX_IMPORT("tty_group_set");
 +#endif
 diff --git a/libc-top-half/musl/src/misc/getrusage.c b/libc-top-half/musl/src/misc/getrusage.c
-index b816545..c9bc616 100644
+index b816545..f5b8892 100644
 --- a/libc-top-half/musl/src/misc/getrusage.c
 +++ b/libc-top-half/musl/src/misc/getrusage.c
-@@ -42,12 +42,11 @@ int getrusage(int who, struct rusage *ru)
+@@ -6,7 +6,7 @@
  #else
- 	switch (who) {
- 		case RUSAGE_SELF: {
+ #include <__typedef_clock_t.h>
+ #include <__struct_rusage.h>
+-clock_t __clock(void);
++#include "wasix_groups.h"
+ #endif
+ 
+ int getrusage(int who, struct rusage *ru)
+@@ -40,22 +40,21 @@ int getrusage(int who, struct rusage *ru)
+ 	}
+ 	return __syscall_ret(r);
+ #else
+-	switch (who) {
+-		case RUSAGE_SELF: {
 -			__wasi_timestamp_t now = 0;
 -    		(void)__wasi_clock_time_get(__WASI_CLOCKID_MONOTONIC, 0, &now);
 -
-+			/* What it has used is not known here, only how long it has run */
-+			long long now = __clock();
-+			*ru = (struct rusage) {};
- 			ru->ru_utime.tv_sec = now / 1000000000;
+-			ru->ru_utime.tv_sec = now / 1000000000;
 -			ru->ru_utime.tv_usec = (now % 1000000000) * 1000;
 -			ru->ru_stime = ru->ru_utime;
-+			ru->ru_utime.tv_usec = (now % 1000000000) / 1000;
- 			return 0;
- 		}
- 		case RUSAGE_CHILDREN:
+-			return 0;
+-		}
+-		case RUSAGE_CHILDREN:
+-			*ru = (struct rusage) {};
+-			return 0;
+-		default:
+-			errno = EINVAL;
+-			return -1;
++	uint64_t own, children;
++	int error = __wasix_proc_times(&own, &children);
++	if (error) {
++		errno = error;
++		return -1;
++	}
++	if (who != RUSAGE_SELF && who != RUSAGE_CHILDREN) {
++		errno = EINVAL;
++		return -1;
+ 	}
++	/* All of it the program's own: what the engine did for it is not told apart */
++	uint64_t used = who == RUSAGE_SELF ? own : children;
++	*ru = (struct rusage) {};
++	ru->ru_utime.tv_sec = used / 1000000000;
++	ru->ru_utime.tv_usec = (used % 1000000000) / 1000;
++	return 0;
+ #endif
+ }
 diff --git a/libc-top-half/musl/src/signal/kill.c b/libc-top-half/musl/src/signal/kill.c
 index ca43eb8..062383e 100644
 --- a/libc-top-half/musl/src/signal/kill.c
@@ -147,18 +208,18 @@ index 5adc742..ab0f341 100644
  
  static void continue_handler(int sig) {
 diff --git a/libc-top-half/musl/src/time/times.c b/libc-top-half/musl/src/time/times.c
-index f8affe1..6fc60d8 100644
+index f8affe1..9f53015 100644
 --- a/libc-top-half/musl/src/time/times.c
 +++ b/libc-top-half/musl/src/time/times.c
 @@ -3,6 +3,7 @@
  #include "syscall.h"
  #else
  #include <wasi/api.h>
-+clock_t __clock(void);
++#include "wasix_groups.h"
  #endif
  #include <errno.h>
  
-@@ -13,25 +14,14 @@ clock_t times(struct tms *tms)
+@@ -13,25 +14,16 @@ clock_t times(struct tms *tms)
  #ifdef __wasilibc_unmodified_upstream
  	return __syscall(SYS_times, tms);
  #else
@@ -184,7 +245,9 @@ index f8affe1..6fc60d8 100644
 -		tms->tms_cutime = (ts % NSEC_PER_SEC) / 1000;
 -	}
 -	return ts;
-+	if (tms) *tms = (struct tms){ .tms_utime = __clock() / 10000000 };
++	uint64_t own = 0, children = 0;
++	__wasix_proc_times(&own, &children);
++	if (tms) *tms = (struct tms){ .tms_utime = own / 10000000, .tms_cutime = children / 10000000 };
 +	return ts / 10000000;
  #endif
  }

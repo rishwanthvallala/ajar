@@ -154,7 +154,16 @@ const IGNORED = [
   // installs from (App.recordInstalled, App.installRequirements): each
   // visitor's own sandbox fetches the packages, in seconds.
   /^\.deps\//,
+  // And in a virtual environment. One by another name than these is known by
+  // what it holds (`environments`).
+  /(^|\/)\.?venv\//,
+  /(^|\/)site-packages\//,
 ];
+
+/** The folders of a listing that `python -m venv` made, each ending in `/`. */
+function environments(paths: readonly string[]): string[] {
+  return paths.filter((path) => path.endsWith("/pyvenv.cfg")).map((path) => path.slice(0, -"pyvenv.cfg".length));
+}
 
 export function ignored(path: string): boolean {
   return IGNORED.some((re) => re.test(path));
@@ -213,8 +222,10 @@ export async function diff(rt: Runtime, known: Known, binaries: Binaries = new M
   const next: Known = new Map();
   const nextBinaries: Binaries = new Map();
 
-  for (const entry of await rt.list("", true)) {
-    if (ignored(entry.path)) continue;
+  const listed = await rt.list("", true);
+  const made = environments(listed.map((entry) => entry.path));
+  for (const entry of listed) {
+    if (ignored(entry.path) || made.some((folder) => `${entry.path}/`.startsWith(folder))) continue;
     // An empty directory — `mkdir` in the terminal, or New folder — goes as
     // its marker, which the sandbox need not hold as a file.
     if (entry.emptyDir) {

@@ -7,16 +7,11 @@
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
 
-source_at "$WORK/sdk" "$SDK_REPO" "$SDK_COMMIT"
-source_at "$WORK/wasmer" "$WASMER_REPO" "$WASMER_COMMIT"
-git -C "$WORK/wasmer" checkout -q -f "$WASMER_COMMIT"
-git -C "$WORK/wasmer" clean -qfd lib
-git -C "$WORK/wasmer" apply "$HERE/engine.patch"
+patched wasmer "$WASMER_REPO" "$WASMER_COMMIT" engine.patch
 
 # The SDK, told to take the engine from /wasmer and not from GitHub. Its
 # lockfile names GitHub's, so it cannot be held to it (`--locked`).
-git -C "$WORK/sdk" checkout -q -f "$SDK_COMMIT"
-git -C "$WORK/sdk" apply "$HERE/sdk.patch"
+patched sdk "$SDK_REPO" "$SDK_COMMIT" sdk.patch
 python3 -I - "$WORK/sdk" <<'P'
 import re, sys
 root = sys.argv[1]

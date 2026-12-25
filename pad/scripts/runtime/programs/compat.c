@@ -4,6 +4,7 @@
 #include <string.h>
 #include <sys/types.h>
 #include <time.h>
+#include <unistd.h>
 
 char *getlogin(void)
 {
@@ -29,4 +30,10 @@ int mknod(const char *path, mode_t mode, dev_t dev)
 {
 	errno = EPERM;
 	return -1;
+}
+
+/* Nobody is in any, but for their own. */
+int getgroups(int size, gid_t groups[])
+{
+	return 0;
 }

@@ -1,0 +1,37 @@
+#!/bin/bash
+# Build what the pad runs and the registry has not, and put it into the pad:
+# the one command after a change to a patch or a version here.
+#
+#   pad/scripts/runtime/build.sh                       everything
+#   pad/scripts/runtime/build.sh engine|bash|<program>...   those
+#
+# Then try it (npm run dev --workspace=ajar-pad), run the pad's checks, and
+# commit built.json with the change. README.md, "Changing it", has the rest.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+[ $# -gt 0 ] || set -- engine bash make git vim less perl
+engine='' bash='' programs=()
+for name; do
+  case $name in
+    engine) engine=1 ;;
+    bash) bash=1 ;;
+    make | git | vim | less | perl) programs+=("$name") ;;
+    *) echo "usage: $0 [engine] [bash] [make] [git] [vim] [less] [perl]" >&2; exit 2 ;;
+  esac
+done
+
+# The engine is Rust and shares nothing with the rest, which share a C library.
+if [ -n "$engine" ]; then
+  mkdir -p "$here/../../../target/programs"
+  log=$here/../../../target/programs/engine.log
+  bash "$here/engine.sh" >"$log" 2>&1 &
+  building=$!
+fi
+if [ -n "$bash" ]; then bash "$here/bash.sh"; fi
+if [ ${#programs[@]} -gt 0 ]; then bash "$here/programs.sh" "${programs[@]}"; fi
+if [ -n "$engine" ]; then
+  echo "  waiting for the engine: $log"
+  wait "$building" || { tail -40 "$log" >&2; exit 1; }
+fi
+node "$here/pack.mjs" "$@"
+echo "  in the pad; built.json names them, and is to be committed"

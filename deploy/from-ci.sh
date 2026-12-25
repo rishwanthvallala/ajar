@@ -73,6 +73,12 @@ echo "  the packages, from the relay"
 mkdir -p pad/public/packages
 rsync -a --delete --checksum "$HOST:/srv/ajar/pad/packages/" pad/public/packages/
 
+# The engine, bash and the programs that built.json names: the relay has them
+# if they were sent (deploy.sh --runtime), and the checks before this one could
+# not have passed if they were not. Its own.json is the last deploy's; this
+# brings it to this commit's.
+node pad/scripts/runtime/built.mjs || pass "the relay does not have what pad/scripts/runtime/built.json names"
+
 # Every package the code pins, at that version, is one the relay has: a pin
 # changed in runtime.ts or toolchains.ts needs fetch-packages.mjs, which this
 # does not run.

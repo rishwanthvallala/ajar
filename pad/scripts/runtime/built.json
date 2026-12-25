@@ -1,0 +1,553 @@
+{
+ "bash": {
+  "file": "ajar-bash-2740f1babcb95ebd.webc",
+  "sha256": "2740f1babcb95ebdb183473c584f1c9e6f472b3356b019bef502459baa1f4846",
+  "size": 1969628,
+  "version": "5.1.16",
+  "manifest": {
+   "package": {
+    "wapm": {
+     "name": "ajar/bash",
+     "version": "5.1.16",
+     "description": "bash 5.1.16, for the pad's own runtime",
+     "license": "GPL-3.0-or-later",
+     "repository": "https://github.com/wasix-org/bash"
+    }
+   },
+   "atoms": {
+    "bash": {
+     "kind": "https://webc.org/kind/wasm",
+     "signature": "sha256:4nHZvlWyUvG0wWzPHxQ5fJR9apZ17bDmmLT55orJstg="
+    }
+   },
+   "commands": {
+    "bash": {
+     "runner": "https://webc.org/runner/wasi",
+     "annotations": {
+      "atom": {
+       "name": "bash"
+      },
+      "wasi": {
+       "atom": "bash"
+      }
+     }
+    },
+    "sh": {
+     "runner": "https://webc.org/runner/wasi",
+     "annotations": {
+      "atom": {
+       "name": "bash"
+      },
+      "wasi": {
+       "atom": "bash"
+      }
+     }
+    }
+   },
+   "entrypoint": "bash",
+   "use": {
+    "wasmer/coreutils": "wasmer/coreutils@^1.0.19"
+   }
+  }
+ },
+ "engine": {
+  "file": "ajar-engine-00559bd9e3f314b0.tgz",
+  "sha256": "00559bd9e3f314b072c90f80fe587d3bfba3807aeb0a78df660994bbb5576507",
+  "size": 1893339
+ },
+ "git": {
+  "file": "ajar-git-1e1202b07b748de0.webc",
+  "sha256": "1e1202b07b748de085c619d4724e29724a84747e556a130275e95cf031fa6235",
+  "size": 6486900,
+  "version": "2.51.2",
+  "manifest": {
+   "package": {
+    "wapm": {
+     "name": "ajar/git",
+     "version": "2.51.2",
+     "description": "git 2.51.2, for the pad's own runtime",
+     "license": "GPL-2.0-only AND Zlib",
+     "repository": "https://git.kernel.org/pub/scm/git/git.git"
+    },
+    "fs": [
+     {
+      "from": null,
+      "volume_name": "/git",
+      "mount_path": "/usr/share/git-core"
+     }
+    ]
+   },
+   "atoms": {
+    "git": {
+     "kind": "https://webc.org/kind/wasm",
+     "signature": "sha256:oZYubFdvO6FLoupIOmBBdonEVBUL7ugwQ7GWobmkXXY="
+    }
+   },
+   "commands": {
+    "git": {
+     "runner": "https://webc.org/runner/wasi",
+     "annotations": {
+      "atom": {
+       "name": "git"
+      },
+      "wasi": {
+       "atom": "git"
+      }
+     }
+    },
+    "git-upload-pack": {
+     "runner": "https://webc.org/runner/wasi",
+     "annotations": {
+      "atom": {
+       "name": "git"
+      },
+      "wasi": {
+       "atom": "git"
+      }
+     }
+    },
+    "git-receive-pack": {
+     "runner": "https://webc.org/runner/wasi",
+     "annotations": {
+      "atom": {
+       "name": "git"
+      },
+      "wasi": {
+       "atom": "git"
+      }
+     }
+    },
+    "git-upload-archive": {
+     "runner": "https://webc.org/runner/wasi",
+     "annotations": {
+      "atom": {
+       "name": "git"
+      },
+      "wasi": {
+       "atom": "git"
+      }
+     }
+    }
+   },
+   "entrypoint": "git"
+  }
+ },
+ "less": {
+  "file": "ajar-less-bef430f1c8c1b796.webc",
+  "sha256": "bef430f1c8c1b7961a6511b091cbb8e82560a67e0833a518fb6320b1eef6a67e",
+  "size": 624717,
+  "version": "668.0.0",
+  "manifest": {
+   "package": {
+    "wapm": {
+     "name": "ajar/less",
+     "version": "668.0.0",
+     "description": "less 668.0.0, for the pad's own runtime",
+     "license": "GPL-3.0-or-later AND MIT",
+     "repository": "https://github.com/gwsw/less"
+    }
+   },
+   "atoms": {
+    "less": {
+     "kind": "https://webc.org/kind/wasm",
+     "signature": "sha256:IR2pr7cNAjXpQT5dS/smSCW1+bwzZvUIFf6xgTybgQA="
+    }
+   },
+   "commands": {
+    "less": {
+     "runner": "https://webc.org/runner/wasi",
+     "annotations": {
+      "atom": {
+       "name": "less"
+      },
+      "wasi": {
+       "atom": "less"
+      }
+     }
+    },
+    "more": {
+     "runner": "https://webc.org/runner/wasi",
+     "annotations": {
+      "atom": {
+       "name": "less"
+      },
+      "wasi": {
+       "atom": "less"
+      }
+     }
+    }
+   },
+   "entrypoint": "less"
+  }
+ },
+ "lua": {
+  "file": "ajar-lua-ee675dd3304cbff2.webc",
+  "sha256": "ee675dd3304cbff2a96c72cccd6d3015db033127e1e0601819a9a5e710bdc001",
+  "size": 892099,
+  "version": "5.4.7",
+  "manifest": {
+   "package": {
+    "wapm": {
+     "name": "ajar/lua",
+     "version": "5.4.7",
+     "description": "lua 5.4.7, for the pad's own runtime",
+     "license": "MIT",
+     "repository": "https://www.lua.org/ftp/"
+    }
+   },
+   "atoms": {
+    "lua": {
+     "kind": "https://webc.org/kind/wasm",
+     "signature": "sha256:+pI1JLar7BMiQysSSwGKUGvn28da+XtyBU+uznAkzRI="
+    },
+    "luac": {
+     "kind": "https://webc.org/kind/wasm",
+     "signature": "sha256:GjmZyv7BbEqvaAlF0EeGJQ5TRksqEZccNAJT1zoVd3M="
+    }
+   },
+   "commands": {
+    "lua": {
+     "runner": "https://webc.org/runner/wasi",
+     "annotations": {
+      "atom": {
+       "name": "lua"
+      },
+      "wasi": {
+       "atom": "lua"
+      }
+     }
+    },
+    "luac": {
+     "runner": "https://webc.org/runner/wasi",
+     "annotations": {
+      "atom": {
+       "name": "luac"
+      },
+      "wasi": {
+       "atom": "luac"
+      }
+     }
+    }
+   },
+   "entrypoint": "lua"
+  }
+ },
+ "make": {
+  "file": "ajar-make-3314d74573e19d68.webc",
+  "sha256": "3314d74573e19d687e909d2f4e85e3a365d24a812b9809cd5b4b1edc67e43653",
+  "size": 256135,
+  "version": "4.4.1",
+  "manifest": {
+   "package": {
+    "wapm": {
+     "name": "ajar/make",
+     "version": "4.4.1",
+     "description": "make 4.4.1, for the pad's own runtime",
+     "license": "GPL-3.0-or-later",
+     "repository": "https://git.savannah.gnu.org/cgit/make.git"
+    }
+   },
+   "atoms": {
+    "make": {
+     "kind": "https://webc.org/kind/wasm",
+     "signature": "sha256:XDr7MMr+IcUF9etMmhgtIakcMHiOaux+riwn9FHnIi0="
+    }
+   },
+   "commands": {
+    "make": {
+     "runner": "https://webc.org/runner/wasi",
+     "annotations": {
+      "atom": {
+       "name": "make"
+      },
+      "wasi": {
+       "atom": "make"
+      }
+     }
+    },
+    "gmake": {
+     "runner": "https://webc.org/runner/wasi",
+     "annotations": {
+      "atom": {
+       "name": "make"
+      },
+      "wasi": {
+       "atom": "make"
+      }
+     }
+    }
+   },
+   "entrypoint": "make"
+  }
+ },
+ "perl": {
+  "file": "ajar-perl-d2ac6d84d3f589b6.webc",
+  "sha256": "d2ac6d84d3f589b6a47c4627c824478ce4e1fb6e2798631368bfbae795987d00",
+  "size": 35382967,
+  "version": "5.42.0",
+  "manifest": {
+   "package": {
+    "wapm": {
+     "name": "ajar/perl",
+     "version": "5.42.0",
+     "description": "perl 5.42.0, for the pad's own runtime",
+     "license": "Artistic-1.0-Perl OR GPL-1.0-or-later",
+     "repository": "https://github.com/Perl/perl5"
+    },
+    "fs": [
+     {
+      "from": null,
+      "volume_name": "/perl",
+      "mount_path": "/usr/lib/perl5/5.42.0"
+     }
+    ]
+   },
+   "atoms": {
+    "perl": {
+     "kind": "https://webc.org/kind/wasm",
+     "signature": "sha256:+a/4N3cW30aIw1Eqbl7llpsTFUsQ9iOihdlBNYCpQuI="
+    }
+   },
+   "commands": {
+    "perl": {
+     "runner": "https://webc.org/runner/wasi",
+     "annotations": {
+      "atom": {
+       "name": "perl"
+      },
+      "wasi": {
+       "atom": "perl"
+      }
+     }
+    }
+   },
+   "entrypoint": "perl"
+  }
+ },
+ "procps": {
+  "file": "ajar-procps-7094d8199f1721a8.webc",
+  "sha256": "7094d8199f1721a84e23f7fa70f694247a5846e72ffc85689a9ce030f566ec86",
+  "size": 1345940,
+  "version": "4.0.5",
+  "manifest": {
+   "package": {
+    "wapm": {
+     "name": "ajar/procps",
+     "version": "4.0.5",
+     "description": "procps 4.0.5, for the pad's own runtime",
+     "license": "GPL-2.0-or-later AND LGPL-2.1-or-later AND MIT",
+     "repository": "https://gitlab.com/procps-ng/procps"
+    }
+   },
+   "atoms": {
+    "pscommand": {
+     "kind": "https://webc.org/kind/wasm",
+     "signature": "sha256:eDdFfigUJzWAE0GvAJsrmmad8PRfhD+WTAcuzhgruiM="
+    },
+    "top": {
+     "kind": "https://webc.org/kind/wasm",
+     "signature": "sha256:R4ogiWoJXmILCpE0RPQNySEMXd/ZUG6mUSKRv9VL5p0="
+    },
+    "free": {
+     "kind": "https://webc.org/kind/wasm",
+     "signature": "sha256:KH2AQZt6x5qppm2kNpMZGOSdDwwwayCf+h+wL5mJYoY="
+    },
+    "uptime": {
+     "kind": "https://webc.org/kind/wasm",
+     "signature": "sha256:tZtqbrT6KTGOzDv7Uw/A8q5mYVXBTDQlGdjnAXb23aY="
+    },
+    "pgrep": {
+     "kind": "https://webc.org/kind/wasm",
+     "signature": "sha256:k9M0HGrikRQ83GJzzD2KsODToukNC29coNadsw88zNk="
+    },
+    "pidof": {
+     "kind": "https://webc.org/kind/wasm",
+     "signature": "sha256:8ElLOTt5vqk0NfQRNhr2IQIuhiSMTBeRRz69m7qBTeQ="
+    },
+    "vmstat": {
+     "kind": "https://webc.org/kind/wasm",
+     "signature": "sha256:DZWwNgAR31fmwYlnssvVXsJI0gjehCV3ugfpW3cM+io="
+    }
+   },
+   "commands": {
+    "ps": {
+     "runner": "https://webc.org/runner/wasi",
+     "annotations": {
+      "atom": {
+       "name": "pscommand"
+      },
+      "wasi": {
+       "atom": "pscommand"
+      }
+     }
+    },
+    "top": {
+     "runner": "https://webc.org/runner/wasi",
+     "annotations": {
+      "atom": {
+       "name": "top"
+      },
+      "wasi": {
+       "atom": "top"
+      }
+     }
+    },
+    "free": {
+     "runner": "https://webc.org/runner/wasi",
+     "annotations": {
+      "atom": {
+       "name": "free"
+      },
+      "wasi": {
+       "atom": "free"
+      }
+     }
+    },
+    "uptime": {
+     "runner": "https://webc.org/runner/wasi",
+     "annotations": {
+      "atom": {
+       "name": "uptime"
+      },
+      "wasi": {
+       "atom": "uptime"
+      }
+     }
+    },
+    "pgrep": {
+     "runner": "https://webc.org/runner/wasi",
+     "annotations": {
+      "atom": {
+       "name": "pgrep"
+      },
+      "wasi": {
+       "atom": "pgrep"
+      }
+     }
+    },
+    "pkill": {
+     "runner": "https://webc.org/runner/wasi",
+     "annotations": {
+      "atom": {
+       "name": "pgrep"
+      },
+      "wasi": {
+       "atom": "pgrep"
+      }
+     }
+    },
+    "pidof": {
+     "runner": "https://webc.org/runner/wasi",
+     "annotations": {
+      "atom": {
+       "name": "pidof"
+      },
+      "wasi": {
+       "atom": "pidof"
+      }
+     }
+    },
+    "vmstat": {
+     "runner": "https://webc.org/runner/wasi",
+     "annotations": {
+      "atom": {
+       "name": "vmstat"
+      },
+      "wasi": {
+       "atom": "vmstat"
+      }
+     }
+    }
+   },
+   "entrypoint": "ps"
+  }
+ },
+ "vim": {
+  "file": "ajar-vim-b999fed668990a07.webc",
+  "sha256": "b999fed668990a07a5a8b1fbd9820559b0d2e9f74605b6231abac386d6a4f245",
+  "size": 28922001,
+  "version": "9.1.1900",
+  "manifest": {
+   "package": {
+    "wapm": {
+     "name": "ajar/vim",
+     "version": "9.1.1900",
+     "description": "vim 9.1.1900, for the pad's own runtime",
+     "license": "Vim AND MIT",
+     "repository": "https://github.com/vim/vim"
+    },
+    "fs": [
+     {
+      "from": null,
+      "volume_name": "/vim",
+      "mount_path": "/usr/share/vim/vim91"
+     }
+    ]
+   },
+   "atoms": {
+    "vim": {
+     "kind": "https://webc.org/kind/wasm",
+     "signature": "sha256:sHIww/iuZOPAfKOmJCx3ce1X8JKAf9RqV8Zdk6oJjL8="
+    }
+   },
+   "commands": {
+    "vim": {
+     "runner": "https://webc.org/runner/wasi",
+     "annotations": {
+      "atom": {
+       "name": "vim"
+      },
+      "wasi": {
+       "atom": "vim"
+      }
+     }
+    },
+    "vi": {
+     "runner": "https://webc.org/runner/wasi",
+     "annotations": {
+      "atom": {
+       "name": "vim"
+      },
+      "wasi": {
+       "atom": "vim"
+      }
+     }
+    },
+    "view": {
+     "runner": "https://webc.org/runner/wasi",
+     "annotations": {
+      "atom": {
+       "name": "vim"
+      },
+      "wasi": {
+       "atom": "vim"
+      }
+     }
+    },
+    "ex": {
+     "runner": "https://webc.org/runner/wasi",
+     "annotations": {
+      "atom": {
+       "name": "vim"
+      },
+      "wasi": {
+       "atom": "vim"
+      }
+     }
+    },
+    "vimdiff": {
+     "runner": "https://webc.org/runner/wasi",
+     "annotations": {
+      "atom": {
+       "name": "vim"
+      },
+      "wasi": {
+       "atom": "vim"
+      }
+     }
+    }
+   },
+   "entrypoint": "vim"
+  }
+ }
+}

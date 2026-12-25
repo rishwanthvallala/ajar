@@ -46,6 +46,10 @@ def usage(name):
 
     if name in more.COMMANDS:
         return inspect.getdoc(more.COMMANDS[name])
+    import machine
+
+    if name in machine.COMMANDS:
+        return inspect.getdoc(machine.COMMANDS[name])
     import box
 
     return inspect.getdoc(box.COMMANDS[name])
@@ -79,6 +83,10 @@ def main():
 
     if name in more.COMMANDS:
         more.main(name, rest)
+    import machine
+
+    if name in machine.COMMANDS:
+        more.main(name, rest, machine.COMMANDS)
     import box
 
     sys.argv = ["box.py", name, *rest]

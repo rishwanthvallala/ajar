@@ -333,18 +333,19 @@ index ecc5f31..b108df2 100644
 +    fn js_console_error(text: &str);
 +}
 diff --git a/lib/wasix/src/fs/mod.rs b/lib/wasix/src/fs/mod.rs
-index 7a1f788..fcc7e61 100644
+index 7a1f788..1f2d602 100644
 --- a/lib/wasix/src/fs/mod.rs
 +++ b/lib/wasix/src/fs/mod.rs
-@@ -14,6 +14,7 @@
- // under the map lock before any `await`; never resolve I/O by fd number after dropping
- // the lock.
- 
-+pub mod terminal;
- mod fd;
- mod fd_list;
+@@ -19,6 +19,8 @@ mod fd_list;
  mod inode_guard;
-@@ -579,6 +580,10 @@ impl FileSystem for WasiFsRoot {
+ mod notification;
+ mod path_posix;
++pub(crate) mod proc;
++pub mod terminal;
+ 
+ use std::{
+     borrow::Cow,
+@@ -579,6 +581,10 @@ impl FileSystem for WasiFsRoot {
  pub struct WasiFs {
      //pub repo: Repo,
      pub preopen_fds: RwLock<Vec<u32>>,
@@ -355,7 +356,7 @@ index 7a1f788..fcc7e61 100644
      pub fd_map: RwLock<FdList>,
      pub current_dir: Mutex<String>,
      pub root_fs: WasiFsRoot,
-@@ -712,6 +717,7 @@ impl WasiFs {
+@@ -712,6 +718,7 @@ impl WasiFs {
      pub fn fork(&self) -> Self {
          Self {
              preopen_fds: RwLock::new(self.preopen_fds.read().unwrap().clone()),
@@ -363,7 +364,7 @@ index 7a1f788..fcc7e61 100644
              fd_map: RwLock::new(self.fd_map.read().unwrap().clone()),
              current_dir: Mutex::new(self.current_dir.lock().unwrap().clone()),
              is_wasix: AtomicBool::new(self.is_wasix.load(Ordering::Acquire)),
-@@ -745,6 +751,7 @@ impl WasiFs {
+@@ -745,6 +752,7 @@ impl WasiFs {
              let mut flush_targets = Vec::new();
              for fd in to_close {
                  let outcome = Self::close_fd_locked(&mut fd_map, fd);
@@ -371,7 +372,7 @@ index 7a1f788..fcc7e61 100644
                  if let Some(target) = outcome.flush_target {
                      flush_targets.push(target);
                  }
-@@ -872,6 +879,7 @@ impl WasiFs {
+@@ -872,6 +880,7 @@ impl WasiFs {
  
          let wasi_fs = Self {
              preopen_fds: RwLock::new(vec![]),
@@ -379,7 +380,7 @@ index 7a1f788..fcc7e61 100644
              fd_map: RwLock::new(FdList::new()),
              current_dir: Mutex::new("/".to_string()),
              is_wasix: AtomicBool::new(false),
-@@ -1813,6 +1821,81 @@ impl WasiFs {
+@@ -1813,6 +1822,95 @@ impl WasiFs {
              .map(|v| (v, new_entity_name))
      }
  
@@ -403,6 +404,20 @@ index 7a1f788..fcc7e61 100644
 +    /// Whether a path is `/dev/tty`, sent as `dev_fd` says.
 +    pub(crate) fn is_dev_tty(dirfd: WasiFd, path: &str) -> bool {
 +        path == "/dev/tty" || (dirfd == VIRTUAL_ROOT_FD && path == "dev/tty")
++    }
++
++    /// `/proc/self` as the process's own number, in a path sent as `dev_fd` says.
++    pub(crate) fn proc_self(dirfd: WasiFd, path: &str, pid: u32) -> Option<String> {
++        let inside = match path.strip_prefix('/') {
++            Some(path) => path,
++            None if dirfd == VIRTUAL_ROOT_FD => path,
++            None => return None,
++        };
++        let rest = inside
++            .strip_prefix("proc/self")
++            .or_else(|| inside.strip_prefix("proc/thread-self"))
++            .filter(|rest| rest.is_empty() || rest.starts_with('/'))?;
++        Some(format!("/proc/{pid}{rest}"))
 +    }
 +
 +    /// The terminal these streams are, for the session's `/dev/tty`.
@@ -461,7 +476,7 @@ index 7a1f788..fcc7e61 100644
      pub fn get_fd(&self, fd: WasiFd) -> Result<Fd, Errno> {
          let ret = self
              .fd_map
-@@ -1829,11 +1912,35 @@ impl WasiFs {
+@@ -1829,11 +1927,35 @@ impl WasiFs {
          }
      }
  
@@ -497,7 +512,7 @@ index 7a1f788..fcc7e61 100644
          self.fd_map
              .read()
              .unwrap()
-@@ -1843,7 +1950,7 @@ impl WasiFs {
+@@ -1843,7 +1965,7 @@ impl WasiFs {
      }
  
      pub fn filestat_fd(&self, fd: WasiFd) -> Result<Filestat, Errno> {
@@ -506,7 +521,7 @@ index 7a1f788..fcc7e61 100644
          let guard = inode.stat.read().unwrap();
          Ok(*guard.deref())
      }
-@@ -1875,7 +1982,13 @@ impl WasiFs {
+@@ -1875,7 +1997,13 @@ impl WasiFs {
                      fs_rights_inheriting: Rights::empty(),
                  });
              }
@@ -521,7 +536,7 @@ index 7a1f788..fcc7e61 100644
                  return Ok(Fdstat {
                      fs_filetype: Filetype::Directory,
                      fs_flags: Fdflags::empty(),
-@@ -1892,10 +2005,20 @@ impl WasiFs {
+@@ -1892,10 +2020,20 @@ impl WasiFs {
          let deref = guard.deref();
          Ok(Fdstat {
              fs_filetype: match deref {
@@ -543,7 +558,7 @@ index 7a1f788..fcc7e61 100644
                  Kind::Socket { socket } => match &socket.inner.protected.read().unwrap().kind {
                      InodeSocketKind::TcpStream { .. } => Filetype::SocketStream,
                      InodeSocketKind::Raw { .. } => Filetype::SocketRaw,
-@@ -1958,7 +2081,7 @@ impl WasiFs {
+@@ -1958,7 +2096,7 @@ impl WasiFs {
          is_preopened: bool,
          name: Cow<'static, str>,
      ) -> InodeGuard {
@@ -552,7 +567,7 @@ index 7a1f788..fcc7e61 100644
          self.create_inode_with_stat(inodes, kind, is_preopened, name, stat)
      }
  
-@@ -2183,14 +2306,6 @@ impl WasiFs {
+@@ -2183,14 +2321,6 @@ impl WasiFs {
                  return Ok(None);
              }
  
@@ -567,7 +582,7 @@ index 7a1f788..fcc7e61 100644
              let new_fd_entry = Fd {
                  inner: FdInner {
                      offset: fd_entry.inner.offset.clone(),
-@@ -2392,7 +2507,7 @@ impl WasiFs {
+@@ -2392,7 +2522,7 @@ impl WasiFs {
                  self.root_inode.clone(),
              )
              .map_err(|e| format!("Could not create root fd: {e}"))?;
@@ -576,7 +591,7 @@ index 7a1f788..fcc7e61 100644
          Ok(())
      }
  
-@@ -2447,7 +2562,7 @@ impl WasiFs {
+@@ -2447,7 +2577,7 @@ impl WasiFs {
                      }
                  }
              }
@@ -585,7 +600,7 @@ index 7a1f788..fcc7e61 100644
          }
  
          for PreopenedDir {
-@@ -2570,7 +2685,7 @@ impl WasiFs {
+@@ -2570,7 +2700,7 @@ impl WasiFs {
                      }
                  }
              }
@@ -594,7 +609,7 @@ index 7a1f788..fcc7e61 100644
          }
  
          Ok(())
-@@ -2774,7 +2889,17 @@ impl WasiFs {
+@@ -2774,7 +2904,17 @@ impl WasiFs {
      /// Lock order: `fd_map` write, then inode read (never the reverse).
      pub(crate) fn close_fd_and_capture_flush(&self, fd: WasiFd) -> CloseFdOutcome {
          let mut fd_map = self.fd_map.write().unwrap();
@@ -613,6 +628,367 @@ index 7a1f788..fcc7e61 100644
      }
  
      /// Closes an open FD in an already write-locked fd map.
+diff --git a/lib/wasix/src/fs/proc.rs b/lib/wasix/src/fs/proc.rs
+new file mode 100644
+index 0000000..a2e8599
+--- /dev/null
++++ b/lib/wasix/src/fs/proc.rs
+@@ -0,0 +1,355 @@
++//! `/proc`: the sandbox's processes, for `ps`, `top`, `pgrep` and whatever else
++//! reads it. What the engine does not know is 0, as Linux says it of what it
++//! does not count.
++
++use std::{
++    fmt::Write as _,
++    path::{Path, PathBuf},
++    sync::atomic::Ordering,
++};
++
++use futures::future::BoxFuture;
++use virtual_fs::{
++    DirEntry, FileOpener, FileSystem, FileType, FsError, Metadata, OpenOptions, OpenOptionsConfig,
++    ReadDir, Result, StaticFile, VirtualFile,
++};
++
++use crate::os::task::{
++    control_plane::{WasiControlPlane, WasiControlPlaneHandle},
++    process::{WasiProcess, WasiProcessId},
++    thread::now,
++};
++
++/// Clock ticks a second, as the C library's sysconf(_SC_CLK_TCK) says
++const TICK: u64 = 1_000_000_000 / 100;
++/// A page of WebAssembly's memory, as sysconf(_SC_PAGESIZE) says
++const PAGE: u64 = 65536;
++/// What one program can have, which is all there is to say of a machine that
++/// is not there
++const MEMORY_KB: u64 = 4 * 1024 * 1024;
++
++const FILES: [&str; 9] = [
++    "cpuinfo",
++    "filesystems",
++    "loadavg",
++    "meminfo",
++    "mounts",
++    "stat",
++    "uptime",
++    "version",
++    "vmstat",
++];
++const PROCESS_FILES: [&str; 5] = ["cmdline", "comm", "stat", "statm", "status"];
++
++#[derive(Debug, Clone)]
++pub(crate) struct ProcFileSystem {
++    plane: WasiControlPlaneHandle,
++    /// When the sandbox began, nanoseconds since 1970
++    began: u64,
++    cpus: usize,
++}
++
++enum Entry {
++    Folder(Vec<String>),
++    File(Vec<u8>),
++}
++
++impl ProcFileSystem {
++    pub(crate) fn new(plane: WasiControlPlaneHandle, cpus: usize) -> Self {
++        Self {
++            plane,
++            began: now(),
++            cpus: cpus.max(1),
++        }
++    }
++
++    fn plane(&self) -> Result<WasiControlPlane> {
++        self.plane.upgrade().ok_or(FsError::EntryNotFound)
++    }
++
++    fn running(&self) -> Result<Vec<WasiProcess>> {
++        Ok(self.plane()?.running())
++    }
++
++    fn entry(&self, path: &Path) -> Result<Entry> {
++        let parts: Vec<&str> = path
++            .components()
++            .filter_map(|part| match part {
++                std::path::Component::Normal(part) => part.to_str(),
++                _ => None,
++            })
++            .collect();
++        match parts.as_slice() {
++            [] => {
++                let mut names: Vec<String> = FILES.iter().map(|name| name.to_string()).collect();
++                let mut pids: Vec<u32> = self.running()?.iter().map(|p| p.pid().raw()).collect();
++                pids.sort_unstable();
++                names.extend(pids.iter().map(u32::to_string));
++                Ok(Entry::Folder(names))
++            }
++            [name] if FILES.contains(name) => Ok(Entry::File(self.file(name)?.into_bytes())),
++            [pid] => {
++                self.process(pid)?;
++                Ok(Entry::Folder(
++                    PROCESS_FILES.iter().map(|name| name.to_string()).collect(),
++                ))
++            }
++            [pid, name] if PROCESS_FILES.contains(name) => {
++                Ok(Entry::File(self.process_file(&self.process(pid)?, name)))
++            }
++            _ => Err(FsError::EntryNotFound),
++        }
++    }
++
++    fn process(&self, pid: &str) -> Result<WasiProcess> {
++        let pid: u32 = pid.parse().map_err(|_| FsError::EntryNotFound)?;
++        self.plane()?
++            .get_process(WasiProcessId::from(pid))
++            .filter(|process| process.try_join().is_none())
++            .ok_or(FsError::EntryNotFound)
++    }
++
++    fn file(&self, name: &str) -> Result<String> {
++        let up = now().saturating_sub(self.began);
++        let running = self.running()?;
++        let worked: u64 = running.iter().map(|process| process.worked()).sum();
++        let idle = (up * self.cpus as u64).saturating_sub(worked);
++        let used_kb: u64 = running
++            .iter()
++            .map(|process| process.memory_bytes() / 1024)
++            .sum::<u64>()
++            .min(MEMORY_KB);
++        let seconds = |nanos: u64| nanos as f64 / 1e9;
++        Ok(match name {
++            "uptime" => format!("{:.2} {:.2}\n", seconds(up), seconds(idle)),
++            "loadavg" => {
++                let busy = running.iter().filter(|p| p.is_working()).count();
++                let last = running.iter().map(|p| p.pid().raw()).max().unwrap_or(0);
++                // How many are at work now, for want of an average
++                format!("{busy}.00 {busy}.00 {busy}.00 {busy}/{} {last}\n", running.len())
++            }
++            "version" => "Linux version 6.1.0-wasix (wasix@localhost) #1 SMP\n".to_string(),
++            "filesystems" => "nodev\tproc\nnodev\ttmpfs\n".to_string(),
++            "mounts" => "tmpfs / tmpfs rw,relatime 0 0\nproc /proc proc rw,relatime 0 0\ntmpfs /workspace tmpfs rw,relatime 0 0\n".to_string(),
++            "vmstat" => "nr_free_pages 0\npgpgin 0\npgpgout 0\npswpin 0\npswpout 0\npgfault 0\npgmajfault 0\n".to_string(),
++            "meminfo" => {
++                let mut text = String::new();
++                for (name, kb) in [
++                    ("MemTotal", MEMORY_KB),
++                    ("MemFree", MEMORY_KB - used_kb),
++                    ("MemAvailable", MEMORY_KB - used_kb),
++                    ("Buffers", 0),
++                    ("Cached", 0),
++                    ("SwapCached", 0),
++                    ("Active", used_kb),
++                    ("Inactive", 0),
++                    ("SwapTotal", 0),
++                    ("SwapFree", 0),
++                    ("Dirty", 0),
++                    ("Mapped", 0),
++                    ("Shmem", 0),
++                    ("Slab", 0),
++                    ("SReclaimable", 0),
++                ] {
++                    let _ = writeln!(text, "{:<16}{kb:>8} kB", format!("{name}:"));
++                }
++                text
++            }
++            "cpuinfo" => {
++                let mut text = String::new();
++                for cpu in 0..self.cpus {
++                    let _ = write!(
++                        text,
++                        "processor\t: {cpu}\nvendor_id\t: WebAssembly\nmodel name\t: wasm32\ncpu cores\t: {}\nflags\t\t: atomics bulk_memory simd128\n\n",
++                        self.cpus
++                    );
++                }
++                text
++            }
++            "stat" => {
++                let (user, idle) = (worked / TICK, idle / TICK);
++                let mut text = format!("cpu  {user} 0 0 {idle} 0 0 0 0 0 0\n");
++                for cpu in 0..self.cpus as u64 {
++                    let _ = writeln!(
++                        text,
++                        "cpu{cpu} {} 0 0 {} 0 0 0 0 0 0",
++                        user / self.cpus as u64,
++                        idle / self.cpus as u64
++                    );
++                }
++                let _ = write!(
++                    text,
++                    "intr 0\nctxt 0\nbtime {}\nprocesses {}\nprocs_running {}\nprocs_blocked 0\n",
++                    self.began / 1_000_000_000,
++                    running.iter().map(|p| p.pid().raw()).max().unwrap_or(0),
++                    running.iter().filter(|p| p.is_working()).count(),
++                );
++                text
++            }
++            _ => return Err(FsError::EntryNotFound),
++        })
++    }
++
++    fn process_file(&self, process: &WasiProcess, name: &str) -> Vec<u8> {
++        let command = process.command();
++        // The name Linux gives a process, its file's first 15 characters
++        let comm: String = command
++            .first()
++            .map(|path| path.rsplit('/').next().unwrap_or(path))
++            .filter(|name| !name.is_empty())
++            .unwrap_or("wasm")
++            .trim_start_matches('-')
++            .chars()
++            .take(15)
++            .collect();
++        let (ppid, group, session, foreground, threads) = {
++            let inner = process.lock();
++            (
++                inner.ppid,
++                inner.group,
++                inner.session.leader(),
++                inner.session.foreground(),
++                inner.threads.len().max(1),
++            )
++        };
++        let state = if process.is_stopped() {
++            'T'
++        } else if process.is_working() {
++            'R'
++        } else {
++            'S'
++        };
++        let memory = process.memory_bytes();
++        match name {
++            "comm" => format!("{comm}\n").into_bytes(),
++            "cmdline" => command
++                .iter()
++                .flat_map(|arg| arg.bytes().chain(std::iter::once(0)))
++                .collect(),
++            "statm" => format!("{0} {0} 0 0 0 {0} 0\n", memory / PAGE).into_bytes(),
++            "status" => {
++                let state = match state {
++                    'T' => "T (stopped)",
++                    'R' => "R (running)",
++                    _ => "S (sleeping)",
++                };
++                let kb = memory / 1024;
++                let pid = process.pid();
++                format!(
++                    "Name:\t{comm}\nUmask:\t0022\nState:\t{state}\nTgid:\t{pid}\nNgid:\t0\nPid:\t{pid}\nPPid:\t{ppid}\nTracerPid:\t0\n\
++                     Uid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nFDSize:\t64\nGroups:\t0\nVmPeak:\t{kb:>8} kB\nVmSize:\t{kb:>8} kB\nVmRSS:\t{kb:>8} kB\n\
++                     VmData:\t{kb:>8} kB\nVmStk:\t       0 kB\nVmExe:\t       0 kB\nVmLib:\t       0 kB\nVmSwap:\t       0 kB\nThreads:\t{threads}\n\
++                     SigPnd:\t0000000000000000\nShdPnd:\t0000000000000000\nSigBlk:\t0000000000000000\nSigIgn:\t0000000000000000\nSigCgt:\t0000000000000000\n"
++                )
++                .into_bytes()
++            }
++            // proc(5) numbers these: 7 is the terminal, always tty1 here, 14 to
++            // 17 the times, 22 the start, 23 and 24 the memory
++            _ => format!(
++                "{pid} ({comm}) {state} {ppid} {group} {session} 1025 {tpgid} 0 0 0 0 0 {user} 0 {children} 0 20 0 {threads} 0 {start} {memory} {rss} \
++                 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
++                pid = process.pid(),
++                tpgid = if foreground == 0 { group } else { foreground },
++                user = process.worked() / TICK,
++                children = process.children_worked() / TICK,
++                start = process.began.load(Ordering::Relaxed).saturating_sub(self.began) / TICK,
++                rss = memory / PAGE,
++            )
++            .into_bytes(),
++        }
++    }
++
++    fn describe(&self, entry: &Entry) -> Metadata {
++        let (ft, len) = match entry {
++            Entry::Folder(_) => (
++                FileType {
++                    dir: true,
++                    ..FileType::default()
++                },
++                0,
++            ),
++            Entry::File(text) => (
++                FileType {
++                    file: true,
++                    ..FileType::default()
++                },
++                text.len() as u64,
++            ),
++        };
++        Metadata {
++            ft,
++            accessed: self.began,
++            created: self.began,
++            modified: self.began,
++            len,
++        }
++    }
++}
++
++impl FileSystem for ProcFileSystem {
++    fn readlink(&self, _path: &Path) -> Result<PathBuf> {
++        Err(FsError::InvalidInput)
++    }
++
++    fn read_dir(&self, path: &Path) -> Result<ReadDir> {
++        let Entry::Folder(names) = self.entry(path)? else {
++            return Err(FsError::BaseNotDirectory);
++        };
++        Ok(ReadDir::new(
++            names
++                .into_iter()
++                .map(|name| {
++                    let path = path.join(name);
++                    DirEntry {
++                        metadata: self.metadata(&path),
++                        path,
++                    }
++                })
++                .collect(),
++        ))
++    }
++
++    fn create_dir(&self, _path: &Path) -> Result<()> {
++        Err(FsError::PermissionDenied)
++    }
++
++    fn remove_dir(&self, _path: &Path) -> Result<()> {
++        Err(FsError::PermissionDenied)
++    }
++
++    fn rename<'a>(&'a self, _from: &'a Path, _to: &'a Path) -> BoxFuture<'a, Result<()>> {
++        Box::pin(async { Err(FsError::PermissionDenied) })
++    }
++
++    fn metadata(&self, path: &Path) -> Result<Metadata> {
++        Ok(self.describe(&self.entry(path)?))
++    }
++
++    fn symlink_metadata(&self, path: &Path) -> Result<Metadata> {
++        self.metadata(path)
++    }
++
++    fn remove_file(&self, _path: &Path) -> Result<()> {
++        Err(FsError::PermissionDenied)
++    }
++
++    fn new_open_options(&self) -> OpenOptions<'_> {
++        OpenOptions::new(self)
++    }
++}
++
++impl FileOpener for ProcFileSystem {
++    fn open(
++        &self,
++        path: &Path,
++        conf: &OpenOptionsConfig,
++    ) -> Result<Box<dyn VirtualFile + Send + Sync + 'static>> {
++        if conf.write || conf.append || conf.truncate || conf.create_new {
++            return Err(FsError::PermissionDenied);
++        }
++        match self.entry(path)? {
++            Entry::File(text) => Ok(Box::new(StaticFile::new(text))),
++            Entry::Folder(_) => Err(FsError::NotAFile),
++        }
++    }
++}
 diff --git a/lib/wasix/src/fs/terminal.rs b/lib/wasix/src/fs/terminal.rs
 new file mode 100644
 index 0000000..2ab0565
@@ -715,25 +1091,27 @@ index 0000000..2ab0565
 +    }
 +}
 diff --git a/lib/wasix/src/lib.rs b/lib/wasix/src/lib.rs
-index a4df279..138b5c3 100644
+index a4df279..9dab46d 100644
 --- a/lib/wasix/src/lib.rs
 +++ b/lib/wasix/src/lib.rs
-@@ -590,6 +590,10 @@ fn wasix_exports_32(mut store: &mut impl AsStoreMut, env: &FunctionEnv<WasiEnv>)
+@@ -590,6 +590,11 @@ fn wasix_exports_32(mut store: &mut impl AsStoreMut, env: &FunctionEnv<WasiEnv>)
          "proc_spawn3" => Function::new_typed_with_env(&mut store, env, proc_spawn3::<Memory32>),
          "proc_id" => Function::new_typed_with_env(&mut store, env, proc_id::<Memory32>),
          "proc_parent" => Function::new_typed_with_env(&mut store, env, proc_parent::<Memory32>),
 +        "proc_group_get" => Function::new_typed_with_env(&mut store, env, proc_group_get::<Memory32>),
++        "proc_times" => Function::new_typed_with_env(&mut store, env, proc_times::<Memory32>),
 +        "proc_group_set" => Function::new_typed_with_env(&mut store, env, proc_group_set),
 +        "tty_group_get" => Function::new_typed_with_env(&mut store, env, tty_group_get::<Memory32>),
 +        "tty_group_set" => Function::new_typed_with_env(&mut store, env, tty_group_set),
          "random_get" => Function::new_typed_with_env(&mut store, env, random_get::<Memory32>),
          "tty_get" => Function::new_typed_with_env(&mut store, env, tty_get::<Memory32>),
          "tty_set" => Function::new_typed_with_env(&mut store, env, tty_set::<Memory32>),
-@@ -740,6 +744,10 @@ fn wasix_exports_64(mut store: &mut impl AsStoreMut, env: &FunctionEnv<WasiEnv>)
+@@ -740,6 +745,11 @@ fn wasix_exports_64(mut store: &mut impl AsStoreMut, env: &FunctionEnv<WasiEnv>)
          "proc_spawn3" => Function::new_typed_with_env(&mut store, env, proc_spawn3::<Memory64>),
          "proc_id" => Function::new_typed_with_env(&mut store, env, proc_id::<Memory64>),
          "proc_parent" => Function::new_typed_with_env(&mut store, env, proc_parent::<Memory64>),
 +        "proc_group_get" => Function::new_typed_with_env(&mut store, env, proc_group_get::<Memory64>),
++        "proc_times" => Function::new_typed_with_env(&mut store, env, proc_times::<Memory64>),
 +        "proc_group_set" => Function::new_typed_with_env(&mut store, env, proc_group_set),
 +        "tty_group_get" => Function::new_typed_with_env(&mut store, env, tty_group_get::<Memory64>),
 +        "tty_group_set" => Function::new_typed_with_env(&mut store, env, tty_group_set),
@@ -741,7 +1119,7 @@ index a4df279..138b5c3 100644
          "tty_get" => Function::new_typed_with_env(&mut store, env, tty_get::<Memory64>),
          "tty_set" => Function::new_typed_with_env(&mut store, env, tty_set::<Memory64>),
 diff --git a/lib/wasix/src/os/task/control_plane.rs b/lib/wasix/src/os/task/control_plane.rs
-index 18e8ada..d56fe51 100644
+index 18e8ada..0c2a7b6 100644
 --- a/lib/wasix/src/os/task/control_plane.rs
 +++ b/lib/wasix/src/os/task/control_plane.rs
 @@ -7,7 +7,7 @@ use std::{
@@ -753,7 +1131,7 @@ index 18e8ada..d56fe51 100644
  use wasmer_types::ModuleHash;
  
  #[derive(Debug, Clone)]
-@@ -157,6 +157,27 @@ impl WasiControlPlane {
+@@ -157,6 +157,38 @@ impl WasiControlPlane {
          mutable.next_process_id()
      }
  
@@ -778,11 +1156,22 @@ index 18e8ada..d56fe51 100644
 +            .collect()
 +    }
 +
++    /// Every running process
++    pub(crate) fn running(&self) -> Vec<WasiProcess> {
++        let all: Vec<WasiProcess> = {
++            let mutable = self.state.mutable.read().unwrap();
++            mutable.processes.values().cloned().collect()
++        };
++        all.into_iter()
++            .filter(|process| process.try_join().is_none())
++            .collect()
++    }
++
      /// Gets a reference to a running process
      pub fn get_process(&self, pid: WasiProcessId) -> Option<WasiProcess> {
          self.state
 diff --git a/lib/wasix/src/os/task/process.rs b/lib/wasix/src/os/task/process.rs
-index d2b5349..2a690cb 100644
+index d2b5349..d5d990c 100644
 --- a/lib/wasix/src/os/task/process.rs
 +++ b/lib/wasix/src/os/task/process.rs
 @@ -10,7 +10,7 @@ use std::{
@@ -794,7 +1183,7 @@ index d2b5349..2a690cb 100644
      },
      task::Waker,
      time::Duration,
-@@ -84,6 +84,46 @@ impl std::fmt::Debug for WasiProcessId {
+@@ -84,6 +84,50 @@ impl std::fmt::Debug for WasiProcessId {
      }
  }
  
@@ -823,6 +1212,10 @@ index d2b5349..2a690cb 100644
 +        }
 +    }
 +
++    pub(crate) fn leader(&self) -> u32 {
++        self.leader.load(Ordering::SeqCst)
++    }
++
 +    pub fn foreground(&self) -> u32 {
 +        self.foreground.load(Ordering::SeqCst)
 +    }
@@ -841,7 +1234,19 @@ index d2b5349..2a690cb 100644
  pub type LockableWasiProcessInner = Arc<(Mutex<WasiProcessInner>, Condvar)>;
  pub(crate) type ChildExitResult = Result<ExitCode, Arc<WasiRuntimeError>>;
  pub(crate) type ReapedChild = (WasiProcessId, ChildExitResult);
-@@ -157,6 +197,16 @@ impl Into<Range<u64>> for MemorySnapshotRegion {
+@@ -113,6 +157,11 @@ pub struct WasiProcess {
+     /// the exponential backoff of CPU is halted (as in CPU
+     /// is allowed to run freely)
+     pub(crate) cpu_run_tokens: Arc<AtomicU32>,
++    /// When it was made, in nanoseconds since 1970
++    pub(crate) began: Arc<AtomicU64>,
++    /// How much memory it had when it last said, in bytes, and how often it
++    /// has been asked
++    pub(crate) memory_size: Arc<(AtomicU64, AtomicU32)>,
+ }
+ 
+ /// Represents a freeze of all threads to perform some action
+@@ -157,6 +206,22 @@ impl Into<Range<u64>> for MemorySnapshotRegion {
  pub struct WasiProcessInner {
      /// Unique ID of this process
      pub pid: WasiProcessId,
@@ -849,6 +1254,12 @@ index d2b5349..2a690cb 100644
 +    pub(crate) ppid: u32,
 +    /// Its process group
 +    pub(crate) group: u32,
++    /// What it was called with
++    pub(crate) command: Vec<String>,
++    /// How long its finished threads worked, and the children it has waited
++    /// for with theirs, in nanoseconds
++    pub(crate) worked: u64,
++    pub(crate) children_worked: u64,
 +    pub(crate) session: Arc<WasiSession>,
 +    /// The signal that stopped it, while it is stopped, and whether its
 +    /// parent has been told
@@ -858,7 +1269,7 @@ index d2b5349..2a690cb 100644
      /// Number of threads waiting for children to exit
      pub(crate) waiting: Arc<AtomicU32>,
      /// The threads that make up this process
-@@ -429,9 +479,15 @@ impl WasiProcess {
+@@ -429,9 +494,18 @@ impl WasiProcess {
          let max_cpu_cool_off_time = Duration::from_millis(500);
  
          let waiting = Arc::new(AtomicU32::new(0));
@@ -868,13 +1279,53 @@ index d2b5349..2a690cb 100644
                  pid,
 +                ppid: 0,
 +                group: pid.raw(),
++                command: Vec::new(),
++                worked: 0,
++                children_worked: 0,
 +                session,
 +                stopped: None,
 +                signals_when_raw: false,
                  threads: Default::default(),
                  thread_count: Default::default(),
                  signal_intervals: Default::default(),
-@@ -494,6 +550,96 @@ impl WasiProcess {
+@@ -477,9 +551,36 @@ impl WasiProcess {
+             ),
+             waiting,
+             cpu_run_tokens: Arc::new(AtomicU32::new(0)),
++            began: Arc::new(AtomicU64::new(super::thread::now())),
++            memory_size: Default::default(),
+         }
+     }
+ 
++    pub(crate) fn command(&self) -> Vec<String> {
++        self.lock().command.clone()
++    }
++
++    /// How long its threads have worked, in nanoseconds
++    pub(crate) fn worked(&self) -> u64 {
++        let inner = self.lock();
++        let running: u64 = inner.threads.values().map(|t| t.clock().worked()).sum();
++        inner.worked + running
++    }
++
++    /// And the children it has waited for
++    pub(crate) fn children_worked(&self) -> u64 {
++        self.lock().children_worked
++    }
++
++    /// Whether any thread of it is at work now
++    pub(crate) fn is_working(&self) -> bool {
++        self.lock().threads.values().any(|t| !t.clock().is_waiting())
++    }
++
++    pub(crate) fn memory_bytes(&self) -> u64 {
++        self.memory_size.0.load(Ordering::Relaxed)
++    }
++
+     /// Tries to start the cleanup process, returns true if this is the first
+     /// thread to start the cleanup.
+     pub fn try_start_cleanup(&self) -> bool {
+@@ -494,6 +595,96 @@ impl WasiProcess {
  
      pub(super) fn set_pid(&mut self, pid: WasiProcessId) {
          self.pid = pid;
@@ -971,7 +1422,7 @@ index d2b5349..2a690cb 100644
      }
  
      /// Gets the process ID of this process
-@@ -503,12 +649,7 @@ impl WasiProcess {
+@@ -503,12 +694,7 @@ impl WasiProcess {
  
      /// Gets the process ID of the parent process
      pub fn ppid(&self) -> WasiProcessId {
@@ -985,7 +1436,7 @@ index d2b5349..2a690cb 100644
      }
  
      /// Gains access to the process internals
-@@ -603,7 +744,7 @@ impl WasiProcess {
+@@ -603,7 +789,7 @@ impl WasiProcess {
  
          if let Some(thread) = inner.threads.get(&tid) {
              if signal == Signal::Sigkill {
@@ -994,7 +1445,7 @@ index d2b5349..2a690cb 100644
                  thread.signal(Signal::Sigwakeup);
              } else {
                  thread.signal(signal);
-@@ -782,18 +923,25 @@ impl WasiProcess {
+@@ -782,18 +968,25 @@ impl WasiProcess {
              Some(a) => a,
          };
  
@@ -1022,7 +1473,15 @@ index d2b5349..2a690cb 100644
      /// Returns the number of active threads for this process
      pub fn active_threads(&self) -> u32 {
          let inner = self.inner.0.lock().unwrap();
-@@ -854,7 +1002,71 @@ impl WasiProcess {
+@@ -843,6 +1036,7 @@ impl WasiProcess {
+             return Ok(None);
+         };
+         let child = inner.children.remove(index);
++        inner.children_worked += child.worked() + child.children_worked();
+         Ok(Some((child.pid, result)))
+     }
+ 
+@@ -854,7 +1048,71 @@ impl WasiProcess {
          })
      }
  
@@ -1094,7 +1553,7 @@ index d2b5349..2a690cb 100644
      pub(crate) async fn join_child(
          &self,
          pid: WasiProcessId,
-@@ -973,6 +1185,53 @@ fn signal_process_internal(
+@@ -973,6 +1231,53 @@ fn signal_process_internal(
          };
      }
  
@@ -1148,7 +1607,7 @@ index d2b5349..2a690cb 100644
      // Check if there are subprocesses that will receive this signal
      // instead of this process
      if route_to_waited_child && guard.waiting.load(Ordering::Acquire) > 0 {
-@@ -994,7 +1253,7 @@ fn signal_process_internal(
+@@ -994,7 +1299,7 @@ fn signal_process_internal(
      if signal == Signal::Sigkill {
          wake_atomic_waiters(&guard, signal);
          for thread in guard.threads.values() {
@@ -1157,7 +1616,7 @@ index d2b5349..2a690cb 100644
              thread.signal(Signal::Sigwakeup);
          }
          return;
-@@ -1007,6 +1266,13 @@ fn signal_process_internal(
+@@ -1007,6 +1312,13 @@ fn signal_process_internal(
      }
  }
  
@@ -1171,7 +1630,7 @@ index d2b5349..2a690cb 100644
  fn wake_atomic_waiters(process: &WasiProcessInner, signal: Signal) {
      let Some(memory) = &process.memory else {
          return;
-@@ -1058,6 +1324,17 @@ impl SignalHandlerAbi for WasiProcess {
+@@ -1058,6 +1370,17 @@ impl SignalHandlerAbi for WasiProcess {
              Err(SignalDeliveryError)
          }
      }
@@ -1218,7 +1677,7 @@ index d6b729b..3f6a317 100644
  
  pub fn default_signal_handler() -> Arc<DynSignalHandlerAbi> {
 diff --git a/lib/wasix/src/os/task/thread.rs b/lib/wasix/src/os/task/thread.rs
-index 0185b55..130a10e 100644
+index 0185b55..fd35bfc 100644
 --- a/lib/wasix/src/os/task/thread.rs
 +++ b/lib/wasix/src/os/task/thread.rs
 @@ -4,13 +4,13 @@ use super::{
@@ -1233,11 +1692,106 @@ index 0185b55..130a10e 100644
  use bytes::{Bytes, BytesMut};
  use serde::{Deserialize, Serialize};
 -use std::sync::atomic::{AtomicBool, Ordering};
-+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
++use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
  use std::{
      collections::HashMap,
      ops::{Deref, DerefMut},
-@@ -239,6 +239,10 @@ struct WasiThreadState {
+@@ -24,6 +24,84 @@ use wasmer_wasix_types::{
+     wasix::ThreadStartType,
+ };
+ 
++/// The time now, in nanoseconds since 1970: one clock for every thread, as a
++/// browser's monotonic one is not
++pub(crate) fn now() -> u64 {
++    web_time::SystemTime::now()
++        .duration_since(web_time::UNIX_EPOCH)
++        .map(|time| time.as_nanos() as u64)
++        .unwrap_or(0)
++}
++
++/// How long a thread has worked: since it began, but for what it waited
++#[derive(Debug, Default)]
++pub(crate) struct WorkClock {
++    began: AtomicU64,
++    waited: AtomicU64,
++    /// When the wait it is in began, or 0
++    waiting: AtomicU64,
++}
++
++thread_local! {
++    /// The clock of the program's thread that this one runs
++    static CLOCK: std::cell::RefCell<Option<Arc<WorkClock>>> = const { std::cell::RefCell::new(None) };
++}
++
++impl WorkClock {
++    /// This thread runs that one from here on
++    pub(crate) fn attach(self: &Arc<Self>) {
++        self.go_on();
++        let _ = self
++            .began
++            .compare_exchange(0, now(), Ordering::Relaxed, Ordering::Relaxed);
++        CLOCK.with(|clock| *clock.borrow_mut() = Some(self.clone()));
++    }
++
++    pub(crate) fn wait(&self) -> bool {
++        self.waiting
++            .compare_exchange(0, now(), Ordering::Relaxed, Ordering::Relaxed)
++            .is_ok()
++    }
++
++    pub(crate) fn go_on(&self) {
++        let since = self.waiting.swap(0, Ordering::Relaxed);
++        if since != 0 {
++            self.waited
++                .fetch_add(now().saturating_sub(since), Ordering::Relaxed);
++        }
++    }
++
++    pub(crate) fn is_waiting(&self) -> bool {
++        self.waiting.load(Ordering::Relaxed) != 0 || self.began.load(Ordering::Relaxed) == 0
++    }
++
++    pub(crate) fn worked(&self) -> u64 {
++        let began = self.began.load(Ordering::Relaxed);
++        if began == 0 {
++            return 0;
++        }
++        let until = match self.waiting.load(Ordering::Relaxed) {
++            0 => now(),
++            since => since,
++        };
++        until
++            .saturating_sub(began)
++            .saturating_sub(self.waited.load(Ordering::Relaxed))
++    }
++}
++
++/// Does what a program's thread waits for, off its clock
++pub(crate) fn waiting<T>(work: impl FnOnce() -> T) -> T {
++    let clock = CLOCK.with(|clock| clock.borrow().clone());
++    // Within another wait it is that one's to end
++    let clock = clock.filter(|clock| clock.wait());
++    let result = work();
++    if let Some(clock) = clock {
++        clock.go_on();
++    }
++    result
++}
++
+ /// Represents the ID of a WASI thread
+ #[derive(Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+ pub struct WasiThreadId(u32);
+@@ -151,6 +229,9 @@ impl WasiThread {
+     /// deep sleeping
+     pub(crate) fn set_deep_sleeping(&self, val: bool) {
+         self.state.deep_sleeping.store(val, Ordering::SeqCst);
++        if val {
++            self.state.clock.wait();
++        }
+     }
+ 
+     /// Reads a flag that determines if this thread is currently
+@@ -239,11 +320,16 @@ struct WasiThreadState {
      pid: WasiProcessId,
      id: WasiThreadId,
      signals: Mutex<(Vec<Signal>, Vec<Waker>)>,
@@ -1248,7 +1802,13 @@ index 0185b55..130a10e 100644
      stack: Mutex<ThreadStack>,
      status: Arc<OwnedTaskStatus>,
      #[cfg(feature = "journal")]
-@@ -269,6 +273,8 @@ impl WasiThread {
+     check_pointing: AtomicBool,
+     deep_sleeping: AtomicBool,
++    clock: Arc<WorkClock>,
+ 
+     // Registers the task termination with the ControlPlane on drop.
+     // Never accessed, since it's a drop guard.
+@@ -269,10 +355,13 @@ impl WasiThread {
                  id,
                  status,
                  signals: Mutex::new((Vec::new(), Vec::new())),
@@ -1257,7 +1817,23 @@ index 0185b55..130a10e 100644
                  stack: Mutex::new(ThreadStack::default()),
                  #[cfg(feature = "journal")]
                  check_pointing: AtomicBool::new(false),
-@@ -314,13 +320,7 @@ impl WasiThread {
+                 deep_sleeping: AtomicBool::new(false),
++                clock: Default::default(),
+                 _task_count_guard: guard,
+             }),
+             layout,
+@@ -291,6 +380,10 @@ impl WasiThread {
+         self.state.id
+     }
+ 
++    pub(crate) fn clock(&self) -> &Arc<WorkClock> {
++        &self.state.clock
++    }
++
+     /// Returns true if this thread is the main thread
+     pub fn is_main(&self) -> bool {
+         self.state.is_main
+@@ -314,13 +407,7 @@ impl WasiThread {
      /// Note: if the exit code was already set earlier this method will
      /// just return that earlier set exit code
      pub fn set_or_get_exit_code_for_signal(&self, sig: Signal) -> ExitCode {
@@ -1272,7 +1848,7 @@ index 0185b55..130a10e 100644
          // This will only set the status code if its not already set
          self.set_status_finished(Ok(default_exitcode));
          self.try_join()
-@@ -328,6 +328,30 @@ impl WasiThread {
+@@ -328,6 +415,30 @@ impl WasiThread {
              .unwrap_or(default_exitcode)
      }
  
@@ -1303,7 +1879,7 @@ index 0185b55..130a10e 100644
      /// Marks the thread as finished (which will cause anyone that
      /// joined on it to wake up)
      pub fn set_status_finished(&self, res: Result<ExitCode, WasiRuntimeError>) {
-@@ -367,6 +391,37 @@ impl WasiThread {
+@@ -367,6 +478,37 @@ impl WasiThread {
          false
      }
  
@@ -1341,6 +1917,14 @@ index 0185b55..130a10e 100644
      /// Waits for a signal to arrive
      pub async fn wait_for_signal(&self) {
          // This poller will process any signals when the main working function is idle
+@@ -597,6 +739,7 @@ impl Drop for WasiThreadHandleProtected {
+         if let Some(inner) = Weak::upgrade(&self.inner) {
+             let mut inner = inner.0.lock().unwrap();
+             if let Some(ctrl) = inner.threads.remove(&id) {
++                inner.worked += ctrl.clock().worked();
+                 ctrl.set_status_finished(Ok(Errno::Success.into()));
+             }
+             inner.thread_count -= 1;
 diff --git a/lib/wasix/src/os/tty/mod.rs b/lib/wasix/src/os/tty/mod.rs
 index 1f67566..bcc025c 100644
 --- a/lib/wasix/src/os/tty/mod.rs
@@ -1369,9 +1953,18 @@ index 1f67566..bcc025c 100644
              if options.echo {
                  self.write_stdout(&data).await;
 diff --git a/lib/wasix/src/state/env.rs b/lib/wasix/src/state/env.rs
-index 3eec737..9d50a2a 100644
+index 3eec737..e51480a 100644
 --- a/lib/wasix/src/state/env.rs
 +++ b/lib/wasix/src/state/env.rs
+@@ -25,7 +25,7 @@ use std::{
+     ops::Deref,
+     path::{Path, PathBuf},
+     str,
+-    sync::Arc,
++    sync::{Arc, atomic::Ordering},
+     time::Duration,
+ };
+ use virtual_fs::{FileSystem, FsError, VirtualFile};
 @@ -284,6 +284,7 @@ impl WasiEnv {
      /// Forking the WasiState is used when either fork or vfork is called
      pub fn fork(&self) -> Result<(Self, WasiThreadHandle), ControlPlaneError> {
@@ -1389,17 +1982,28 @@ index 3eec737..9d50a2a 100644
              *self.state.fs.current_dir.lock().unwrap() = "/".to_string();
  
              // We need to rebuild the basic file descriptors
-@@ -480,6 +481,9 @@ impl WasiEnv {
+@@ -480,6 +481,20 @@ impl WasiEnv {
              context_switching_environment: None,
          };
          env.owned_handles.push(thread);
++        // One for the sandbox, whose programs all have this root
++        if env.state.fs.root_fs.root().filesystem_at("/proc").is_none() {
++            let cpus = env.tasks().thread_parallelism().unwrap_or(1);
++            let proc = crate::fs::proc::ProcFileSystem::new(env.control_plane.handle(), cpus);
++            let _ = env
++                .state
++                .fs
++                .root_fs
++                .root()
++                .mount("/proc", Arc::new(proc));
++        }
 +        if let Some(terminal) = env.state.fs.terminal() {
 +            env.process.session().terminal.get_or_init(|| terminal);
 +        }
  
          // TODO: should not be here - should be callers responsibility!
          for pkg in &init.webc_dependencies {
-@@ -733,6 +737,20 @@ impl WasiEnv {
+@@ -733,6 +748,27 @@ impl WasiEnv {
  
      /// Processes any signals that are batched up or any forced exit codes
      pub fn process_signals_and_exit(ctx: &mut FunctionEnvMut<'_, Self>) -> WasiResult<bool> {
@@ -1417,10 +2021,17 @@ index 3eec737..9d50a2a 100644
 +            }));
 +        }
 +
++        // Now and then, how much memory it has, for whoever asks the process
++        let env = ctx.data();
++        if env.process.memory_size.1.fetch_add(1, Ordering::Relaxed) % 64 == 0 {
++            let size = unsafe { env.memory_view(&ctx) }.data_size();
++            env.process.memory_size.0.store(size, Ordering::Relaxed);
++        }
++
          // If a signal handler has never been set then we need to handle signals
          // differently
          let env = ctx.data();
-@@ -759,6 +777,11 @@ impl WasiEnv {
+@@ -759,6 +795,11 @@ impl WasiEnv {
                          || sig == Signal::Sigkill
                          || sig == Signal::Sigabrt
                          || sig == Signal::Sigpipe
@@ -1432,7 +2043,7 @@ index 3eec737..9d50a2a 100644
                      {
                          let exit_code = env.thread.set_or_get_exit_code_for_signal(sig);
                          return Err(WasiError::Exit(exit_code));
-@@ -811,7 +834,7 @@ impl WasiEnv {
+@@ -811,7 +852,7 @@ impl WasiEnv {
  
      pub(crate) fn process_signals_internal(
          ctx: &mut FunctionEnvMut<'_, Self>,
@@ -1441,7 +2052,7 @@ index 3eec737..9d50a2a 100644
      ) -> Result<bool, WasiError> {
          let env = ctx.data();
          let env_inner = env
-@@ -819,33 +842,8 @@ impl WasiEnv {
+@@ -819,33 +860,8 @@ impl WasiEnv {
              .ok_or_else(|| WasiError::Exit(Errno::Fault.into()))?;
          let inner = env_inner.main_module_instance_handles();
          if let Some(handler) = inner.signal.clone() {
@@ -1477,7 +2088,7 @@ index 3eec737..9d50a2a 100644
              for signal in signals {
                  // Skip over Sigwakeup, which is host-side-only
                  if matches!(signal, Signal::Sigwakeup) {
-@@ -857,7 +855,16 @@ impl WasiEnv {
+@@ -857,7 +873,16 @@ impl WasiEnv {
                      ?signal,
                      "processing signal via handler",
                  );
@@ -1495,7 +2106,7 @@ index 3eec737..9d50a2a 100644
                      match err.downcast::<WasiError>() {
                          Ok(wasi_err) => {
                              tracing::warn!(
-@@ -868,6 +875,31 @@ impl WasiEnv {
+@@ -868,6 +893,31 @@ impl WasiEnv {
                              return Err(wasi_err);
                          }
                          Err(runtime_err) => {
@@ -1527,7 +2138,7 @@ index 3eec737..9d50a2a 100644
                              // anything other than a kill command should report
                              // the error, killed things may not gracefully close properly
                              if signal != Signal::Sigkill {
-@@ -877,7 +909,9 @@ impl WasiEnv {
+@@ -877,7 +927,9 @@ impl WasiEnv {
                                      "signal handler runtime error",
                                  );
                              }
@@ -1538,7 +2149,7 @@ index 3eec737..9d50a2a 100644
                          }
                      }
                  }
-@@ -885,8 +919,9 @@ impl WasiEnv {
+@@ -885,8 +937,9 @@ impl WasiEnv {
                      pid=%ctx.data().pid(),
                      "signal processed",
                  );
@@ -1549,11 +2160,251 @@ index 3eec737..9d50a2a 100644
          } else {
              tracing::trace!("no signal handler");
              Ok(false)
+diff --git a/lib/wasix/src/state/func_env.rs b/lib/wasix/src/state/func_env.rs
+index 2f85dfb..b33c541 100644
+--- a/lib/wasix/src/state/func_env.rs
++++ b/lib/wasix/src/state/func_env.rs
+@@ -184,6 +184,11 @@ impl WasiFunctionEnv {
+         }
+         env.set_inner(new_inner);
+ 
++        // This is the thread it runs in, and what it is called now
++        env.thread.clock().attach();
++        let command = env.state.args.lock().unwrap().clone();
++        env.process.lock().command = command;
++
+         env.state.fs.set_is_wasix(is_wasix_module);
+ 
+         // If the stack offset and size is not set then do so
+diff --git a/lib/wasix/src/state/linker/instance_group.rs b/lib/wasix/src/state/linker/instance_group.rs
+index 7a94b3c..133d29c 100644
+--- a/lib/wasix/src/state/linker/instance_group.rs
++++ b/lib/wasix/src/state/linker/instance_group.rs
+@@ -3,6 +3,7 @@ use std::{
+     sync::{Arc, Barrier},
+ };
+ 
++use super::sync::BusReader;
+ use tracing::trace;
+ use wasmer::{AsStoreMut, FunctionEnv, Global, Instance, Memory, Table, Tag};
+ 
+@@ -49,10 +50,10 @@ pub(super) struct InstanceGroupState {
+ 
+     // Once the dl_operation_pending flag is set, a barrier is created and broadcast
+     // by the instigating group, which others must use to rendezvous with it.
+-    pub(super) recv_pending_operation_barrier: bus::BusReader<Arc<Barrier>>,
++    pub(super) recv_pending_operation_barrier: BusReader<Arc<Barrier>>,
+     // The corresponding sender is stored in the shared linker state, and is used
+     // by the instigating instance group  to broadcast the results.
+-    pub(super) recv_pending_operation: bus::BusReader<DlOperation>,
++    pub(super) recv_pending_operation: BusReader<DlOperation>,
+ }
+ 
+ // TODO: split further
+diff --git a/lib/wasix/src/state/linker/linker_state.rs b/lib/wasix/src/state/linker/linker_state.rs
+index 5060c75..d51f648 100644
+--- a/lib/wasix/src/state/linker/linker_state.rs
++++ b/lib/wasix/src/state/linker/linker_state.rs
+@@ -5,6 +5,7 @@ use std::{
+     sync::{Arc, Barrier},
+ };
+ 
++use super::sync::Bus;
+ use tracing::trace;
+ use virtual_mio::block_on;
+ use wasmer::{
+@@ -57,8 +58,8 @@ pub(super) struct LinkerState {
+ 
+     pub(super) symbol_resolution_records: HashMap<SymbolResolutionKey, SymbolResolutionResult>,
+ 
+-    pub(super) send_pending_operation_barrier: bus::Bus<Arc<Barrier>>,
+-    pub(super) send_pending_operation: bus::Bus<DlOperation>,
++    pub(super) send_pending_operation_barrier: Bus<Arc<Barrier>>,
++    pub(super) send_pending_operation: Bus<DlOperation>,
+ }
+ 
+ impl LinkerState {
+diff --git a/lib/wasix/src/state/linker/mod.rs b/lib/wasix/src/state/linker/mod.rs
+index 6b7f0e9..c75b129 100644
+--- a/lib/wasix/src/state/linker/mod.rs
++++ b/lib/wasix/src/state/linker/mod.rs
+@@ -291,7 +291,6 @@ use std::{
+     sync::{Arc, Mutex, MutexGuard, atomic::Ordering},
+ };
+ 
+-use bus::Bus;
+ use tracing::trace;
+ use wasmer::{AsStoreMut, Engine, FunctionEnvMut, Memory, Module, StoreMut, Tag, Type};
+ use wasmer_wasix_types::wasix::WasiMemoryLayout;
+diff --git a/lib/wasix/src/state/linker/sync/bus.rs b/lib/wasix/src/state/linker/sync/bus.rs
+new file mode 100644
+index 0000000..5da75b2
+--- /dev/null
++++ b/lib/wasix/src/state/linker/sync/bus.rs
+@@ -0,0 +1,123 @@
++//! What one instance group tells the others: a queue for each of them.
++//!
++//! The `bus` crate did this until a thread of its own was needed to wake
++//! readers: `std::thread` starts none in a browser, so the first broadcast that
++//! found a reader waiting panicked, and `import numpy` in a thread hung.
++
++use std::{
++    collections::{HashMap, VecDeque},
++    sync::{Arc, Condvar, Mutex, PoisonError},
++};
++
++struct Queues<T> {
++    /// By reader
++    waiting: HashMap<u64, VecDeque<T>>,
++    next_reader: u64,
++    closed: bool,
++}
++
++struct Shared<T> {
++    queues: Mutex<Queues<T>>,
++    told: Condvar,
++}
++
++pub(in crate::state::linker) struct Bus<T> {
++    shared: Arc<Shared<T>>,
++    depth: usize,
++}
++
++pub(in crate::state::linker) struct BusReader<T> {
++    shared: Arc<Shared<T>>,
++    id: u64,
++}
++
++/// The sender is gone, and nothing more will come
++#[derive(Debug)]
++pub(in crate::state::linker) struct Closed;
++
++impl<T: Clone> Bus<T> {
++    pub(in crate::state::linker) fn new(depth: usize) -> Self {
++        Self {
++            shared: Arc::new(Shared {
++                queues: Mutex::new(Queues {
++                    waiting: HashMap::new(),
++                    next_reader: 0,
++                    closed: false,
++                }),
++                told: Condvar::new(),
++            }),
++            depth,
++        }
++    }
++
++    pub(in crate::state::linker) fn add_rx(&mut self) -> BusReader<T> {
++        let mut queues = self.shared.lock();
++        let id = queues.next_reader;
++        queues.next_reader += 1;
++        queues.waiting.insert(id, VecDeque::new());
++        BusReader {
++            shared: self.shared.clone(),
++            id,
++        }
++    }
++
++    pub(in crate::state::linker) fn rx_count(&self) -> usize {
++        self.shared.lock().waiting.len()
++    }
++
++    /// Tells every reader, or nobody if one of them has all it can hold
++    pub(in crate::state::linker) fn try_broadcast(&mut self, value: T) -> Result<(), T> {
++        let mut queues = self.shared.lock();
++        if queues.waiting.values().any(|q| q.len() >= self.depth) {
++            return Err(value);
++        }
++        for queue in queues.waiting.values_mut() {
++            queue.push_back(value.clone());
++        }
++        drop(queues);
++        self.shared.told.notify_all();
++        Ok(())
++    }
++}
++
++impl<T> Shared<T> {
++    fn lock(&self) -> std::sync::MutexGuard<'_, Queues<T>> {
++        self.queues.lock().unwrap_or_else(PoisonError::into_inner)
++    }
++}
++
++impl<T> BusReader<T> {
++    pub(in crate::state::linker) fn recv(&mut self) -> Result<T, Closed> {
++        let mut queues = self.shared.lock();
++        loop {
++            if let Some(value) = queues
++                .waiting
++                .get_mut(&self.id)
++                .and_then(VecDeque::pop_front)
++            {
++                return Ok(value);
++            }
++            if queues.closed {
++                return Err(Closed);
++            }
++            queues = self
++                .shared
++                .told
++                .wait(queues)
++                .unwrap_or_else(PoisonError::into_inner);
++        }
++    }
++}
++
++impl<T> Drop for Bus<T> {
++    fn drop(&mut self) {
++        self.shared.lock().closed = true;
++        self.shared.told.notify_all();
++    }
++}
++
++impl<T> Drop for BusReader<T> {
++    fn drop(&mut self) {
++        self.shared.lock().waiting.remove(&self.id);
++    }
++}
+diff --git a/lib/wasix/src/state/linker/sync/mod.rs b/lib/wasix/src/state/linker/sync/mod.rs
+index 7a19d6d..4900177 100644
+--- a/lib/wasix/src/state/linker/sync/mod.rs
++++ b/lib/wasix/src/state/linker/sync/mod.rs
+@@ -54,8 +54,10 @@
+ 
+ pub(super) mod topology_lock;
+ 
++mod bus;
+ mod linker_shared;
+ 
++pub(in crate::state::linker) use bus::{Bus, BusReader};
+ pub(in crate::state::linker) use linker_shared::LinkerShared;
+ pub(crate) use topology_lock::TopologyToken;
+ 
 diff --git a/lib/wasix/src/syscalls/mod.rs b/lib/wasix/src/syscalls/mod.rs
-index 1301c06..60933eb 100644
+index 1301c06..32710e2 100644
 --- a/lib/wasix/src/syscalls/mod.rs
 +++ b/lib/wasix/src/syscalls/mod.rs
-@@ -378,6 +378,14 @@ where
+@@ -32,7 +32,6 @@ use futures::{
+     future::{BoxFuture, LocalBoxFuture},
+ };
+ use tracing::instrument;
+-use virtual_mio::block_on;
+ pub use wasi::*;
+ pub use wasix::*;
+ use wasmer_journal::SnapshotTrigger;
+@@ -255,6 +254,11 @@ pub unsafe fn stderr_write<'a>(
+     Box::pin(async move { stderr?.write_all(&buf).await.map_err(map_io_err) })
+ }
+ 
++/// Waits for what a program has asked for, off its clock
++pub(crate) fn block_on<F: Future>(work: F) -> F::Output {
++    crate::os::task::thread::waiting(|| virtual_mio::block_on(work))
++}
++
+ fn block_on_with_timeout<T, Fut>(
+     tasks: &Arc<dyn VirtualTaskManager>,
+     timeout: Option<Duration>,
+@@ -378,6 +382,14 @@ where
      type Output = Result<T, WasiError>;
  
      fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -1568,7 +2419,7 @@ index 1301c06..60933eb 100644
          if let Poll::Ready(res) = self.work.as_mut().poll(cx) {
              return Poll::Ready(Ok(res));
          }
-@@ -400,38 +408,25 @@ where
+@@ -400,38 +412,25 @@ where
              }))));
          }
          if env.thread.has_signals_or_subscribe(cx.waker()) {
@@ -1622,7 +2473,7 @@ index 1301c06..60933eb 100644
                  }
                  Ok(Err(err)) => Poll::Ready(Err(WasiError::Exit(ExitCode::from(err)))),
                  Err(err) => Poll::Ready(Err(err)),
-@@ -606,6 +601,27 @@ where
+@@ -606,6 +605,27 @@ where
      Ok(block_on(work))
  }
  
@@ -1650,7 +2501,7 @@ index 1301c06..60933eb 100644
  // This should be compiled away, it will simply wait forever however its never
  // used by itself, normally this is passed into asyncify which will still abort
  // the operating on timeouts, signals or other work due to a select! around the await
-@@ -930,12 +946,46 @@ pub(crate) fn parse_delimited_exec_args(s: &str) -> Vec<String> {
+@@ -930,12 +950,46 @@ pub(crate) fn parse_delimited_exec_args(s: &str) -> Vec<String> {
          .collect()
  }
  
@@ -1703,6 +2554,23 @@ index 1301c06..60933eb 100644
      parse_env_entries(envs)
  }
  
+diff --git a/lib/wasix/src/syscalls/wasi/clock_time_get.rs b/lib/wasix/src/syscalls/wasi/clock_time_get.rs
+index 2a77e9a..cf0ebd2 100644
+--- a/lib/wasix/src/syscalls/wasi/clock_time_get.rs
++++ b/lib/wasix/src/syscalls/wasi/clock_time_get.rs
+@@ -35,7 +35,11 @@ pub fn clock_time_get<M: MemorySize>(
+     let env = ctx.data();
+     let memory = unsafe { env.memory_view(&ctx) };
+ 
+-    let mut t_out = wasi_try_ok!(platform_clock_time_get(clock_id, precision));
++    let mut t_out = match clock_id {
++        Snapshot0Clockid::ProcessCputimeId => env.process.worked() as i64,
++        Snapshot0Clockid::ThreadCputimeId => env.thread.clock().worked() as i64,
++        _ => wasi_try_ok!(platform_clock_time_get(clock_id, precision)),
++    };
+     {
+         let guard = env.state.clock_offset.lock().unwrap();
+         if let Some(offset) = guard.get(&clock_id) {
 diff --git a/lib/wasix/src/syscalls/wasi/fd_filestat_get.rs b/lib/wasix/src/syscalls/wasi/fd_filestat_get.rs
 index 8406d24..d9e16f0 100644
 --- a/lib/wasix/src/syscalls/wasi/fd_filestat_get.rs
@@ -1797,6 +2665,22 @@ index f5de216..7acf744 100644
                          env,
                          if fd_flags.contains(Fdflags::NONBLOCK) {
                              Some(Duration::ZERO)
+diff --git a/lib/wasix/src/syscalls/wasi/fd_readdir.rs b/lib/wasix/src/syscalls/wasi/fd_readdir.rs
+index 7a351a1..3f1f48a 100644
+--- a/lib/wasix/src/syscalls/wasi/fd_readdir.rs
++++ b/lib/wasix/src/syscalls/wasi/fd_readdir.rs
+@@ -71,7 +71,10 @@ pub fn fd_readdir<M: MemorySize>(
+                 entry_vec.extend(
+                     entries
+                         .iter()
+-                        .filter(|(name, _)| !entry_names.contains(*name))
++                        // What was once looked up in /proc may have ended
++                        .filter(|(name, _)| {
++                            !entry_names.contains(*name) && !path.starts_with("/proc")
++                        })
+                         .map(|(name, inode)| {
+                             let stat = inode.stat.read().unwrap();
+                             (name.clone(), stat.st_filetype, stat.st_ino)
 diff --git a/lib/wasix/src/syscalls/wasi/fd_write.rs b/lib/wasix/src/syscalls/wasi/fd_write.rs
 index e23a1ef..0db18ce 100644
 --- a/lib/wasix/src/syscalls/wasi/fd_write.rs
@@ -1871,10 +2755,19 @@ index 6625317..0fb3277 100644
      if !working_dir
          .inner
 diff --git a/lib/wasix/src/syscalls/wasi/path_filestat_get.rs b/lib/wasix/src/syscalls/wasi/path_filestat_get.rs
-index 1032429..a75306e 100644
+index 1032429..a7cde7c 100644
 --- a/lib/wasix/src/syscalls/wasi/path_filestat_get.rs
 +++ b/lib/wasix/src/syscalls/wasi/path_filestat_get.rs
-@@ -67,7 +67,16 @@ pub(crate) fn path_filestat_get_internal(
+@@ -43,6 +43,8 @@ pub fn path_filestat_get<M: MemorySize>(
+     // }
+     tracing::trace!(path = path_string.as_str());
+ 
++    let path_string =
++        crate::fs::WasiFs::proc_self(fd, &path_string, env.pid().raw()).unwrap_or(path_string);
+     let stat = wasi_try!(path_filestat_get_internal(
+         &memory,
+         state,
+@@ -67,7 +69,16 @@ pub(crate) fn path_filestat_get_internal(
      flags: LookupFlags,
      path_string: &str,
  ) -> Result<Filestat, Errno> {
@@ -1892,6 +2785,15 @@ index 1032429..a75306e 100644
  
      if !root_dir.inner.rights.contains(Rights::PATH_FILESTAT_GET) {
          return Err(Errno::Access);
+@@ -111,6 +122,8 @@ pub fn path_filestat_get_old<M: MemorySize>(
+     let path_string = unsafe { get_input_str!(&memory, path, path_len) };
+     Span::current().record("path", path_string.as_str());
+ 
++    let path_string =
++        crate::fs::WasiFs::proc_self(fd, &path_string, env.pid().raw()).unwrap_or(path_string);
+     let stat = wasi_try!(path_filestat_get_internal(
+         &memory,
+         state,
 diff --git a/lib/wasix/src/syscalls/wasi/path_filestat_set_times.rs b/lib/wasix/src/syscalls/wasi/path_filestat_set_times.rs
 index 54e511e..abd99f6 100644
 --- a/lib/wasix/src/syscalls/wasi/path_filestat_set_times.rs
@@ -2112,10 +3014,10 @@ index 30aa2f7..084b5d8 100644
  pub use proc_join::*;
  pub use proc_parent::*;
 diff --git a/lib/wasix/src/syscalls/wasix/path_open2.rs b/lib/wasix/src/syscalls/wasix/path_open2.rs
-index 63d0ea9..108b61c 100644
+index 63d0ea9..830b153 100644
 --- a/lib/wasix/src/syscalls/wasix/path_open2.rs
 +++ b/lib/wasix/src/syscalls/wasix/path_open2.rs
-@@ -167,6 +167,34 @@ pub(crate) fn path_open_internal(
+@@ -167,6 +167,36 @@ pub(crate) fn path_open_internal(
      fd_flags: Fdflagsext,
      with_fd: Option<WasiFd>,
  ) -> Result<Result<WasiFd, Errno>, WasiError> {
@@ -2127,6 +3029,8 @@ index 63d0ea9..108b61c 100644
 +            None => env.state.fs.clone_fd_ext(fd, 0, Some(cloexec)),
 +        });
 +    }
++    let own = WasiFs::proc_self(dirfd, path, env.pid().raw());
++    let path = own.as_deref().unwrap_or(path);
 +    if WasiFs::is_dev_tty(dirfd, path)
 +        && let Some(terminal) = env.process.session().terminal.get()
 +    {
@@ -2150,7 +3054,7 @@ index 63d0ea9..108b61c 100644
      path_open_internal_with_symlink_depth(
          env,
          dirfd,
-@@ -226,7 +254,7 @@ fn path_open_internal_with_symlink_depth(
+@@ -226,7 +256,7 @@ fn path_open_internal_with_symlink_depth(
          dirfd
      };
      let path_arg = std::path::PathBuf::from(path);
@@ -2296,10 +3200,10 @@ index 6760fc8..92e08fc 100644
                      trace!("rewinding child");
 diff --git a/lib/wasix/src/syscalls/wasix/proc_group.rs b/lib/wasix/src/syscalls/wasix/proc_group.rs
 new file mode 100644
-index 0000000..04770a5
+index 0000000..3b4862c
 --- /dev/null
 +++ b/lib/wasix/src/syscalls/wasix/proc_group.rs
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,85 @@
 +use super::*;
 +use crate::{WasiProcess, syscalls::*};
 +
@@ -2317,6 +3221,22 @@ index 0000000..04770a5
 +    };
 +    let memory = unsafe { env.memory_view(&ctx) };
 +    wasi_try_mem!(ret_group.write(&memory, process.group() as Pid));
++    Errno::Success
++}
++
++/// ### `proc_times()`
++/// How long the caller has worked, and the children it has waited for, in
++/// nanoseconds
++#[instrument(level = "trace", skip_all, ret)]
++pub fn proc_times<M: MemorySize>(
++    ctx: FunctionEnvMut<'_, WasiEnv>,
++    ret_own: WasmPtr<Timestamp, M>,
++    ret_children: WasmPtr<Timestamp, M>,
++) -> Errno {
++    let env = ctx.data();
++    let memory = unsafe { env.memory_view(&ctx) };
++    wasi_try_mem!(ret_own.write(&memory, env.process.worked()));
++    wasi_try_mem!(ret_children.write(&memory, env.process.children_worked()));
 +    Errno::Success
 +}
 +

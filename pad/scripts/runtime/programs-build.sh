@@ -1,10 +1,10 @@
 #!/bin/bash
 # Run by programs.sh, in its container.
-PACKAGES="xz-utils patch g++ ncurses-bin ncurses-term"
+PACKAGES="xz-utils patch g++ ncurses-bin ncurses-term pkg-config"
 . /recipe/toolchain.sh
 . /recipe/programs.env
 export SOURCE_DATE_EPOCH=1766620800    # what vim says it was compiled at
-[ $# -gt 0 ] || set -- make git vim less perl
+[ $# -gt 0 ] || set -- make git vim less perl procps lua zsh
 
 HOST=wasm32-unknown-wasi
 FLAGS="-O2 $COMPILE"
@@ -144,6 +144,57 @@ build_vim() {
   cd /out/vim
   rm -rf doc/*.1 doc/*.man doc/*UTF-8* doc/*.awk doc/*.pl doc/*.py doc/doctags.* doc/tagsrch.txt syntax/testdir syntax/generator indent/testdir colors/tools
   find . \( -name Makefile -o -name 'README*' \) -delete
+}
+
+build_procps() {
+  terminal
+  unpack procps
+  cd /work/procps
+  sed -i -E 's/clock_gettime\(CLOCK_BOOTTIME, /since_boot(/' library/pids.c library/uptime.c src/top/top.c
+  # Of terminals there is the one, which no file here has the number of.
+  sed -i 's|^  if(dev == 0u) goto no_tty;$|&\n  if(dev == makedev(4, 1)) { strcpy(tmp, "/dev/tty1"); goto abbrev; }|; s|^#include "misc.h"$|#include <sys/sysmacros.h>\n&|' library/devname.c
+  # There are no file locks to look for, which pgrep --logpidfile would.
+  sed -i -E '/^static int has_(flock|fcntl)/,/^}/c static int has_lock(int fd) { return 0; }' src/pgrep.c
+  sed -i -E 's/has_(flock|fcntl)\(/has_lock(/g; 0,/^static int has_lock.*$/{//d}' src/pgrep.c
+  # libtool wants a library where the rest take an object.
+  llvm-ar-18 rc libcompat.a /work/compat.o
+  LIBRARIES="-L$PWD -lcompat ${LIBRARIES#/work/compat.o}" FLAGS="$FLAGS -I/recipe/programs/procps -include /recipe/programs/procps/linux.h" INCLUDE=-I/work/tinfo/include SEARCH=-L/work/tinfo/lib \
+    NCURSES_CFLAGS=-I/work/tinfo/include NCURSES_LIBS="-lncursesw -ltinfow" \
+    logged conf.log configure --disable-shared --enable-static --disable-nls --disable-kill --disable-w --disable-pidwait \
+    --disable-numa --without-systemd --disable-modern-top ac_cv_func_malloc_0_nonnull=yes ac_cv_func_realloc_0_nonnull=yes
+  local programs="src/ps/pscommand src/top/top src/free src/uptime src/pgrep src/pidof src/vmstat"
+  logged build.log make -j4 $programs
+  rm -rf /out/procps
+  mkdir -p /out/procps
+  for program in $programs; do finish $program procps/$(basename $program); done
+}
+
+build_zsh() {
+  terminal
+  unpack zsh
+  cd /work/zsh
+  # Which locks its history only if told to, and is then told it cannot be.
+  FLAGS="$FLAGS -DF_RDLCK=0 -DF_WRLCK=1 -DF_UNLCK=2 -DF_SETLK=6 -DF_SETLKW=7" INCLUDE=-I/work/tinfo/include SEARCH=-L/work/tinfo/lib logged conf.log configure --disable-dynamic --disable-gdbm --disable-cap \
+    --disable-pcre --enable-multibyte --with-term-lib=tinfow --enable-etcdir=/etc --enable-fndir=/usr/share/zsh/5.9/functions \
+    --enable-function-subdirs=no --enable-site-fndir=no
+  # Nothing is loaded later, so what is worth having is built in.
+  sed -i -E '/^name=zsh\/(datetime|mapfile|mathfunc|nearcolor|param\/private|regex|stat|system|zprof|zselect) /s/link=no/link=static/' config.modules
+  logged build.log make -j4
+  finish Src/zsh zsh --asyncify
+  logged inst.log make install.fns DESTDIR=/work/zsh-files
+  rm -rf /out/zsh
+  mkdir -p /out/zsh
+  cp -r --no-preserve=mode /work/zsh-files/usr/share/zsh/5.9/functions /out/zsh/functions
+}
+
+build_lua() {
+  unpack lua
+  cd /work/lua/src
+  logged build.log make -j4 lua luac CC="$compile" AR="llvm-ar-18 rcu" RANLIB=llvm-ranlib-18 CFLAGS="$FLAGS -DLUA_USE_POSIX -DLUA_COMPAT_5_3 -D_setjmp=setjmp -D_longjmp=longjmp" LDFLAGS="$LINK" LIBS="$LIBRARIES"
+  rm -rf /out/lua
+  mkdir -p /out/lua
+  finish lua lua/lua --asyncify
+  finish luac lua/luac --asyncify
 }
 
 build_perl() {
