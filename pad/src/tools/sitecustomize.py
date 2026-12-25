@@ -25,6 +25,7 @@ module is imported, so a python that never uses it pays nothing for it:
   `set_inheritable`), as Flask's reloader gives on its socket.
 - What os.execv and os.system start has the environment as os.environ has it
   now, and ctrl-c is for what os.system started, not for the python too.
+- A program waiting for an Event or a Queue in its main thread ends at ctrl-c.
 - The clocks that say how long a program has worked are read as they are here:
   this python takes them for a thousand times less.
 
@@ -150,6 +151,32 @@ def _system(command):
 
 
 os.execv, os.system = _execv, _system
+
+
+@_when_imported("threading")
+def _waits_hear_ctrl_c(threading):
+    """What Event, Condition and Queue wait on. This python's lock goes back to waiting when a signal comes, and says nothing."""
+    import time
+
+    allocate = threading._allocate_lock
+
+    class Waiter:
+        def __init__(self):
+            self.lock = allocate()
+            self.release = self.lock.release
+
+        def acquire(self, blocking=True, timeout=-1):
+            if not blocking or threading.current_thread() is not threading.main_thread():
+                return self.lock.acquire(blocking, timeout)
+            until = None if timeout < 0 else time.monotonic() + timeout
+            while True:
+                left = 0.2 if until is None else max(0, min(0.2, until - time.monotonic()))
+                if self.lock.acquire(True, left):
+                    return True
+                if until is not None and time.monotonic() >= until:
+                    return False
+
+    threading._allocate_lock = Waiter
 
 
 @_when_imported("subprocess")

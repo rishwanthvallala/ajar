@@ -272,6 +272,20 @@ try {
   await page.keyboard.type("exit()"); await press("Enter"); await idle(10_000);
   expect("ctrl-c at python's prompt gives the line up, and not python", python, await screen());
 
+  // A server in accept() heard no signal: it was ended from outside, and its
+  // port stayed taken (25 December).
+  await run("printf 'import socket\\ns = socket.socket()\\ns.bind((\"127.0.0.1\", 5052))\\ns.listen()\\nprint(\"waits\", flush=True)\\ns.accept()\\n' > waits.py");
+  const waits = async (command) => {
+    await run("clear");
+    await paste(command); await press("Enter"); await settle(2000);
+    await press("Control+c");
+    return await idle(10_000) && /^waits\n[^]*KeyboardInterrupt$/.test((await output()).replace(/\x1b\[[\d;]*m/g, ""));
+  };
+  const once = await waits("python waits.py");
+  expect("ctrl-c ends a server waiting for its first visitor, and the next has its port", once && await waits("python waits.py"), await output());
+  await prints("…and so does kill, and kill -9", "for s in TERM KILL; do python waits.py & sleep 2; kill -$s $!; wait $! 2>/dev/null; echo $?; done 2>&1 | grep -v '^\\['", "waits\n143\nwaits\n137", 20_000);
+  expect("…and a program waiting on a queue ends at ctrl-c", await waits("python -c 'import queue; print(\"waits\", flush=True); queue.Queue().get()'"), await output());
+
   // Bash's line editor draws what it is sent on a stderr the page did not
   // read, and stopped for good when that was full: 43 lines like these.
   await paste(`${`: ${"x".repeat(300)}\n`.repeat(150)}echo still here\n`);

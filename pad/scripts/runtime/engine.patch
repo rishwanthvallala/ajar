@@ -1385,7 +1385,7 @@ index 18e8ada..0c2a7b6 100644
      pub fn get_process(&self, pid: WasiProcessId) -> Option<WasiProcess> {
          self.state
 diff --git a/lib/wasix/src/os/task/process.rs b/lib/wasix/src/os/task/process.rs
-index d2b5349..1bc6c4b 100644
+index d2b5349..81ca115 100644
 --- a/lib/wasix/src/os/task/process.rs
 +++ b/lib/wasix/src/os/task/process.rs
 @@ -10,7 +10,7 @@ use std::{
@@ -1397,7 +1397,17 @@ index d2b5349..1bc6c4b 100644
      },
      task::Waker,
      time::Duration,
-@@ -84,6 +84,50 @@ impl std::fmt::Debug for WasiProcessId {
+@@ -25,7 +25,8 @@ use wasmer_wasix_types::{
+ };
+ 
+ use crate::{
+-    WasiThread, WasiThreadHandle, WasiThreadId, os::task::signal::WasiSignalInterval,
++    VirtualTaskManager, WasiThread, WasiThreadHandle, WasiThreadId,
++    os::task::signal::WasiSignalInterval, state::WasiState,
+     syscalls::platform_clock_time_get,
+ };
+ 
+@@ -84,6 +85,50 @@ impl std::fmt::Debug for WasiProcessId {
      }
  }
  
@@ -1448,7 +1458,7 @@ index d2b5349..1bc6c4b 100644
  pub type LockableWasiProcessInner = Arc<(Mutex<WasiProcessInner>, Condvar)>;
  pub(crate) type ChildExitResult = Result<ExitCode, Arc<WasiRuntimeError>>;
  pub(crate) type ReapedChild = (WasiProcessId, ChildExitResult);
-@@ -113,6 +157,11 @@ pub struct WasiProcess {
+@@ -113,6 +158,11 @@ pub struct WasiProcess {
      /// the exponential backoff of CPU is halted (as in CPU
      /// is allowed to run freely)
      pub(crate) cpu_run_tokens: Arc<AtomicU32>,
@@ -1460,7 +1470,7 @@ index d2b5349..1bc6c4b 100644
  }
  
  /// Represents a freeze of all threads to perform some action
-@@ -157,6 +206,24 @@ impl Into<Range<u64>> for MemorySnapshotRegion {
+@@ -157,6 +207,24 @@ impl Into<Range<u64>> for MemorySnapshotRegion {
  pub struct WasiProcessInner {
      /// Unique ID of this process
      pub pid: WasiProcessId,
@@ -1485,7 +1495,16 @@ index d2b5349..1bc6c4b 100644
      /// Number of threads waiting for children to exit
      pub(crate) waiting: Arc<AtomicU32>,
      /// The threads that make up this process
-@@ -429,9 +496,19 @@ impl WasiProcess {
+@@ -183,6 +251,8 @@ pub struct WasiProcessInner {
+     pub wakers: Vec<Waker>,
+     /// If true then the process has started cleaning up
+     pub cleanup_started: bool,
++    /// What it has open, for whoever ends it by force
++    pub(crate) state: Weak<WasiState>,
+     /// Shared process memory.
+     pub memory: Option<MemoryOps>,
+     /// The snapshot memory significantly reduce the amount of
+@@ -429,9 +499,19 @@ impl WasiProcess {
          let max_cpu_cool_off_time = Duration::from_millis(500);
  
          let waiting = Arc::new(AtomicU32::new(0));
@@ -1505,7 +1524,15 @@ index d2b5349..1bc6c4b 100644
                  threads: Default::default(),
                  thread_count: Default::default(),
                  signal_intervals: Default::default(),
-@@ -477,9 +554,36 @@ impl WasiProcess {
+@@ -439,6 +519,7 @@ impl WasiProcess {
+                 checkpoint: WasiProcessCheckpoint::Execute,
+                 wakers: Default::default(),
+                 cleanup_started: false,
++                state: Weak::new(),
+                 memory: Default::default(),
+                 waiting: waiting.clone(),
+                 #[cfg(feature = "journal")]
+@@ -477,9 +558,36 @@ impl WasiProcess {
              ),
              waiting,
              cpu_run_tokens: Arc::new(AtomicU32::new(0)),
@@ -1542,8 +1569,34 @@ index d2b5349..1bc6c4b 100644
      /// Tries to start the cleanup process, returns true if this is the first
      /// thread to start the cleanup.
      pub fn try_start_cleanup(&self) -> bool {
-@@ -494,6 +598,102 @@ impl WasiProcess {
+@@ -492,8 +600,128 @@ impl WasiProcess {
+         }
+     }
  
++    /// Ends the threads of a program that has been ended and may not know it, and
++    /// closes what it left open: a port would stay taken, and whoever reads its
++    /// pipe never see the end. One that is only waiting is woken by its end and
++    /// does all this itself, given a moment.
++    pub(crate) async fn end_by_force(
++        self,
++        tasks: Arc<dyn VirtualTaskManager>,
++        threads: Vec<WasiThreadId>,
++    ) {
++        tasks.sleep_now(Duration::from_millis(100)).await;
++        for tid in threads {
++            if let Err(error) = tasks.terminate_wasm_thread(self.pid, tid) {
++                tracing::debug!(%error, pid = %self.pid, %tid, "could not terminate a thread");
++                self.wake_atomic_waiters(Signal::Sigkill);
++            }
++        }
++        let state = self.inner.0.lock().unwrap().state.upgrade();
++        if let Some(state) = state
++            && self.try_start_cleanup()
++        {
++            state.fs.close_all().await;
++        }
++    }
++
      pub(super) fn set_pid(&mut self, pid: WasiProcessId) {
          self.pid = pid;
 +        let mut inner = self.inner.0.lock().unwrap();
@@ -1645,7 +1698,7 @@ index d2b5349..1bc6c4b 100644
      }
  
      /// Gets the process ID of this process
-@@ -503,12 +703,7 @@ impl WasiProcess {
+@@ -503,12 +731,7 @@ impl WasiProcess {
  
      /// Gets the process ID of the parent process
      pub fn ppid(&self) -> WasiProcessId {
@@ -1659,7 +1712,7 @@ index d2b5349..1bc6c4b 100644
      }
  
      /// Gains access to the process internals
-@@ -603,7 +798,7 @@ impl WasiProcess {
+@@ -603,7 +826,7 @@ impl WasiProcess {
  
          if let Some(thread) = inner.threads.get(&tid) {
              if signal == Signal::Sigkill {
@@ -1668,7 +1721,7 @@ index d2b5349..1bc6c4b 100644
                  thread.signal(Signal::Sigwakeup);
              } else {
                  thread.signal(signal);
-@@ -782,18 +977,25 @@ impl WasiProcess {
+@@ -782,18 +1005,25 @@ impl WasiProcess {
              Some(a) => a,
          };
  
@@ -1696,7 +1749,7 @@ index d2b5349..1bc6c4b 100644
      /// Returns the number of active threads for this process
      pub fn active_threads(&self) -> u32 {
          let inner = self.inner.0.lock().unwrap();
-@@ -843,6 +1045,7 @@ impl WasiProcess {
+@@ -843,6 +1073,7 @@ impl WasiProcess {
              return Ok(None);
          };
          let child = inner.children.remove(index);
@@ -1704,7 +1757,7 @@ index d2b5349..1bc6c4b 100644
          Ok(Some((child.pid, result)))
      }
  
-@@ -854,7 +1057,71 @@ impl WasiProcess {
+@@ -854,7 +1085,71 @@ impl WasiProcess {
          })
      }
  
@@ -1776,7 +1829,7 @@ index d2b5349..1bc6c4b 100644
      pub(crate) async fn join_child(
          &self,
          pid: WasiProcessId,
-@@ -973,6 +1240,62 @@ fn signal_process_internal(
+@@ -973,6 +1268,62 @@ fn signal_process_internal(
          };
      }
  
@@ -1839,7 +1892,7 @@ index d2b5349..1bc6c4b 100644
      // Check if there are subprocesses that will receive this signal
      // instead of this process
      if route_to_waited_child && guard.waiting.load(Ordering::Acquire) > 0 {
-@@ -994,7 +1317,7 @@ fn signal_process_internal(
+@@ -994,7 +1345,7 @@ fn signal_process_internal(
      if signal == Signal::Sigkill {
          wake_atomic_waiters(&guard, signal);
          for thread in guard.threads.values() {
@@ -1848,7 +1901,7 @@ index d2b5349..1bc6c4b 100644
              thread.signal(Signal::Sigwakeup);
          }
          return;
-@@ -1007,6 +1330,22 @@ fn signal_process_internal(
+@@ -1007,6 +1358,22 @@ fn signal_process_internal(
      }
  }
  
@@ -1871,7 +1924,7 @@ index d2b5349..1bc6c4b 100644
  fn wake_atomic_waiters(process: &WasiProcessInner, signal: Signal) {
      let Some(memory) = &process.memory else {
          return;
-@@ -1058,6 +1397,17 @@ impl SignalHandlerAbi for WasiProcess {
+@@ -1058,6 +1425,17 @@ impl SignalHandlerAbi for WasiProcess {
              Err(SignalDeliveryError)
          }
      }
@@ -2486,17 +2539,20 @@ index 3eec737..2543ebf 100644
              tracing::trace!("no signal handler");
              Ok(false)
 diff --git a/lib/wasix/src/state/func_env.rs b/lib/wasix/src/state/func_env.rs
-index 2f85dfb..b33c541 100644
+index 2f85dfb..2b7a2d7 100644
 --- a/lib/wasix/src/state/func_env.rs
 +++ b/lib/wasix/src/state/func_env.rs
-@@ -184,6 +184,11 @@ impl WasiFunctionEnv {
+@@ -184,6 +184,14 @@ impl WasiFunctionEnv {
          }
          env.set_inner(new_inner);
  
 +        // This is the thread it runs in, and what it is called now
 +        env.thread.clock().attach();
 +        let command = env.state.args.lock().unwrap().clone();
-+        env.process.lock().command = command;
++        let mut process = env.process.lock();
++        process.command = command;
++        process.state = std::sync::Arc::downgrade(&env.state);
++        drop(process);
 +
          env.state.fs.set_is_wasix(is_wasix_module);
  
@@ -2706,7 +2762,7 @@ index 7a19d6d..4900177 100644
  pub(crate) use topology_lock::TopologyToken;
  
 diff --git a/lib/wasix/src/syscalls/mod.rs b/lib/wasix/src/syscalls/mod.rs
-index 1301c06..32710e2 100644
+index 1301c06..be762e9 100644
 --- a/lib/wasix/src/syscalls/mod.rs
 +++ b/lib/wasix/src/syscalls/mod.rs
 @@ -32,7 +32,6 @@ use futures::{
@@ -2826,7 +2882,49 @@ index 1301c06..32710e2 100644
  // This should be compiled away, it will simply wait forever however its never
  // used by itself, normally this is passed into asyncify which will still abort
  // the operating on timeouts, signals or other work due to a select! around the await
-@@ -930,12 +950,46 @@ pub(crate) fn parse_delimited_exec_args(s: &str) -> Vec<String> {
+@@ -656,6 +676,41 @@ where
+     block_on(work)
+ }
+ 
++/// `__sock_asyncify` for a wait that a signal ends, with EINTR: a server's, for
++/// whoever comes. One that did not hear ctrl-c was ended from outside a second
++/// later, its port still taken by the wait. Only for work that loses nothing
++/// when it is dropped half way, which sending does.
++pub(crate) fn __sock_asyncify_interruptible<T, F, Fut>(
++    env: &WasiEnv,
++    sock: WasiFd,
++    rights: Rights,
++    actor: F,
++) -> Result<T, Errno>
++where
++    F: FnOnce(crate::net::socket::InodeSocket, Fd) -> Fut,
++    Fut: std::future::Future<Output = Result<T, Errno>>,
++{
++    let interrupt = env.thread.wait_for_interrupt(env.process.clone());
++    __sock_asyncify(env, sock, rights, |socket, fd| {
++        let work = actor(socket, fd);
++        async move {
++            tokio::select! {
++                biased;
++                res = work => res,
++                _ = interrupt => Err(Errno::Intr),
++            }
++        }
++    })
++}
++
++/// After a wait that ended with EINTR: runs the handler, stops the program or
++/// ends it, and says whether the wait goes on.
++pub(crate) fn waits_again(ctx: &mut FunctionEnvMut<'_, WasiEnv>) -> Result<bool, WasiError> {
++    let interrupted = ctx.data().thread.has_signal(&WasiThread::INTERRUPTS);
++    WasiEnv::do_pending_operations(ctx)?;
++    Ok(!interrupted)
++}
++
+ pub(crate) fn __sock_check_rights(
+     env: &WasiEnv,
+     sock: WasiFd,
+@@ -930,12 +985,46 @@ pub(crate) fn parse_delimited_exec_args(s: &str) -> Vec<String> {
          .collect()
  }
  
@@ -3903,7 +4001,7 @@ index fe652b9..927252d 100644
      } else {
          Errno::Badf
 diff --git a/lib/wasix/src/syscalls/wasix/proc_signal.rs b/lib/wasix/src/syscalls/wasix/proc_signal.rs
-index da50bb8..033b2e6 100644
+index da50bb8..297df91 100644
 --- a/lib/wasix/src/syscalls/wasix/proc_signal.rs
 +++ b/lib/wasix/src/syscalls/wasix/proc_signal.rs
 @@ -1,5 +1,5 @@
@@ -3913,7 +4011,7 @@ index da50bb8..033b2e6 100644
  
  /// ### `proc_signal()`
  /// Sends a signal to a child process
-@@ -14,32 +14,75 @@ pub fn proc_signal(
+@@ -14,32 +14,66 @@ pub fn proc_signal(
      pid: Pid,
      sig: Signal,
  ) -> Result<Errno, WasiError> {
@@ -3961,16 +4059,9 @@ index da50bb8..033b2e6 100644
 +            if matches!(sig, Signal::Sigint | Signal::Sigterm | Signal::Sigquit) {
 +                end_if_unheard(env.tasks(), process, sig);
 +            } else if sig == Signal::Sigkill {
-+                for tid in threads {
-+                    if let Err(error) = env.tasks().terminate_wasm_thread(process.pid(), tid) {
-+                        tracing::debug!(
-+                            %error,
-+                            pid = %process.pid(),
-+                            %tid,
-+                            "task manager could not terminate WASM thread",
-+                        );
-+                        process.wake_atomic_waiters(sig);
-+                    }
++                let task = process.end_by_force(env.tasks().clone(), threads);
++                if let Err(error) = env.tasks().task_shared(Box::new(move || Box::pin(task))) {
++                    tracing::debug!(%error, "nothing will end a program that was killed");
                  }
              }
          }
@@ -3998,9 +4089,7 @@ index da50bb8..033b2e6 100644
 +        if deaf && !process.is_stopped() && process.try_join().is_none() {
 +            let threads = process.all_threads();
 +            process.terminate(ExitCode::killed(sig));
-+            for tid in threads {
-+                later.terminate_wasm_thread(process.pid(), tid).ok();
-+            }
++            process.end_by_force(later, threads).await;
 +        }
 +    };
 +    if let Err(error) = tasks.task_shared(Box::new(move || Box::pin(task))) {
@@ -4023,6 +4112,185 @@ index 8d5d09b..edf18f5 100644
      } else {
          None
      };
+diff --git a/lib/wasix/src/syscalls/wasix/sock_accept.rs b/lib/wasix/src/syscalls/wasix/sock_accept.rs
+index b851666..bb18607 100644
+--- a/lib/wasix/src/syscalls/wasix/sock_accept.rs
++++ b/lib/wasix/src/syscalls/wasix/sock_accept.rs
+@@ -26,19 +26,18 @@ pub fn sock_accept<M: MemorySize>(
+ 
+     ctx = wasi_try_ok!(maybe_snapshot::<M>(ctx)?);
+ 
+-    let env = ctx.data();
+-    let (memory, state, _) = unsafe { env.get_memory_and_wasi_state_and_inodes(&ctx, 0) };
+-
+     let nonblocking = fd_flags.contains(Fdflags::NONBLOCK);
+ 
+-    let (fd, _, _) = wasi_try_ok!(sock_accept_internal(
+-        env,
+-        sock,
+-        fd_flags,
+-        nonblocking,
+-        None
+-    )?);
++    let (fd, _, _) = loop {
++        let res = sock_accept_internal(ctx.data(), sock, fd_flags, nonblocking, None)?;
++        if matches!(res, Err(Errno::Intr)) && waits_again(&mut ctx)? {
++            continue;
++        }
++        break wasi_try_ok!(res);
++    };
+ 
++    let env = ctx.data();
++    let (memory, state, _) = unsafe { env.get_memory_and_wasi_state_and_inodes(&ctx, 0) };
+     wasi_try_mem_ok!(ro_fd.write(&memory, fd));
+ 
+     Ok(Errno::Success)
+@@ -67,18 +66,15 @@ pub fn sock_accept_v2<M: MemorySize>(
+ ) -> Result<Errno, WasiError> {
+     WasiEnv::do_pending_operations(&mut ctx)?;
+ 
+-    let env = ctx.data();
+-    let (memory, state, _) = unsafe { env.get_memory_and_wasi_state_and_inodes(&ctx, 0) };
+-
+     let nonblocking = fd_flags.contains(Fdflags::NONBLOCK);
+ 
+-    let (fd, local_addr, peer_addr) = wasi_try_ok!(sock_accept_internal(
+-        env,
+-        sock,
+-        fd_flags,
+-        nonblocking,
+-        None
+-    )?);
++    let (fd, local_addr, peer_addr) = loop {
++        let res = sock_accept_internal(ctx.data(), sock, fd_flags, nonblocking, None)?;
++        if matches!(res, Err(Errno::Intr)) && waits_again(&mut ctx)? {
++            continue;
++        }
++        break wasi_try_ok!(res);
++    };
+ 
+     #[cfg(feature = "journal")]
+     if ctx.data().enable_journal {
+@@ -121,7 +117,7 @@ pub(crate) fn sock_accept_internal(
+     let inodes = &state.inodes;
+ 
+     let tasks = env.tasks().clone();
+-    let (child, local_addr, peer_addr, fd_flags) = wasi_try_ok_ok!(__sock_asyncify(
++    let (child, local_addr, peer_addr, fd_flags) = wasi_try_ok_ok!(__sock_asyncify_interruptible(
+         env,
+         sock,
+         Rights::SOCK_ACCEPT,
+diff --git a/lib/wasix/src/syscalls/wasix/sock_recv.rs b/lib/wasix/src/syscalls/wasix/sock_recv.rs
+index 78bfc42..c430076 100644
+--- a/lib/wasix/src/syscalls/wasix/sock_recv.rs
++++ b/lib/wasix/src/syscalls/wasix/sock_recv.rs
+@@ -40,15 +40,21 @@ pub fn sock_recv<M: MemorySize>(
+         let pid = ctx.data().pid();
+         let tid = ctx.data().tid();
+ 
+-        let res = sock_recv_internal::<M>(
+-            &mut ctx,
+-            sock,
+-            ri_data,
+-            ri_data_len,
+-            ri_flags,
+-            ro_data_len,
+-            ro_flags,
+-        )?;
++        let res = loop {
++            let res = sock_recv_internal::<M>(
++                &mut ctx,
++                sock,
++                ri_data,
++                ri_data_len,
++                ri_flags,
++                ro_data_len,
++                ro_flags,
++            )?;
++            if matches!(res, Err(Errno::Intr)) && waits_again(&mut ctx)? {
++                continue;
++            }
++            break res;
++        };
+ 
+         sock_recv_internal_handler(ctx, res, ro_data_len, ro_flags)
+     }
+@@ -115,7 +121,7 @@ pub(super) fn sock_recv_internal<M: MemorySize>(
+     let memory = unsafe { env.memory_view(ctx) };
+     let peek = (ri_flags & __WASI_SOCK_RECV_INPUT_PEEK) != 0;
+     let nonblocking_flag = (ri_flags & __WASI_SOCK_RECV_INPUT_DONT_WAIT) != 0;
+-    let data = wasi_try_ok_ok!(__sock_asyncify(
++    let data = wasi_try_ok_ok!(__sock_asyncify_interruptible(
+         env,
+         sock,
+         Rights::SOCK_RECV,
+@@ -134,7 +140,10 @@ pub(super) fn sock_recv_internal<M: MemorySize>(
+                     .access()
+                     .map_err(mem_error_to_wasi)?;
+ 
+-                let nonblocking = nonblocking_flag || fd.inner.flags.contains(Fdflags::NONBLOCK);
++                // What has come is given at once: only the first buffer is waited for
++                let nonblocking = nonblocking_flag
++                    || fd.inner.flags.contains(Fdflags::NONBLOCK)
++                    || total_read > 0;
+                 let timeout = socket
+                     .opt_time(TimeType::ReadTimeout)
+                     .ok()
+diff --git a/lib/wasix/src/syscalls/wasix/sock_recv_from.rs b/lib/wasix/src/syscalls/wasix/sock_recv_from.rs
+index b5b4fb2..01a3685 100644
+--- a/lib/wasix/src/syscalls/wasix/sock_recv_from.rs
++++ b/lib/wasix/src/syscalls/wasix/sock_recv_from.rs
+@@ -29,16 +29,22 @@ pub fn sock_recv_from<M: MemorySize>(
+ ) -> Result<Errno, WasiError> {
+     WasiEnv::do_pending_operations(&mut ctx)?;
+ 
+-    sock_recv_from_internal(
+-        ctx,
+-        sock,
+-        ri_data,
+-        ri_data_len,
+-        ri_flags,
+-        ro_data_len,
+-        ro_flags,
+-        ro_addr,
+-    )
++    loop {
++        let res = sock_recv_from_internal(
++            ctx.as_mut(),
++            sock,
++            ri_data,
++            ri_data_len,
++            ri_flags,
++            ro_data_len,
++            ro_flags,
++            ro_addr,
++        )?;
++        if res == Errno::Intr && waits_again(&mut ctx)? {
++            continue;
++        }
++        return Ok(res);
++    }
+ }
+ 
+ pub(super) fn sock_recv_from_internal<M: MemorySize>(
+@@ -70,7 +76,7 @@ pub(super) fn sock_recv_from_internal<M: MemorySize>(
+         if max_size <= 10240 {
+             let mut buf: [MaybeUninit<u8>; 10240] = unsafe { MaybeUninit::uninit().assume_init() };
+             let writer = &mut buf[..max_size];
+-            let (amt, peer) = wasi_try_ok!(__sock_asyncify(
++            let (amt, peer) = wasi_try_ok!(__sock_asyncify_interruptible(
+                 env,
+                 sock,
+                 Rights::SOCK_RECV_FROM,
+@@ -102,7 +108,7 @@ pub(super) fn sock_recv_from_internal<M: MemorySize>(
+                 (amt, peer)
+             }
+         } else {
+-            let (data, peer) = wasi_try_ok!(__sock_asyncify(
++            let (data, peer) = wasi_try_ok!(__sock_asyncify_interruptible(
+                 env,
+                 sock,
+                 Rights::SOCK_RECV_FROM,
 diff --git a/lib/wasix/src/syscalls/wasix/thread_signal.rs b/lib/wasix/src/syscalls/wasix/thread_signal.rs
 index 52a02f1..6e1ba29 100644
 --- a/lib/wasix/src/syscalls/wasix/thread_signal.rs

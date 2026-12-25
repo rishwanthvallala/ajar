@@ -61,6 +61,10 @@ Against wasmer `5bd2b7d3`, MIT:
   stops a program itself, and did so at once; `less` came back from `fg` with
   the terminal as the shell had it, waiting for Enter. This C library says which
   of these signals a program handles or ignores (`proc_job_signals`).
+- **A program that is ended gives back what it had open.** A server waiting in
+  `accept` heard no signal, was ended from outside a second later, and its port
+  stayed taken: the next one said "Address in use". Waiting for a connection or
+  for data now ends at a signal, and what `kill -9` ends is cleaned up after.
 - **`less` leaves a signal handler with `longjmp`.** Ours unwinds the whole
   stack, which cannot be done from inside a handler, and ctrl-c ended `less`. It
   is built with the browser's own exceptions instead (`programs/longjmp.c`),
@@ -144,6 +148,8 @@ Against wasmer `5bd2b7d3`, MIT:
   `multiprocessing` start a python afresh.
 - A path relative to a folder a program has open as number 3 (`openat(3, …)`)
   starts from `/`: 3 is how the C library says the root. Nothing here does it.
+- A Python program waiting at a bare `Lock.acquire()` does not hear ctrl-c. An
+  Event, a Condition and a Queue do (`src/tools/sitecustomize.py`).
 - A socket does not say what kind it is (`SO_TYPE`), so Python's
   `socket.socket(fileno=n)` fails; `socket.fromfd`, which is told, works.
 - There are no file locks: `fcntl(F_SETLK)` is refused.
@@ -158,7 +164,10 @@ Against wasmer `5bd2b7d3`, MIT:
 ## What it is held to
 
 `pad/scripts/shell-check.mjs`, `terminal-check.mjs`, `user-check.mjs`,
-`browser-check.mjs` and `programs-check.mjs`, all of which pass with it.
+`browser-check.mjs`, `programs-check.mjs` and `preview-check.mjs`, all of which
+pass with it. The last needs a build of its own (its first lines say which) and
+is easily left out: on 25 December it was, and only CI found that a server ended
+with ctrl-c kept its port.
 
 ## Licences
 
