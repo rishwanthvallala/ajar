@@ -1,0 +1,41 @@
+# One look at the box and the sites, told to healthchecks.io: watch.sh says
+# what and why. ajar-watch.timer starts it every minute.
+[Unit]
+Description=ajar watch
+Documentation=https://github.com/rishwanthvallala/ajar/blob/main/docs/dev/operations.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/ajar/watch.sh
+# The two addresses, root's to read and never in the repository. systemd reads
+# the file; what runs is a user with nothing else to its name, who cannot. Not
+# DynamicUser: D-Bus, which `systemctl` asks through, turns away a user it
+# cannot look up, and without libnss-systemd every service read as not there.
+EnvironmentFile=-/etc/ajar/watch.env
+User=ajar-watch
+Group=ajar-watch
+StateDirectory=ajar-watch
+PrivateTmp=true
+RestrictSUIDSGID=true
+InaccessiblePaths=-/var/lib/ajar -/etc/ajar
+TimeoutStartSec=5min
+# A line a minute would be most of the journal.
+StandardOutput=null
+
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectClock=true
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=64M
+TasksMax=64

@@ -579,6 +579,36 @@ fi
 push_caddyfile
 fi
 
+# --------------------------------------------------------------- the watch
+
+# What tells the maintainer when something is wrong here, or when the box has
+# stopped saying anything at all (deploy/watch/watch.sh). The two addresses it
+# tells are the maintainer's, put on the box by hand and never touched again;
+# until they are there it looks and tells nobody, which is said here each time.
+ssh "$HOST" "mkdir -p /tmp/ajar-watch"
+scp -q deploy/watch/watch.sh deploy/watch/ajar-watch.service deploy/watch/ajar-watch.timer scripts/sites-up.sh "$HOST:/tmp/ajar-watch/"
+ssh "$HOST" "$SUDO bash -euo pipefail -s" <<'WATCH'
+id -u ajar-watch >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin ajar-watch
+mkdir -p /usr/local/lib/ajar /etc/ajar
+install -m 755 /tmp/ajar-watch/watch.sh /tmp/ajar-watch/sites-up.sh /usr/local/lib/ajar/
+install -m 644 /tmp/ajar-watch/ajar-watch.service /tmp/ajar-watch/ajar-watch.timer /etc/systemd/system/
+rm -rf /tmp/ajar-watch
+if [ ! -f /etc/ajar/watch.env ]; then
+    umask 077
+    printf '%s\n' \
+        '# ajar-watch.service reads this: the two addresses at healthchecks.io it tells' \
+        '# (docs/dev/operations.md, "Being told"). Whoever has one can say all is well.' \
+        '# AJAR_WATCH_SITES_URL=https://hc-ping.com/' '# AJAR_WATCH_BOX_URL=https://hc-ping.com/' \
+        > /etc/ajar/watch.env
+fi
+systemctl daemon-reload
+systemctl enable --quiet --now ajar-watch.timer
+for url in AJAR_WATCH_SITES_URL AJAR_WATCH_BOX_URL; do
+    grep -q "^$url=https" /etc/ajar/watch.env \
+        || echo "  nobody is told when something is wrong: $url is not in /etc/ajar/watch.env (operations.md, \"Being told\")"
+done
+WATCH
+
 # ---------------------------------------------------------------- check
 
 say "checking"

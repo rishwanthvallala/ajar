@@ -53,6 +53,9 @@ part_web() {
   echo "── the lockfiles, and each page's sanitizer ──────────"
   node scripts/check-deps.mjs
 
+  echo "── the box's watcher notices what it is for ──────────"
+  deploy/watch/check.sh
+
   # Deleting a workspace and forgetting the Dockerfile is a build that only
   # breaks at release time. This is the cheap half of `docker build`.
   echo "── dockerfile: every COPY source exists ──────────────"

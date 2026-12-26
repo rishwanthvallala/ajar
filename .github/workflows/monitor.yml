@@ -1,7 +1,8 @@
 name: monitor
 
-# Whether the sites are up, asked from outside every five minutes, and the
-# maintainer told when they are not.
+# Whether the sites are up, asked from outside, and the maintainer told when
+# they are not. A second opinion: what is quick is on the box, which tells
+# healthchecks.io every minute (deploy/watch/watch.sh).
 #
 # On 10 December 2026 all three were down for three hours and a person found
 # out by opening one (docs/dev/operations.md). Nothing was watching.
@@ -14,11 +15,11 @@ name: monitor
 # file; a run that finds the issue already open passes, having nothing new
 # to say.
 #
-# What this is not: quick, or certain. GitHub starts scheduled runs when it
-# has room, often ten minutes late and sometimes not at all, and stops
+# What this is not: quick, or certain. Every five minutes is what is asked for;
+# GitHub starts scheduled runs when it has room, and from 11 to 26 December that
+# was 53 times, six hours apart by the median and once eighteen. It also stops
 # scheduling a repository nobody has pushed to for sixty days. It tells by
-# mail and by nothing louder. A service whose business this is, that phones,
-# is the maintainer's to sign up for (docs/open-points.md).
+# mail and by nothing louder.
 
 on:
   schedule:
