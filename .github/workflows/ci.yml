@@ -272,17 +272,35 @@ jobs:
       - name: install.sh on this machine, its PATH advice followed
         run: ./scripts/check-first-run.sh --here dist
 
-  # Whether this repository can deploy yet: deploy/ci-aws-setup.sh, run once
-  # by hand, writes the two files it needs. Until then every run says so,
-  # rather than failing.
+  # Whether to deploy: every check passed, but for a Mac's that GitHub never
+  # gave a machine to (scripts/ci-gate.py says why), and this repository can
+  # deploy at all: deploy/ci-aws-setup.sh, run once by hand, writes the two
+  # files asked for here.
   deploy-ready:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [rust, ajar, pad, pad-more, search, first-run]
+    # Asked whatever became of them, or a job that was cancelled would skip
+    # this one, and with it the deploy.
+    if: "!cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'"
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
       ok: ${{ steps.files.outputs.ok }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Every check passed, or was a Mac's that never ran
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          # Again after a moment: the listing can be behind the job that has just ended.
+          for wait in 15 15 0; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" | scripts/ci-gate.py && exit 0
+            sleep "$wait"
+          done
+          exit 1
       - id: files
         run: |
           if [ -s deploy/ci-deploy.pub ] && [ -s deploy/known_hosts ]; then
@@ -296,8 +314,10 @@ jobs:
   # at a time, never cancelled half way through a swap. See deploy/from-ci.sh
   # and docs/dev/operations.md, "Deploying from CI".
   deploy:
-    needs: [rust, ajar, pad, pad-more, search, first-run, deploy-ready]
-    if: needs.deploy-ready.outputs.ok == '1'
+    needs: [deploy-ready]
+    # `!cancelled()`, because without a word like it GitHub also asks that every
+    # job before deploy-ready succeeded, which is what that one is there to say.
+    if: "!cancelled() && needs.deploy-ready.result == 'success' && needs.deploy-ready.outputs.ok == '1'"
     # The relay is aarch64: built natively here, not cross-compiled.
     runs-on: ubuntu-24.04-arm
     concurrency:
