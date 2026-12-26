@@ -436,7 +436,7 @@ impl Accounts {
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         // What is deleted is written over, not only let go of: a deleted
         // account's name and address stayed readable in the file until
         // something else needed the room (December 2026).
@@ -1246,6 +1246,9 @@ impl Accounts {
     }
 }
 
+/// How long a database waits for another's lock on it.
+pub(crate) const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if version < 1 {
@@ -1349,8 +1352,17 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
 
 /// Bring the write-ahead log into the database and leave it empty. What was
 /// written in it stays there otherwise until as much again has been written.
+///
+/// Not waited for. The backups' Litestream reads from the log for as long as
+/// it runs, so one it copies is never empty for the asking, and this waited
+/// out the busy timeout: five seconds with every account's requests behind it,
+/// for each account deleted (26 December 2026). Litestream begins the log
+/// again itself, and what it copied is kept a month in any case (/privacy).
 pub(crate) fn empty_log(conn: &Connection) -> rusqlite::Result<()> {
-    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+    conn.busy_timeout(std::time::Duration::ZERO)?;
+    let emptied = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    emptied
 }
 
 /// A name an owner may choose: a pad's name ([`crate::pad::check_name`]),
@@ -1866,6 +1878,33 @@ mod tests {
         // Nor does it fall back to an open, anonymous pad anyone could write.
         assert_eq!(a.access(&pad.name, None, None).unwrap().role, Role::None);
         assert!(a.owned_names().unwrap().is_empty());
+    }
+
+    #[test]
+    fn deleting_an_account_does_not_wait_for_who_reads_the_log() {
+        let (a, dir) = store();
+        let me = person(&a, "1");
+        // As the backups' Litestream does: a read left open, all the time.
+        let reader = Connection::open(dir.0.join("accounts.db")).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT COUNT(*) FROM users;")
+            .unwrap();
+        let began = std::time::Instant::now();
+        a.delete_account(me).unwrap();
+        assert!(
+            began.elapsed() < BUSY_TIMEOUT / 5,
+            "waited {:?} with the accounts locked",
+            began.elapsed()
+        );
+        let waits: i64 =
+            a.db.lock()
+                .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+                .unwrap();
+        assert_eq!(
+            waits,
+            BUSY_TIMEOUT.as_millis() as i64,
+            "and still waits for a write"
+        );
     }
 
     #[test]

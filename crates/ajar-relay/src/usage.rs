@@ -112,7 +112,7 @@ impl Usage {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.busy_timeout(crate::accounts::BUSY_TIMEOUT)?;
         // A day's hashes and its key are written over when they go, not only
         // let go of: with the key still in the file, whoever has the file can
         // say which names were opened that day.
