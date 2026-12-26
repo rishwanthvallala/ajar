@@ -1182,6 +1182,8 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     "    got = URLLib3Session().send(ask)",
     "    body = got.content",
     "    seen = json.loads(body)",
+    // By their names whatever the case: httpbin.org gives them back as X-Amz-Date.
+    "    seen['headers'] = {k.lower(): v for k, v in seen['headers'].items()}",
     "    print('aws', got.status_code, seen['data'], [seen['headers'].get(h) for h in ('authorization', 'x-amz-date', 'x-amz-security-token', 'amz-sdk-invocation-id')], got.headers['Content-Length'] == str(len(body)))",
     "except Exception as e:",
     "    print('aws-failed', type(e).__name__, str(e)[:60])",
