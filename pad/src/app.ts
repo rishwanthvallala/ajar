@@ -697,6 +697,28 @@ export class App {
     }
   }
 
+  /**
+   * The pad as it is opened, asked for again for as long as the page is here
+   * when the server is what is missing. A deploy restarts the relay, which
+   * drops a pad being read — twelve seconds of reading, for a large one — and
+   * it is back in two; but the page said to check the connection and stayed
+   * empty until somebody thought of reloading it (17 November).
+   */
+  private async readToOpen(): Promise<Pad> {
+    for (let wait = 1000; ; wait = Math.min(wait * 2, 15_000)) {
+      try {
+        return await this.store.read(this.name, true);
+      } catch (e) {
+        if (this.disposed || !passing(e)) throw e;
+        this.say("error", trying(e));
+        // Not all at once: everyone it cut off is waiting for the same second.
+        await new Promise((resolve) => setTimeout(resolve, wait * (0.75 + Math.random() / 2)));
+        if (this.disposed) throw e;
+        this.say("loading", "opening…");
+      }
+    }
+  }
+
   private async open(): Promise<void> {
     this.el.title.textContent = this.name;
     document.title = `${this.name} — pad`;
@@ -705,8 +727,9 @@ export class App {
 
     let pad: Pad;
     try {
-      pad = await this.store.read(this.name, true);
+      pad = await this.readToOpen();
     } catch (e) {
+      if (this.disposed) return;
       if (e instanceof StoreError && e.refused && e.message.includes("no longer works")) {
         // A code-shaped hash that replaced a working code: back to that one.
         if (restorePreviousCode(this.name)) return location.reload();

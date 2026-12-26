@@ -506,6 +506,36 @@ const parts = {
     await context.close();
   },
 
+  // ---- a pad opened while the relay is being restarted
+  async opening() {
+    const name = await pad({ "main.py": "one\n" });
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    page.on("pageerror", (e) => pageErrors.push(e.message.slice(0, 200)));
+    // Cut off, then the front answering for a relay that is not there yet.
+    let asked = 0;
+    let back = false;
+    between = (req) => (req.method === "GET" && new URL(req.url, "http://x").pathname === `/api/pad/${name}` && !back ? (++asked === 1 ? "drop" : 502) : null);
+    await page.goto(`${ORIGIN}/${name}`);
+    const said = await until(async () => /can't reach the server.*trying again/.test(await status(page)), 20_000);
+    const again = await until(() => asked >= 2, 10_000);
+    back = true;
+    const opened = await page.waitForFunction(() => window.__pad?.text("main.py") === "one\n", null, { timeout: 15_000 }).then(() => true, () => false);
+    const quiet = await until(async () => !/reach|trying|opening/.test(await status(page)));
+    expect("a pad whose opening was cut off says so, tries again, and opens", said && again && opened && quiet, JSON.stringify([said, asked, opened, await status(page)]));
+    await context.close();
+    // One refused is not asked for again: nothing would change.
+    asked = 0;
+    between = (req) => (req.method === "GET" && new URL(req.url, "http://x").pathname === `/api/pad/${name}` ? (asked++, 403) : null);
+    const other = await browser.newContext();
+    const turned = await other.newPage();
+    await turned.goto(`${ORIGIN}/${name}`);
+    await until(() => asked > 0);
+    await wait(3000);
+    expect("and one it may not open is asked for once", asked === 1, `asked ${asked} times`);
+    await other.close();
+  },
+
   // ---- what the header says
   async header() {
     const a = await open(await pad());

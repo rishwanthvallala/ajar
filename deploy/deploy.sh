@@ -172,7 +172,8 @@ for built in json.load(open("pad/scripts/runtime/built.json")).values():
     done > "$sending"
     ssh "$HOST" "mkdir -p /tmp/ajar-runtime"
     # -L: a worktree's mirror is links into another's.
-    rsync -aL --checksum --files-from="$sending" -e "ssh ${SSH_LIMITS[*]}" pad/public/packages/ "$HOST:/tmp/ajar-runtime/"
+    # --compare-dest: not those it has already, 100 MB when only the engine is new.
+    rsync -aL --checksum --compare-dest=/srv/ajar/pad/packages/ --files-from="$sending" -e "ssh ${SSH_LIMITS[*]}" pad/public/packages/ "$HOST:/tmp/ajar-runtime/"
     rm -f "$sending"
     ssh "$HOST" "$SUDO rsync -a --checksum --chown=root:root --chmod=a+r /tmp/ajar-runtime/ /srv/ajar/pad/packages/ && rm -rf /tmp/ajar-runtime"
     say "they are at $HOST; built.json, committed and pushed, is what moves the pad to them"
@@ -487,6 +488,11 @@ rsync -a --delete --checksum -e "ssh ${SSH_LIMITS[*]}" web/dist/ "$HOST:/tmp/aja
 rsync -a --delete --checksum -e "ssh ${SSH_LIMITS[*]}" pad/dist/ "$HOST:/tmp/ajar-pad/"
 
 ssh "$HOST" "$SUDO bash -euo pipefail -s" <<'SWAP'
+# What the relay runs with, before and after: a restart ends every session and
+# drops every pad being read, and a deploy of the pages alone — most of them —
+# has no need of one. The pages' files are read as they are asked for.
+runs_with() { sha256sum /usr/local/bin/ajar-relay /etc/systemd/system/ajar-relay.service /etc/ajar/limits.env 2>/dev/null || true; }
+before=$(runs_with)
 chmod 755 /tmp/ajar-relay.new
 # Moved rather than copied: a half-written binary systemd tries to exec is a
 # worse outage than the second of downtime a restart costs.
@@ -514,7 +520,15 @@ place /tmp/ajar-pad /srv/ajar/pad
 # Nobody's to write but the deploy's: the relay reads one and nginx the other.
 chown -R root:root /srv/ajar
 chmod -R a+rX /srv/ajar
-systemctl restart ajar-relay
+# And relay.env, which is changed by hand: read when the relay starts, so one
+# changed since then is waiting for this.
+started=$(date -d "$(systemctl show -p ActiveEnterTimestamp --value ajar-relay)" +%s 2>/dev/null || echo 0)
+if [ "$before" = "$(runs_with)" ] && systemctl is-active --quiet ajar-relay \
+    && [ "$(stat -c %Y /etc/ajar/relay.env)" -lt "$started" ]; then
+    echo "  the relay is what it was; left running, and everyone on it"
+else
+    systemctl restart ajar-relay
+fi
 SWAP
 # Which commit is running, for a deploy from CI to measure itself against
 # (deploy/from-ci.sh). -dirty when the tree had changes git does not have.
