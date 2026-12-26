@@ -22,6 +22,7 @@ node scripts/check-deps.mjs            # after `npm run build`: what the depende
 | What is bundled into the two pages: Monaco, xterm, Yjs, DOMPurify, marked, the formatters, `@wasmer/sdk` | in visitors' browsers | `package-lock.json` | `scripts/relock.mjs`, a deploy |
 | What builds the pages: Vite, Rolldown, esbuild, TypeScript, Playwright | here and in CI | `package-lock.json` | the same; never served |
 | The egress server's packages: `wisp-js`, `ws` | on the box, facing the internet through nginx | `deploy/wisp/package-lock.json`, since 28 November | `relock.mjs` for the root lockfile, the same versions in that one, a deploy |
+| Litestream, which copies the databases | on the box, reading every account and pad | a version and two SHA-256s in `deploy/backup/fetch-litestream.sh` | by hand: that file, `deploy/backup/check.sh`, a deploy |
 | Node, nginx and its modules, OpenSSL, certbot, the kernel | on the box | Ubuntu 24.04's archive, and whatever applies its updates | **the box itself — nothing in this repository** ([below](#the-boxs-own-packages)) |
 | The Rust toolchain | CI | `stable` on the day of the run | every run |
 | The actions CI runs, the deploy among them | GitHub | a commit, with the tag it was in a comment | by hand ([below](#the-actions)) |

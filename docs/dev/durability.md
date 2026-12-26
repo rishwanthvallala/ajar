@@ -2,13 +2,78 @@
 
 What pad holds, what can lose it, the ways to keep it, and what each costs in
 money, work and fragility — for a service that should run for years with
-nobody watching it, for free. Written 17 October 2026, before any of it is
-built; the recommendation at the end is a proposal, not what runs.
+nobody watching it, for free. Written 17 October 2026, before any of it was
+built. **What was built on 26 December is [the next section](#as-built-26-december)**,
+and how to run it is in [operations](operations.md#the-backups); everything after
+that is the study as it was, kept for its reasons.
 
-Today nothing is copied anywhere. Every pad, every account and every share
-link lives on one EBS volume in Mumbai.
+## As built, 26 December
 
-## In short
+Option C, to Cloudflare R2, in `deploy/backup/`. It copies nothing until the
+bucket and its key are on the box, which is the maintainer's to do.
+
+**What is different from the proposal below, and why.**
+
+- **R2 first, not B2.** The maintainer's choice; Cloudflare is where the names are
+  going too. What B2 was picked for, a key that cannot delete, R2 does with
+  **bucket locks**: an object younger than 28 days can be neither deleted nor
+  replaced, by any key. Only the account lifts a lock.
+- **A tool of our own for the files, not rclone** (`backup.py`, Python's standard
+  library alone). It has to do what rclone does not: send a file again when its
+  lock has run out and it is still in use, so that the bucket can throw away
+  whatever has not been sent for 65 days and a file in use is never among that.
+  The box then never deletes anything, and needs no list of what it might.
+- **The test is daily, not weekly**, and restores for real: both databases, a check
+  of each, every file they name looked for in the bucket, and twenty read whole.
+- **The usage counts go once a day as numbers, not as the database.** `usage.db`
+  holds the day's key for telling two visitors apart, and /privacy says that key is
+  destroyed when the day ends. A copy with thirty days of history would have kept
+  thirty of them.
+- **Files are locked and databases almost all locked.** Litestream's level 0, the
+  ten-second pieces, is not: it tidies those itself once they are in the
+  one-minute pieces, which are.
+
+**What it loses at worst**: ten seconds of both databases, and of a file being
+typed the last minute. A pad that names a file whose last minute never left comes
+back with that file as its newest copied version, and the restore names it.
+
+**Two things found by building it.**
+
+- *Litestream keeps the database's log open for reading, always.* Deleting an
+  account empties that log, so that the deleted row is not left in it, and waited
+  for every reader to finish: five seconds, the whole of the busy time, with
+  every other sign-in and account request behind it. It does not wait now
+  (`empty_log` in `accounts.rs`); Litestream empties the log itself.
+- *Its own numbers do not show a failed upload.* So the watch asks it, over its
+  socket, when each database was last synced, and does not read its metrics.
+
+**What it asks of the bucket.** R2 counts an upload and a list alike, a million a
+month free. Litestream 0.5.21 with these settings, for twenty minutes against the
+stand-in on 26 December, a write each second to the pads' database in one run and
+none in the other:
+
+| | uploads | lists | a month at that rate |
+|---|---:|---:|---:|
+| written to without a pause | 164 | 45 | 451,000 |
+| nobody there | 6 | 6 | 26,000 |
+
+To that `backup.py` adds one upload for each file changed, a minute at most for
+each. Deletes are free. What matters is `monitor-interval`: an object goes up for
+each turn in which it finds something new, and `sync-interval` does not gather
+them, so at the one second it comes with, constant writing is 2.7 million a month.
+Litestream took 50 MB of memory, and a write never waited longer than 49 ms.
+
+### What is left
+
+- **A second copy, with somebody else.** The lock keeps the copy from us and from
+  whoever has the box; nothing keeps it from Cloudflare closing the account.
+  Backblaze B2, or a machine at home that pulls, as below.
+- **`accounts.key`, `relay.env` and `backup.env`** are in no backup, on purpose:
+  a password manager, once, by hand.
+- **The real bucket.** All of it was tried against a stand-in that checks
+  signatures and keeps locks the way R2 says it does; R2 itself has not been asked.
+
+## In short, as proposed in October
 
 - **What to keep:** `accounts.db`, `pads/store.db` and `pads/blobs/` —
   everything; `usage.db` if the charts matter; `accounts.key` and
@@ -32,7 +97,7 @@ link lives on one EBS volume in Mumbai.
   the move is a restore from B2 — Oracle's free ARM machines or the NixOS
   machine behind Cloudflare Tunnel are the free places that fit.
 
-### To decide before building it
+### What there was to decide before building it
 
 1. A Backblaze B2 account (and whether it asks for a card).
 2. The second copy: the NixOS machine, or Cloudflare R2 (which needs a card).

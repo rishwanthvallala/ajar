@@ -53,6 +53,8 @@ What runs there:
 |---|---|
 | `ajar-relay.service` | `/usr/local/bin/ajar-relay` on `127.0.0.1:8787`, user `ajar`, `MemoryMax=512M`. Unit: `deploy/ajar-relay.service` |
 | `ajar-wisp.service` | `node /srv/ajar/wisp/wisp-server.mjs` (Node 18, Ubuntu's) on `127.0.0.1:8788`: the sandbox's network, which reaches PyPI and Wasmer's wheels and nothing else. A user of its own, made when it starts, that cannot see `/var/lib/ajar` or `/etc/ajar` |
+| `ajar-watch.timer` | every minute, `/usr/local/lib/ajar/watch.sh` as a user of its own; its two addresses in `/etc/ajar/watch.env`, root-only, never overwritten |
+| `ajar-litestream.service`, `ajar-backup.timer`, `ajar-backup-test.timer` | the backups, to Cloudflare R2 (`deploy/backup/`; operations.md, "The backups"): the bucket and its key in `/etc/ajar/backup.env`, root-only, never overwritten; without them nothing is copied and each deploy says so |
 | `nginx` | The front since 14 November: TLS, the pad's files, rate limits; `/etc/nginx/nginx.conf` and `/etc/nginx/ajar/` from `deploy/nginx/`, certificates in `/etc/ajar/tls/` (certbot's, copied by its hook). Which front serves is one word in `deploy/front`; `caddy`, the one before, is kept installed for going back — operations.md, "The front" |
 
 | Path | |
@@ -66,9 +68,11 @@ What runs there:
 | `/var/log/nginx/{ajar,code,preview}.log` | access logs, JSON (Caddy's from before, in `/var/log/caddy/`) |
 
 Health, from outside: `scripts/sites-up.sh` asks everything a visitor
-needs, and `.github/workflows/monitor.yml` runs it every five minutes and
-opens an issue — a mail to the maintainer — when it fails (operations.md,
-"When the sites are down", which is also the order to look in).
+needs. The box runs it every minute, with a look at its own disk, memory and
+services, and tells healthchecks.io, which mails (`deploy/watch/`; operations.md,
+"Being told"); `.github/workflows/monitor.yml` runs it when GitHub lets it, about
+every six hours, and opens an issue ("When the sites are down", which is also
+the order to look in).
 `https://ajar.rishwanth.dev/healthz?deep=1` says `ready`
 when the relay can serve pads; `https://code.rishwanth.dev/api/limits` says
 the limits it runs with.
@@ -127,7 +131,8 @@ before tagging one. A change to the wire format releases first (operations.md,
 - Jobs: `rust`, `ajar` and `first-run` on Ubuntu and macOS, `pad`,
   `pad-more`, `search` (Chromium, Firefox, WebKit, Windows), `deploy-ready`,
   `deploy`. About 15–20 minutes. macOS runners are sometimes not given out
-  ("not acquired"), which cancels a job without saying anything about the code.
+  ("not acquired"), which cancels a job without saying anything about the code;
+  since 26 December that alone does not stop the deploy (`scripts/ci-gate.py`).
 - Known flake: `pad-more`'s pair-check failing with `unable to load package
   python/python … Unable to download`. CI has no package mirror and fetches
   the runtime from Wasmer's CDN; run it again.
@@ -211,6 +216,7 @@ node pad/scripts/keep-check.mjs                       # undo, deletes, failed sa
 node pad/scripts/complete-check.mjs                   # skips without the model in pad/public/packages
 (cd pad && VITE_PREVIEW_ORIGIN=http://127.0.0.1:5251 npx vite build && node scripts/preview-check.mjs)   # then build:pad again
 node scripts/test-ui.cjs                              # needs `npm run build`
+deploy/backup/check.sh                                # what is backed up can be brought back: the real relay and Litestream, a stand-in for R2
 node scripts/check-egress.mjs                         # deploy/wisp-server.mjs, and what one tunnel can do to it; needs no build
 node scripts/smoke-files.mjs                          # the agent's file operations for a guest, on the wire; needs `cargo build`
 node scripts/check-guest-tools.mjs                    # the guest's page: tree, search, editor tools; `npm run build:ajar` and `cargo build`
@@ -325,8 +331,7 @@ limits".
   repository (`feature/*`). Fixes to one can be pushed to its branch; merging
   is the maintainer's.
 - What is unfinished, and what waits on a decision, is in
-  [docs/open-points.md](docs/open-points.md) — git in the pad and backups
-  among them. What gives way first under load, ranked, is in
+  [docs/open-points.md](docs/open-points.md). What gives way first under load, ranked, is in
   [docs/dev/scaling.md](docs/dev/scaling.md); `scripts/relay-load.mjs` is its
   load test, and `scripts/relay-bench/run.sh` its requests-a-second
   benchmark (wrk, the relay alone or behind a front, as against HttpArena),

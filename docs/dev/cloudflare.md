@@ -217,6 +217,10 @@ change to the Caddyfile.
 
 ## Phase 2: backups to R2
 
+*Built on 26 December 2026, without waiting for phase 1: a bucket needs an
+account and no domain. [operations.md](operations.md#the-backups) is how it
+runs.*
+
 [durability.md](durability.md) is the design: Litestream for the three
 databases, the blobs copied every minute, an alarm when either stops, and a
 weekly restore test. It chose Backblaze B2 first and R2 or the NixOS machine
@@ -344,6 +348,6 @@ rests on a house's power and connection.
    DNS moved to it.
 2. The certificate route after the ports close: the DNS challenge
    (recommended) or Origin CA.
-3. Phase 2's destination: R2 first, or B2 first as durability.md had it.
+3. ~~Phase 2's destination~~: R2, decided and built on 26 December.
 4. In February: Oracle's free tier (recommended), staying on AWS, or phase 3
    on Workers Paid. "What each way would cost" has the comparison.

@@ -400,8 +400,9 @@ review; each with its lines there):
 
 ### 14. One of everything — in code
 
-One instance, one zone, one disk, **no backups** ([durability.md](durability.md));
-a deploy restarts the relay and drops every session and room; Caddy's reload
+One instance, one zone, one disk, **no backups** until the bucket is there
+([operations.md](operations.md#the-backups)); a deploy that changes the relay
+restarts it and drops every session and room; Caddy's reload
 cuts every socket after 10 s. The disk (estimate): the package mirror twice
 over, its staging copy kept beside it, about 2.5 GB; the pad store up to 4 GiB
 with its WAL; journald's default 10%; logs small. Daily EBS snapshots are

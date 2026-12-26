@@ -106,7 +106,8 @@ files from Cloudflare's cache, backups to R2. Caddy's side — visitors counted
 by `CF-Connecting-IP`, believed from loopback only — is built and changes
 nothing until a tunnel runs. Waiting on the maintainer: the Cloudflare
 account and moving the domain's DNS; then the certificate route once the
-ports close, and whether R2 or B2 holds the backups first.
+ports close. The backups, built for R2 on 26 December, wait for
+none of it.
 
 ### A ceiling on what the box can send, and so on the bill
 
@@ -118,9 +119,9 @@ many addresses have many allowances, and neither reads of pads nor what the
 egress tunnels bring from PyPI is limited in bytes. The account's credits are
 what an attacker would be spending, and when they are gone it closes. What
 would bound it is outside the box, and the maintainer's to choose:
-- **A budget alarm** in AWS on the credits left, or a CloudWatch alarm on the
-  instance's `NetworkOut`, which mails within minutes where billing data lags
-  by hours. The second can stop the instance. Free, or nearly.
+- **An alarm on what the box sends**, which mails within the hour where billing
+  data lags by hours. Written on 26 December, `deploy/aws-alarms.sh`, and not
+  run: 5 GB in an hour, where the busiest of the two weeks before was 1.9. Free.
 - **A CDN in front** ([Cloudflare](#cloudflare-in-front-of-the-box), above):
   the packages come from its cache and stop costing anything at all.
 - **A daily count of bytes per address** in the relay and the egress server.
@@ -367,7 +368,7 @@ across terminals would need a single confined parent that spawns every shell.
 
 ### git in the pad
 
-Asked for on 30 October. **Built on 25 December**, on the branch `pad-runtime`:
+Asked for on 30 October. **Live since 25 December**:
 git 2.51.2 from source, 2 MB, fetched when a line first names it. Commits,
 branches, merges, rebases, stashes, hooks and clones between folders work, `git
 log` pages, and a message is written in `nano`. It needs the pad's own runtime
@@ -431,11 +432,6 @@ mended from the pad is, in the runtime and bash built here
 a pipe that now and then does not end. To report upstream, with the rest that
 folder's patches mend.
 
-**`git` works and needs `--no-pager`.** `git log` alone spawns a pager that
-does not exist and exits 79 with no output, which is indistinguishable from a
-commit that never happened and was reported that way here before being
-diagnosed. Shipping git means setting `GIT_PAGER=cat` in `shell.ts`.
-
 **Fetched the first time they are used, since 12 October:** C (`clang`, with
 `gcc` and `cc` as names for it), C++ (`clang++`, `g++` and `c++`, a package
 of our own since 18 October), `node`, `npm`
@@ -444,7 +440,7 @@ a package of our own — none on a visit, each when a line names it or Run is
 pressed on a file it runs. See
 [dev/pad.md](dev/pad.md#languages-on-first-use). **Not offered at all:** `gcc`
 itself, which does not exist for this sandbox. `make`, `git`, `vim`, `less` and
-`perl` come the same way on the branch `pad-runtime`
+`perl` come the same way since 25 December
 ([git in the pad](#git-in-the-pad)).
 
 ---
@@ -560,21 +556,13 @@ directories — since 23 December in the order that keeps a page being loaded
 whole: its scripts, then the page, then what is gone — it records the commit
 as deployed before that check; and there is no release swap and no rollback.
 
-**A deploy cuts whoever is opening a large pad, and the page does not try
-again** (17 November). `deploy.sh` restarts the relay on every deploy — one
-of scripts and documents alone too, as `796106b` was — and the restart drops
-a pad read in flight. The page's open has no second try: `store.read` fails
-with "can't reach the server right now — check your connection" (`request`,
-`pad/src/store.ts`), `open()` in `app.ts` says it and stops, though the relay
-is back in seconds; a save, by contrast, is tried again. Met on production
-that day at about 16:27 IST, on a pad of one 47.7 MB file — 49.5 MB to read,
-12 s from the office — which is how long an open can sit across a restart.
-Two fixes, neither started: the open tried again after a dropped connection,
-as saves are; and the relay finishing the reads it has begun before it goes
-(axum's graceful shutdown; it has none), or `deploy.sh` leaving the relay
-alone when its binary and unit have not changed.
+A deploy that does cut somebody off in the middle of opening a pad is no longer
+the end of it: since 26 December the page asks again until the relay is back
+(`readToOpen` in `app.ts`), and a deploy whose relay, unit and limits are what
+they were leaves the relay running, so a change to the pages ends nobody's
+session.
 
-Found the same week and not started either, each written where it belongs:
+Found in November and not started, each written where it belongs:
 the suggestion model's 17 MB holding up a typist's other traffic
 ([performance.md](dev/performance.md), "What the scorecard found"); an office
 behind one address meeting `MAX_OPEN_PER_IP = 8`
@@ -608,26 +596,27 @@ minors behind in both pages, with no advisory of its own; and Caddy's
 `go.mod` has not been audited, because Caddy has not served since 14
 November — before going back to it, it should be.
 
-### Being told the sites are down, loudly and at once
+### Being told that something is wrong
 
-Since 10 December a scheduled run on GitHub asks every five minutes and
-opens an issue, which is a mail ([dev/operations.md](dev/operations.md),
-"When the sites are down"). That is what could be built with what the
-project already has. It is not what was asked for in full:
+Built on 26 December ([dev/operations.md](dev/operations.md#being-told)): the
+box looks at itself and the sites every minute and tells healthchecks.io. The
+monitor on GitHub, all there was from 10 December, had run every six hours where
+it was asked to every five minutes. Left, each the maintainer's:
 
-- **It does not phone.** A call or a text at three in the morning is an
-  uptime service's business — Better Stack, UptimeRobot, Pingdom — and
-  each wants an account in the maintainer's name and a number to ring.
-  Pointed at `https://ajar.rishwanth.dev/healthz?deep=1`, expecting
-  `ready`, every minute, any of them does it in five minutes of setting
-  up. Or inside AWS: a Route 53 health check, a CloudWatch alarm and an
-  SNS topic that texts — a few rupees a month, and resources in the
-  account, which are not made without being asked for.
-- **It is late and may miss.** GitHub runs schedules when it has room.
-- **It watches from outside only.** A disk filling, the relay's memory at
-  its limit, a certificate that will not renew for a reason the days do
-  not show: none of these is seen until it is an outage. The box mails
-  nobody.
+- **The account at healthchecks.io, and its two addresses on the box.** Until
+  then the box looks and tells nobody.
+- **`deploy/aws-alarms.sh <address>`**, for a mail when the box sends far more
+  than it ever has, or AWS finds it unwell. Free; it makes a topic and two
+  alarms, so it is not run without being asked for.
+- **It mails; it does not phone.** A call wants a paid plan there, or another
+  service.
+
+### The runtime is 2.8 MB more to download
+
+Measured on 26 December: the engine and bash built here make what the page
+fetches for a first Run 18.8 MB, from 16.0, and that Run takes 7.3 s from the
+button on the lab's `cable`, from 6.4. The editor is as quick as it was. The
+engine has not been looked at for size.
 
 ### What a program still cannot do with a pad
 
@@ -719,12 +708,6 @@ things** ([networking.md](dev/networking.md#a-small-browser)):
 The first two need the SDK to carry them. The third is a day's work if a
 server that answers its preflight differently from its request ever turns up.
 
-**A server killed at Ctrl-C holds its port for about 17 seconds.** That
-happens when the interrupt lands mid-`accept()` and the process dies without
-closing its socket. The SDK goes on listing the port, and starting the server
-again in that time is "Address in use". Servers that poll, Flask and
-`http.server` among them, close cleanly. Measured once, on 16 October.
-
 Measured in full in [dev/networking.md](dev/networking.md), including the
 undocumented COEP header the preview origin needs and the three wrong answers
 it took to get there.
@@ -736,11 +719,13 @@ it took to get there.
 Built on 4 October — [dev/accounts.md](dev/accounts.md#as-built). What is
 still open in it:
 
-- **Nothing is backed up** (audit B08). Accounts, pads and blobs live on one
-  volume.
-  The options and the proposal — Litestream and the blobs to Backblaze B2, a
-  second nightly copy elsewhere, an alarm and a weekly restore test, the key
-  kept apart — are in [durability](dev/durability.md).
+- **Nothing is backed up yet** (audit B08). The backups are built, since 26
+  December, to Cloudflare R2, tried each day, and on hold since the 27th: R2
+  asks for a card. What is left is setting them up
+  ([dev/operations.md](dev/operations.md#the-backups), "Setting them up", seven
+  steps, the maintainer's). Until then everything lives on one volume. Left
+  after that: a second copy with somebody else
+  ([durability](dev/durability.md#what-is-left)).
 - **Google and GitHub are two accounts** for one person until linking is built.
 - **No takedown tooling.** Taking a pad down for abuse, or banning an account,
   means editing the database by hand. `/admin` shows the biggest pads and the

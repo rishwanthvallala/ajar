@@ -207,6 +207,9 @@ socket and frees the port at once. And the preview's route is one per port:
 `App.togglePreview` used to keep the first for good, so a server restarted on
 another port previewed the one that had gone. Since 16 October every port has
 a route of its own — see [the preview as a small browser](#a-small-browser).
+Since 25 December the engine is our own, a wait in `accept()` or `recv()` hears
+Ctrl-C and `kill`, and the port is free again at once
+(`preview-check.mjs` starts one three times over on a port).
 
 **A malformed response is refused, correctly.** The second error,
 `guest HTTP request failed: invalid internal data`, was a `Content-Length: 11`

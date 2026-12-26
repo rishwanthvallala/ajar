@@ -46,7 +46,9 @@ build, and so off the box: anyone could open them there, and make pads.
 
 ### Deploying from CI
 
-Since 16 October a run of `.github/workflows/ci.yml` that passes on `main`
+Since 16 October a run of `.github/workflows/ci.yml` that passes on `main` —
+every job, but for a Mac's that GitHub never gave a machine to, which is named in
+a warning (`scripts/ci-gate.py`, 26 December) —
 deploys, with `deploy.sh`, from a GitHub runner: the same script as from a
 laptop, so nothing differs in what ships, and nothing stops it when a lid
 shuts. `deploy/from-ci.sh` is what the job runs. GitHub keeps no secret: the
@@ -347,8 +349,8 @@ they are kept in the accounts database.
 
 ### What is on disk
 
-**None of this is backed up yet** — the options, what each costs and the plan
-are in [durability](durability.md).
+Copied to Cloudflare R2 as it changes, once the bucket's key is on the box:
+[the backups](#the-backups).
 
 `/var/lib/ajar/usage.db` (SQLite, WAL) holds the usage counts the admin page
 shows — counts only, nobody's; losing it loses the history and nothing else.
@@ -357,9 +359,9 @@ See [accounts](accounts.md#as-built), "Usage, counted as it happens".
 `/var/lib/ajar/accounts.db` (SQLite, WAL) holds users, sessions, pads and
 links, and `/var/lib/ajar/accounts.key` beside it seals link codes so the
 dashboard can show a link again. **The two together are every edit link**;
-either alone is not. Neither is backed up yet — Litestream to Backblaze B2 is
-the proposal (see [durability](durability.md)), and the key must never go with
-it.
+either alone is not. [The backups](#the-backups) take the database and never
+the key: what copies the one cannot read the other. Keep the key once, by
+hand, in a password manager.
 Losing the key costs only the dashboard's copies of existing links: owners
 reset them and share again. The relay makes a new key when there is none, and
 says so in the journal, as an error, when there were links sealed with the old.
@@ -869,15 +871,140 @@ Two things that were not obvious:
 commit id from the first runtime commit onward is different, so a plain `git
 pull` will try to merge the two histories together.
 
+## Being told
+
+Since 26 December the box looks at itself and at the sites every minute
+(`ajar-watch.timer`, `deploy/watch/watch.sh`) and tells
+[healthchecks.io](https://healthchecks.io), which mails when it is told that
+something is wrong — or is told nothing for a few minutes, which is how a box
+that has gone altogether is heard of. Two checks there, so that a slow trouble
+does not hide an outage:
+
+| | What it says |
+|---|---|
+| `sites` | what `scripts/sites-up.sh` asks, by the sites' public names: the relay's deep health, the pages, the API, the preview, the egress server, each certificate's days |
+| `box` | a service that is not running, or died and was started again; the disk's space or inodes 85% used; a service holding 85% of the memory it may; under 7% of the machine's memory left |
+
+**It tells nobody until its two addresses are on the box.** Once, by hand: an
+account at healthchecks.io (free, twenty checks), two checks in it, *ajar sites*
+and *ajar box*, each with a period of 1 minute and a grace of 5, and then
+
+```sh
+ssh ajar-relay 'sudo nano /etc/ajar/watch.env'          # the two ping addresses
+ssh ajar-relay 'sudo systemctl start ajar-watch'        # tells them now; both turn green
+```
+
+Whoever has an address can say that all is well, so they are kept as the other
+secrets are: root's to read, never in the repository, never touched by a
+deploy, which says each time if one is missing. The free plan mails and does not
+phone; it can also tell Telegram, Slack or a push service, set there. What is
+sent is the lines in the table: no pad, no person. `deploy/watch/check.sh`, in
+the gate, holds it to noticing each.
+
+`deploy/aws-alarms.sh <address>`, run once by hand, adds two from AWS's side:
+over 5 GB sent in an hour, and AWS's own checks of the box failing.
+
+## The backups
+
+Built on 26 December, in `deploy/backup/`; why it is so, and what it costs, is in
+[durability](durability.md#as-built-26-december). Everything in
+`/var/lib/ajar` but the sealing key goes to a bucket at Cloudflare R2:
+
+| | What | How often | How long it is kept |
+|---|---|---|---|
+| `ajar-litestream.service` | `accounts.db` and `pads/store.db`, by Litestream (`litestream.yml`) | ten seconds after a change | any moment of the last 30 days |
+| `ajar-backup.timer` | the pads' files, `pads/blobs/`, each once and again every four weeks while it is in use; the usage counts, once a day | every minute | five weeks at least after it is deleted here |
+| `ajar-backup-test.timer` | brings both databases back into a scratch folder, checks them, looks for every file they name, and reads twenty of them | 21:30 UTC | |
+
+So at worst the last ten seconds are lost, and of a file being typed in the last
+minute. **A lock on the bucket refuses to delete or replace any of it for 28
+days, whoever asks**: not the box's key, nor somebody who has taken the box. Only
+the Cloudflare account can lift it.
+
+Whether all is well goes to healthchecks.io every minute, a third check beside
+[the other two](#being-told): files or databases not copied for ten minutes, a
+test that failed, no test for two days, or the bucket past 8 of its 10 free GB.
+
+### Setting them up
+
+Once, by hand. **Until it is done nothing is copied**, and every deploy says so.
+On hold since 27 December, for the card that step 2 asks for.
+
+1. What people are told, first: `git apply deploy/backup/privacy.patch`, with the
+   day it takes effect put right, and a deploy. /privacy says nothing of copies at
+   Cloudflare until then, there being none.
+2. At [dash.cloudflare.com](https://dash.cloudflare.com), **R2 object storage**,
+   and turn it on: it asks for a card, and the free 10 GB, a million writes and
+   ten million reads a month are more than this can use as it is.
+3. Under **Manage API tokens**, a token with **Admin Read & Write**, for a day.
+   Then, from any clone of this repository:
+
+   ```sh
+   deploy/backup/setup-r2.sh <account id>      # asks for the token's value; makes the bucket, its lock and its lifecycle
+   ```
+
+   and delete that token.
+4. A second token, **Object Read & Write**, for the bucket `ajar-backups` alone,
+   that does not expire. It shows an access key id and a secret, once.
+5. At healthchecks.io a check, *ajar backups*, period 1 minute, grace 15.
+6. On the box, after a deploy has made the file:
+
+   ```sh
+   ssh ajar-relay
+   sudo nano /etc/ajar/backup.env        # the endpoint, the bucket, the id, the secret, the check's address
+   sudo systemctl restart ajar-litestream ajar-backup      # the first copy: everything there is
+   sudo systemctl start ajar-backup-test && sudo journalctl -u ajar-backup-test -n 3 -o cat
+   ```
+
+   The last says how many pads and files can be restored.
+7. `/var/lib/ajar/accounts.key`, `/etc/ajar/relay.env` and `/etc/ajar/backup.env`
+   into a password manager. A restore on a new machine needs the last, and none
+   of the three is in any backup.
+
+### Bringing it back
+
+**Onto a new machine, or an empty disk.** Deploy to it first, which installs
+everything (`--bootstrap` the first time), and put the three files of step 7 in
+their places. Then, on it:
+
+```sh
+sudo systemctl stop ajar-relay ajar-litestream ajar-backup.timer
+sudo mv /var/lib/ajar /var/lib/ajar.before && sudo install -d -m 700 -o ajar -g ajar /var/lib/ajar
+sudo systemd-run --pipe --wait -p User=ajar -p EnvironmentFile=/etc/ajar/backup.env -p StateDirectory=ajar-backup \
+  -E AJAR_DATA=/var/lib/ajar -E LITESTREAM_SOCKET=/none /usr/local/lib/ajar/backup.py restore /var/lib/ajar
+sudo install -m 600 -o ajar -g ajar /var/lib/ajar.before/accounts.key /var/lib/ajar/     # or from the password manager
+sudo systemctl start ajar-relay ajar-litestream ajar-backup.timer
+```
+
+It checks each file against its name as it comes, and names any whose last
+minute had not been copied: that file is as its newest version was, or, never
+copied, not there. The backups go on from it into the same bucket. The old
+machine's `ajar-litestream` must be stopped first — two writing to one bucket
+spoil each other's.
+
+**As it was at a moment**, after a mistake: the same with `--at
+2026-12-26T09:30:00Z` at the end, any second of the last 30 days. To get one pad
+back and leave the rest, restore into another empty folder the user `ajar` can
+write, start a second relay on it (`--bind 127.0.0.1:8790 --pad-dir … --accounts-db
+…`), and take the files from `/api/pad/<name>/files/`.
+
+`counts.json`, beside what comes back, is the usage counts' last copy; the relay
+starts new ones, and nothing reads that file.
+
+`deploy/backup/check.sh` does all of this with the real relay and Litestream
+against a stand-in for R2, in the gate, in under a minute.
+
 ## When the sites are down
 
-`.github/workflows/monitor.yml` asks from outside every five minutes
+`.github/workflows/monitor.yml` asks from outside too, when GitHub starts it
 (`scripts/sites-up.sh`: the relay's deep health, both pages, the pad's API,
 the preview's page, the egress server, and each certificate's days) and opens
 an issue, "The sites are down", when something is wrong three times in a
 minute — which is a mail to the repository's owner. It adds to that issue
-while it lasts and closes it when everything answers. It is late by up to a
-quarter of an hour, and it does not phone ([open-points.md](../open-points.md)).
+while it lasts and closes it when everything answers. It is asked for every five
+minutes and is given a run about every six hours — 53 from 11 to 26 December,
+two of them eighteen hours apart — so it is the second to hear, after
+[the box's own watch](#being-told).
 
 Everything is asked at once, so a box that answers nothing at all is said
 within two minutes. Until 23 December it was asked in turn, which took twelve
