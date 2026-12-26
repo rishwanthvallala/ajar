@@ -609,6 +609,61 @@ for url in AJAR_WATCH_SITES_URL AJAR_WATCH_BOX_URL; do
 done
 WATCH
 
+# ------------------------------------------------------------- the backups
+
+# Everything people have made here, copied to Cloudflare R2 as it changes
+# (deploy/backup/; docs/dev/operations.md, "The backups"). The bucket and its
+# key are put on the box once, by hand; until then nothing is copied, which is
+# said here each time.
+case "$TARGET" in
+    aarch64-*) LITESTREAM_BIN=$(deploy/backup/fetch-litestream.sh arm64) ;;
+    x86_64-*) LITESTREAM_BIN=$(deploy/backup/fetch-litestream.sh x86_64) ;;
+    *) echo "  no litestream for $TARGET" >&2; exit 1 ;;
+esac
+ssh "$HOST" "mkdir -p /tmp/ajar-backup"
+rsync -a --checksum --compare-dest=/usr/local/bin/ -e "ssh ${SSH_LIMITS[*]}" "$LITESTREAM_BIN" "$HOST:/tmp/ajar-backup/"
+scp -q deploy/backup/{backup.py,litestream.yml} deploy/backup/ajar-*.service deploy/backup/ajar-*.timer "$HOST:/tmp/ajar-backup/"
+ssh "$HOST" "$SUDO bash -euo pipefail -s" <<'BACKUP'
+copies_with() { sha256sum /usr/local/bin/litestream /usr/local/lib/ajar/litestream.yml /etc/systemd/system/ajar-litestream.service 2>/dev/null || true; }
+before=$(copies_with)
+cd /tmp/ajar-backup
+mkdir -p /usr/local/lib/ajar /etc/ajar
+# Not sent when the box has the same one. Put in place by a rename: the one
+# before may be running.
+if [ -f litestream ]; then
+    install -m 755 litestream /usr/local/bin/litestream.new
+    mv /usr/local/bin/litestream.new /usr/local/bin/litestream
+fi
+install -m 755 backup.py /usr/local/lib/ajar/
+install -m 644 litestream.yml /usr/local/lib/ajar/
+install -m 644 ajar-*.service ajar-*.timer /etc/systemd/system/
+cd /
+rm -rf /tmp/ajar-backup
+if [ ! -f /etc/ajar/backup.env ]; then
+    umask 077
+    printf '%s\n' \
+        '# The backups (docs/dev/operations.md, "The backups"): the R2 bucket, the key' \
+        '# that may write to it and nothing else, and the address at healthchecks.io.' \
+        '# Then: systemctl restart ajar-litestream ajar-backup' \
+        '# AJAR_BACKUP_ENDPOINT=https://ACCOUNT_ID.r2.cloudflarestorage.com' \
+        '# AJAR_BACKUP_BUCKET=ajar-backups' \
+        '# AJAR_BACKUP_KEY_ID=' '# AJAR_BACKUP_SECRET=' \
+        '# AJAR_WATCH_BACKUP_URL=https://hc-ping.com/' \
+        > /etc/ajar/backup.env
+fi
+systemctl daemon-reload
+systemctl enable --quiet ajar-litestream
+systemctl enable --quiet --now ajar-backup.timer ajar-backup-test.timer
+if ! grep -q '^AJAR_BACKUP_SECRET=.' /etc/ajar/backup.env; then
+    echo '  NOTHING IS BACKED UP: the bucket and its key are not in /etc/ajar/backup.env (operations.md, "The backups")'
+elif [ "$before" != "$(copies_with)" ] || ! systemctl is-active --quiet ajar-litestream; then
+    systemctl restart ajar-litestream
+fi
+if ! grep -q '^AJAR_WATCH_BACKUP_URL=https' /etc/ajar/backup.env; then
+    echo '  nobody is told if the backups stop: AJAR_WATCH_BACKUP_URL is not in /etc/ajar/backup.env'
+fi
+BACKUP
+
 # ---------------------------------------------------------------- check
 
 say "checking"

@@ -1,0 +1,54 @@
+# The accounts and the pads' database, copied to Cloudflare R2 as they change:
+# litestream.yml says how. docs/dev/operations.md, "The backups".
+[Unit]
+Description=ajar's databases, copied as they change
+Documentation=https://github.com/rishwanthvallala/ajar/blob/main/docs/dev/operations.md
+# The relay makes the databases, and brings their tables up to date.
+After=network-online.target ajar-relay.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+# The bucket and its key: root's to read, on the box alone. Without them this
+# does not start, and says nothing of it: the deploy does.
+EnvironmentFile=-/etc/ajar/backup.env
+Environment=AJAR_DATA=/var/lib/ajar LITESTREAM_SOCKET=/run/ajar-litestream/litestream.sock
+ExecCondition=/bin/sh -c 'test -n "$AJAR_BACKUP_SECRET"'
+User=ajar
+Group=ajar
+ExecStart=/usr/local/bin/litestream replicate -config /usr/local/lib/ajar/litestream.yml
+RuntimeDirectory=ajar-litestream
+RuntimeDirectoryMode=0700
+Restart=always
+RestartSec=10s
+# It keeps its place beside each database, and writes to them: SQLite's log is
+# its to begin again.
+ReadWritePaths=/var/lib/ajar
+# Never the key that opens the links in accounts.db: with a copy of that, it is
+# every edit link there is (docs/dev/durability.md).
+InaccessiblePaths=-/var/lib/ajar/accounts.key -/etc/ajar
+MemoryMax=256M
+TasksMax=128
+
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -90,6 +90,15 @@ part_ajar() {
   echo "── build for the smoke tests ─────────────────────────"
   cargo build --quiet
 
+  # The real relay and the real Litestream, which is Linux's: on a Mac in
+  # podman, with the relay a deploy built there. CI's Mac has neither.
+  echo "── what is backed up can be brought back ─────────────"
+  if [ "$(uname)" = Linux ] || { [ -f target/container/release/ajar-relay ] && podman info >/dev/null 2>&1; }; then
+    deploy/backup/check.sh
+  else
+    skipped="${skipped:+$skipped, and }the backups, which need Linux or podman"
+  fi
+
   echo "── smoke: the spine ──────────────────────────────────"
   node scripts/smoke.mjs
 

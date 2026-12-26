@@ -1,0 +1,47 @@
+# The two databases, copied to the bucket as they change (ajar-litestream.service;
+# docs/dev/operations.md, "The backups"). Each number here is an amount of R2's
+# free million writes a month, or of how much is lost: measured on 26 December
+# 2026 and written down in docs/dev/durability.md, "As built".
+#
+# Not usage.db: the key a day's hashes are made with is deleted when the day is
+# over, which /privacy promises. backup.py copies its counts.
+
+socket:
+  enabled: true
+  path: ${LITESTREAM_SOCKET}
+  permissions: 0600
+
+# What is kept: any moment of the last 30 days. Litestream deletes what is
+# older, and the bucket's lock refuses it anything under 28 days old.
+snapshot:
+  interval: 24h
+  retention: 720h
+# A list of the bucket is billed as a write, and level 1 lists it at each turn.
+levels:
+  - interval: 1m
+  - interval: 10m
+  - interval: 1h
+l0-retention-check-interval: 1h
+
+dbs:
+  - path: ${AJAR_DATA}/accounts.db
+    # An object for each time it looks and finds something new, whatever
+    # sync-interval says: at the second it comes with, 2.7 million a month.
+    monitor-interval: 10s
+    replica: &r2
+      type: s3
+      endpoint: ${AJAR_BACKUP_ENDPOINT}
+      bucket: ${AJAR_BACKUP_BUCKET}
+      path: db/accounts
+      region: auto
+      force-path-style: true
+      sign-payload: true
+      concurrency: 2
+      access-key-id: ${AJAR_BACKUP_KEY_ID}
+      secret-access-key: ${AJAR_BACKUP_SECRET}
+      sync-interval: 1s
+  - path: ${AJAR_DATA}/pads/store.db
+    monitor-interval: 10s
+    replica:
+      <<: *r2
+      path: db/store

@@ -1,0 +1,10 @@
+[Unit]
+Description=ajar's backups tried, once a day
+
+[Timer]
+# Three in the morning in India, and at the next start when that was missed.
+OnCalendar=*-*-* 21:30:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

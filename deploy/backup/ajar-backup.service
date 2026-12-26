@@ -1,0 +1,47 @@
+# The pads' files that are new, to Cloudflare R2, and whether all of the backups
+# are well, to healthchecks.io: backup.py. ajar-backup.timer starts it.
+[Unit]
+Description=ajar's files, copied
+Documentation=https://github.com/rishwanthvallala/ajar/blob/main/docs/dev/operations.md
+After=network-online.target ajar-litestream.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# The bucket and its key: root's to read, on the box alone. Without them this
+# does not start, and says nothing of it: the deploy does.
+EnvironmentFile=-/etc/ajar/backup.env
+Environment=AJAR_DATA=/var/lib/ajar LITESTREAM_SOCKET=/run/ajar-litestream/litestream.sock
+ExecCondition=/bin/sh -c 'test -n "$AJAR_BACKUP_SECRET"'
+User=ajar
+Group=ajar
+ExecStart=/usr/local/lib/ajar/backup.py copy
+StateDirectory=ajar-backup
+StateDirectoryMode=0700
+# Never the key that opens the links in accounts.db: with a copy of that, it is
+# every edit link there is (docs/dev/durability.md).
+InaccessiblePaths=-/var/lib/ajar/accounts.key -/etc/ajar
+# The first run sends everything there is; systemd starts no second meanwhile.
+TimeoutStartSec=6h
+MemoryMax=256M
+TasksMax=64
+Nice=10
+
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+UMask=0077
