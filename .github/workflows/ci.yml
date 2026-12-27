@@ -210,6 +210,16 @@ jobs:
           key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - run: npx playwright install --with-deps chromium
         working-directory: web
+      # The packages as visitors get them, from what the last deploy kept.
+      # Without them python and the shell's tools come from Wasmer's servers,
+      # which no visitor's do, and these checks fail for how those are doing:
+      # so did the version that was live (27 December). With none kept, they
+      # still come from there.
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: pad/public/packages
+          key: pad-packages-none-is-this
+          restore-keys: pad-packages-
       - run: scripts/ci-annotate.sh "pad" ./scripts/check.sh web pad
         env:
           CI_LIMIT: 40m
