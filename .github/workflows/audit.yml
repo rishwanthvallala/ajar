@@ -1,0 +1,22 @@
+name: audit
+
+# What is locked, asked weekly of the published advisories (scripts/audit.mjs).
+# One can be published any day against something that has not changed here in
+# months. A run that fails is a mail to the maintainer, and says which package;
+# docs/dev/dependencies.md has what to do. One that is known and stays goes
+# under KNOWN in the script, with why, and is not said again.
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: scripts/ci-annotate.sh "an advisory against something locked here" node scripts/audit.mjs

@@ -50,7 +50,9 @@ script under `KNOWN`, with why it stays. Four are:
 It is not in the gate. It needs the network, and an advisory published
 tomorrow says nothing about the commit being checked today: a red CI run
 for it would stop a deploy that has nothing to do with it. Run it before
-and after an update, and when a CVE is in the news.
+and after an update, and when a CVE is in the news. Since 27 December
+`.github/workflows/audit.yml` asks each Monday, apart from the gate: a run that
+fails is a mail, and stops nothing.
 
 **Is what the dependency files promise still true?** `scripts/check-deps.mjs`
 is in the gate (`check.sh web`), needs no network, and holds three things
