@@ -21,5 +21,8 @@
     "test:editor-layout": "node --test scripts/editor-layout.test.mjs scripts/socket.test.mjs",
     "test:editor-recovery": "node --test scripts/editor-recovery.test.cjs",
     "test:ui": "npm run build && node scripts/test-ui.cjs"
+  },
+  "devDependencies": {
+    "playwright": "^1.62.1"
   }
 }

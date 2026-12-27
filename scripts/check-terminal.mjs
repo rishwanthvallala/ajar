@@ -24,7 +24,7 @@ import { createRequire } from "node:module";
 
 import { fail, finish, linkOf, ok, Procs, sleep, waitForHealth } from "./lib/wire.mjs";
 
-const { chromium } = createRequire(new URL("../web/package.json", import.meta.url))("playwright");
+const { chromium } = createRequire(import.meta.url)("playwright");
 import { marked } from "../pad/scripts/check-mark.mjs";
 
 const PORT = 8835;
