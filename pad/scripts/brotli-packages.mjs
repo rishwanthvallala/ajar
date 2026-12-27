@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // A brotli copy beside every package in the mirror, for nginx's
-// `brotli_static` to send in place of the file (deploy/nginx/sites.conf).
+// `brotli_static` to send in place of the file (deploy/nginx/sites.conf), and
+// the gzip one where it is missing.
 //
 //   node pad/scripts/brotli-packages.mjs [dir]      # default pad/public/packages
 //
@@ -16,57 +17,65 @@
 // and the copies are made from the mirror, not fetched. fetch-packages.mjs
 // drops what its manifest does not name, these among them; the next deploy
 // makes them again.
+//
+// What is built here and fetched by its hash (runtime/built.mjs) comes with no
+// copies. Only files with a gzip copy were done, so from 25 to 27 December
+// bash, git and eight more went out as they are: 2.4 MB more on every first Run.
 import { createReadStream, createWriteStream, existsSync, realpathSync } from "node:fs";
 import { readdir, rename, rm, stat } from "node:fs/promises";
 import { cpus } from "node:os";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { constants, createBrotliCompress } from "node:zlib";
+import { constants, createBrotliCompress, createGzip } from "node:zlib";
 
 const DIR = process.argv[2] ?? fileURLToPath(new URL("../public/packages/", import.meta.url));
 const dir = DIR.endsWith("/") ? DIR : `${DIR}/`;
 
-/** `file.br` beside `file`, written whole or not at all. */
-export async function brotliCopy(file) {
-  const out = `${file}.br`;
-  if (existsSync(out)) return false;
-  const size = (await stat(file)).size;
+const COPIES = {
+  ".gz": () => createGzip({ level: 9 }),
+  ".br": (size) =>
+    createBrotliCompress({
+      params: {
+        [constants.BROTLI_PARAM_QUALITY]: 11,
+        [constants.BROTLI_PARAM_LGWIN]: 24,
+        [constants.BROTLI_PARAM_SIZE_HINT]: size,
+      },
+    }),
+};
+
+/** `file.br` or `file.gz` beside `file`, written whole or not at all. */
+async function copy(file, ext) {
+  const out = `${file}${ext}`;
+  if (existsSync(out)) return;
   const tmp = `${out}.${process.pid}.tmp`;
   try {
-    await pipeline(
-      createReadStream(file),
-      createBrotliCompress({
-        params: {
-          [constants.BROTLI_PARAM_QUALITY]: 11,
-          [constants.BROTLI_PARAM_LGWIN]: 24,
-          [constants.BROTLI_PARAM_SIZE_HINT]: size,
-        },
-      }),
-      createWriteStream(tmp),
-    );
+    await pipeline(createReadStream(file), COPIES[ext]((await stat(file)).size), createWriteStream(tmp));
     await rename(tmp, out);
   } catch (e) {
     await rm(tmp, { force: true });
     throw e;
   }
-  return true;
 }
 
-/** Every file in `dir` that has a gzip copy — the ones worth sending compressed — given a brotli one too. */
+/** Every package, and whatever else in `where` was given a gzip copy as worth it, given both. */
 export async function brotliAll(where = dir) {
-  const names = await readdir(where);
-  const todo = names.filter((n) => names.includes(`${n}.gz`) && !names.includes(`${n}.br`));
+  const names = new Set(await readdir(where));
+  const lacking = [...names].filter(
+    (n) => (n.endsWith(".webc") || names.has(`${n}.gz`)) && Object.keys(COPIES).some((ext) => !names.has(n + ext)),
+  );
+  // The largest first, or it is left to be done alone at the end.
+  const sizes = new Map(await Promise.all(lacking.map(async (n) => [n, (await stat(where + n)).size])));
+  const todo = lacking.sort((a, b) => sizes.get(b) - sizes.get(a));
   let made = 0;
   let next = 0;
   const work = async () => {
     while (next < todo.length) {
       const name = todo[next++];
       const started = Date.now();
-      if (await brotliCopy(`${where}${name}`)) {
-        made++;
-        const [raw, br] = await Promise.all([stat(`${where}${name}`), stat(`${where}${name}.br`)]);
-        console.log(`  ${name}: ${(raw.size / 1048576).toFixed(1)} MB → ${(br.size / 1048576).toFixed(1)} MB brotli, ${((Date.now() - started) / 1000).toFixed(0)} s`);
-      }
+      for (const ext of Object.keys(COPIES)) await copy(where + name, ext);
+      made++;
+      const br = (await stat(`${where}${name}.br`)).size;
+      console.log(`  ${name}: ${(sizes.get(name) / 1048576).toFixed(1)} MB → ${(br / 1048576).toFixed(1)} MB brotli, ${((Date.now() - started) / 1000).toFixed(0)} s`);
     }
   };
   await Promise.all(Array.from({ length: Math.max(1, Math.min(cpus().length, 8)) }, work));
@@ -77,5 +86,5 @@ export async function brotliAll(where = dir) {
 // the two differ, and this did nothing and said nothing.
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const made = await brotliAll();
-  console.log(made ? `  ${made} brotli copies made` : "  every package has its brotli copy");
+  console.log(made ? `  ${made} packages given their compressed copies` : "  every package has its compressed copies");
 }
