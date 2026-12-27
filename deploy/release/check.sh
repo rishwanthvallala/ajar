@@ -36,8 +36,7 @@ run() { bash ./release.sh "$@" > "$box/said" 2>&1; }
 run back && bad "went back to nothing" || ok "with none kept it says so, and changes nothing"
 release one 1; run well; one=$(all)
 run keep two; release two 2
-[ "$(stat -f %i "$ROOT/srv/ajar/pad/packages/python.webc" 2>/dev/null || stat -c %i "$ROOT/srv/ajar/pad/packages/python.webc")" = \
-  "$(stat -f %i "$ROOT/srv/ajar-before/srv/ajar/pad/packages/python.webc" 2>/dev/null || stat -c %i "$ROOT/srv/ajar-before/srv/ajar/pad/packages/python.webc")" ] \
+[ "$ROOT/srv/ajar/pad/packages/python.webc" -ef "$ROOT/srv/ajar-before/srv/ajar/pad/packages/python.webc" ] \
     && ok "what both have is on the disk once" || bad "a package both have is there twice"
 # The second is found wanting, so a third over it does not lose the first.
 run keep three; release three 3
