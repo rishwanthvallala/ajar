@@ -674,16 +674,15 @@ docker build -t ajar-relay .
 ```
 
 The image is the relay and the guest's page, for a relay of one's own;
-production does not run it (`deploy.sh` copies a binary). Nothing in CI
-builds it either — only that each `COPY` has its source and, since 23
-December, that each file the relay has built into it is copied — and by 19
-November it neither built on arm64 nor started anywhere
-([open-points.md](../open-points.md), "Closed on 19 November"). It did not
-build again from 9 December to the 23rd, for want of the guide for programs.
+production does not run it (`deploy.sh` copies a binary). By 19 November it
+neither built on arm64 nor started anywhere, and from 9 December to the 23rd it
+did not build, and nothing said so
+([open-points.md](../open-points.md), "Closed on 19 November"). Since 27 December
+`.github/workflows/image.yml` builds it, starts it and asks it for its pages and a
+pad whenever what it is made of changes; `scripts/image-check.sh` does the same
+here, with docker or podman.
 What the build is sent leaves out this machine's own `node_modules`, `dist`,
-packages and any relay's data (`.dockerignore`). After a
-change to what the page is built from, or to the relay's flags, build it
-and ask it for `/healthz`: `podman run -p 127.0.0.1:8899:8787 ajar-relay`.
+packages and any relay's data (`.dockerignore`).
 It keeps everything under `/var/lib/ajar`, its one volume, and serves no
 suggestion model, so its page shows no Suggest.
 
@@ -808,6 +807,30 @@ ssh ajar-relay 'sudo journalctl -u ajar-relay --since "10 min ago" -o cat'
 
 `app-check.mjs` against the live site leaves one pad behind under a minted
 name. It is an ordinary pad and expires like one.
+
+## Going back
+
+```sh
+./deploy/deploy.sh ajar-relay --back
+```
+
+puts the release before this one back and asks every site whether it answers.
+Nothing is built and nothing but the script goes over, so it is seconds. Each
+deploy since 27 December keeps what it is about to replace, in `/srv/ajar-before` —
+the pages and packages, the relay with its unit and limits, the egress server,
+nginx's settings (`deploy/release/release.sh`) — provided that one's own checks had
+passed: a deploy cut off half way, or found wanting, is never what is gone back
+to. What both releases have is on the disk once.
+
+- **The databases stay as they are.** A relay that has changed their tables has
+  changed them for good; whether the one before can read them is to be known before
+  going back over such a change (`migrate` in `accounts.rs`).
+- **`main` still has what was wrong**, and the next push that passes deploys it
+  again. Revert it, or push nothing until it is mended.
+- The watcher and the backups' scripts are not taken back: they serve nobody.
+
+`deploy/release/check.sh`, in the gate, does it in a folder with two releases.
+**It has not been done on the box.**
 
 ## Verifying a protocol change, both ways
 

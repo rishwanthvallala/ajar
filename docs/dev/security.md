@@ -1016,8 +1016,9 @@ the code.
   relay whose every pad request was failing. It still does — it is
   liveness — and `/healthz?deep=1` asks both databases for a row of the
   tables every request reads, `ready` or 503 with why. The deploy waits for
-  that one. *Still open:* the rest of B12 — the deploy rsyncs into the live
-  asset directories rather than swapping a release in, and has no rollback.
+  that one. The deploy rsyncs into the live asset directories rather than
+  swapping a release in; since 27 December the release before is kept beside it, and
+  `deploy.sh ajar-relay --back` serves it again (operations.md, "Going back").
   Since 23 December it does so in an order that a page being loaded survives:
   the scripts first, then the pages that name them, then what is gone.
 - **A save that was answered outlasts a power cut** (B07). The store's

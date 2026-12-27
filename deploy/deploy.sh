@@ -13,6 +13,9 @@
 # pad/scripts/runtime/built.json names, for a push that names them to be
 # deployed by CI: nothing that is served changes.
 #
+# `--back` serves the release before this one again, which each deploy keeps on
+# the box (deploy/release/release.sh): seconds, and nothing is built.
+#
 # First time on a fresh box, run `./deploy/deploy.sh <host> --bootstrap` to
 # create the relay's user and folders first, with Caddy, for going back to; the
 # rest of the deploy installs nginx, the units and everything else.
@@ -25,7 +28,7 @@ HOST="${1:-}"
 MODE="${2:-}"
 TARGET="${AJAR_TARGET:-aarch64-unknown-linux-gnu}"
 DOMAIN="${AJAR_DOMAIN:-ajar.rishwanth.dev}"
-[ -n "$HOST" ] || { echo "usage: $0 user@host [--bootstrap | --config-only | --runtime]" >&2; exit 1; }
+[ -n "$HOST" ] || { echo "usage: $0 user@host [--bootstrap | --config-only | --runtime | --back]" >&2; exit 1; }
 
 # How long a connection to the box may say nothing, for every ssh, scp and
 # rsync below. ssh has no limit of its own on either: on 22 December the tunnel
@@ -150,6 +153,13 @@ if [ "$MODE" = "--config-only" ]; then
         say "caddy is up to date"
     fi
     exit 0
+fi
+
+if [ "$MODE" = "--back" ]; then
+    say "going back to the release before"
+    ssh "$HOST" "$SUDO bash -s back" < deploy/release/release.sh
+    AJAR_SITE="https://$DOMAIN" TRIES=3 WAIT=5 CERT_DAYS=0 scripts/sites-up.sh
+    exit
 fi
 
 # The pad's engine, bash and programs, where a build of them has made new ones
@@ -367,6 +377,10 @@ fi
 # --------------------------------------------------------------- deploy
 
 say "shipping to $HOST"
+commit=$(git rev-parse HEAD)
+[ -z "$(git status --porcelain --untracked-files=no)" ] || commit="$commit-dirty"
+# What is served now, kept before any of it is changed.
+ssh "$HOST" "$SUDO bash -s keep $commit" < deploy/release/release.sh
 # The unit every time, not only on a bootstrap. It carries the flags the binary
 # is invoked with, so a release that needs a new one starts against the old
 # arguments and fails — which is how this deploy took the relay down: a binary
@@ -532,8 +546,6 @@ fi
 SWAP
 # Which commit is running, for a deploy from CI to measure itself against
 # (deploy/from-ci.sh). -dirty when the tree had changes git does not have.
-commit=$(git rev-parse HEAD)
-[ -z "$(git status --porcelain --untracked-files=no)" ] || commit="$commit-dirty"
 ssh "$HOST" "echo $commit | $SUDO tee /srv/ajar/deployed >/dev/null"
 
 # --------------------------------------------------------------- web config
@@ -679,13 +691,18 @@ for i in $(seq 1 20); do
         # And everything else a visitor needs, on all three sites: a header or
         # a route broken on one of the others was a deploy that ended green.
         # A certificate near its end is the monitor's to say, not a deploy's.
-        AJAR_SITE="https://$DOMAIN" TRIES=3 WAIT=5 CERT_DAYS=0 scripts/sites-up.sh || exit 1
+        AJAR_SITE="https://$DOMAIN" TRIES=3 WAIT=5 CERT_DAYS=0 scripts/sites-up.sh || {
+            echo "  the release before is on the box: ./deploy/deploy.sh $HOST --back" >&2
+            exit 1
+        }
+        ssh "$HOST" "$SUDO bash -s well" < deploy/release/release.sh
         printf '\n  share something at it:\n      ajar ~/some/project --relay https://%s\n\n' "$DOMAIN"
         exit 0
     fi
     sleep 1
 done
 
+echo "  the release before is on the box: ./deploy/deploy.sh $HOST --back" >&2
 echo "  healthz?deep=1 never returned 200 (last: ${code:-none}): $(curl -s -m 10 "https://$DOMAIN/healthz?deep=1" || true)" >&2
 ssh "$HOST" "$SUDO systemctl status ajar-relay --no-pager -l | tail -20" \
     | sed -E 's/([0-9]{1,3}\.){3}[0-9]{1,3}|([0-9a-f]{0,4}:){3,}[0-9a-f]{0,4}/(address)/g' >&2

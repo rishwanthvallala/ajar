@@ -56,6 +56,9 @@ part_web() {
   echo "── the box's watcher notices what it is for ──────────"
   deploy/watch/check.sh
 
+  echo "── a deploy can be taken back ────────────────────────"
+  deploy/release/check.sh
+
   # Deleting a workspace and forgetting the Dockerfile is a build that only
   # breaks at release time. This is the cheap half of `docker build`.
   echo "── dockerfile: every COPY source exists ──────────────"
