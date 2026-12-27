@@ -220,13 +220,6 @@ twelve image pulls that take two — with every check in the run passing. If
 a hang recurs the job fails at its limit and is run again from the Actions
 tab.
 
-**A pad page threw "Atomics.wait cannot be called in this context", once.**
-On 7 October, on the macOS runner (CI run 37622394950), the second editor
-`accounts-check` opens on a pad raised it as a page error; Linux passed the
-same commit and the rerun failed elsewhere. `Atomics.wait` on the main thread
-is the Wasmer SDK's, so the suspect is its start-up racing the page's first
-use of the runtime. Not reproduced locally.
-
 ### Still unbounded or unexplained
 
 From the 22-finding review merged as PR #3 — the findings are in
@@ -244,25 +237,20 @@ It is the same with python saving no modules (4 of 12) and in the version
 before that day's changes (3 of 6), so it is not in the pad's code. On the
 maintainer's Mac, not loaded like that, it was not seen.
 
-One of them was, on 24 December, after it had stopped CI's `pad` job (run
-51360231868): `awk '{print $1}' many.txt | head -1`, on the 100,000 lines of
-`check.ts`. Run over and over in headless Chromium on that Mac, the version
-then in production and the one about to replace it side by side, it did not end
-6 times in about 840 and 5 in about 760, so a loop shows it in about a minute.
-The line it prints was right each time, and Ctrl-C ended the shell with it.
-`cat`, `grep`, `sed` and `sort` on the same file always ended, and so did `awk`
-on a short one: so this one wants our own `awk`
-(`pad/scripts/build-awk.mjs`) with much left to write when `head` has closed
-the pipe. How it takes that is the first thing to look at, and is not known.
+Two causes were found on 27 December, in an engine not yet live as this is
+written, and either may be all of it
+([the runtime's README](../pad/scripts/runtime/README.md#what-they-change)). A key
+pressed as a program prints could kill the shell without a word; and a tab ran out
+of room for programs after some hundreds of them, on 24 December "the shell has
+exited" after 600 commands, or the whole page frozen. With both mended, `awk
+'{print $1}' many.txt | head -1`, which had not ended 11 times in 1,600, ended
+6,089 times of 6,089 in six pads at once on the maintainer's Mac. Left: the same
+in the loaded Linux containers above, where it was seen without either sign.
 
-Two other causes that looked the same are closed, both in
+Two others that looked the same were closed before, both in
 [pad.md](dev/pad.md): two pythons saving the same module ("Two pythons at
 once"), and bash's stderr, unread until it was full. Next for this one: a
 reproduction outside the pad against the Wasmer SDK, to report upstream.
-
-**A pad's shell exits after some 600 commands in a row.** Seen on 24 December
-in the measurement above, in both versions: the terminal says "the shell has
-exited". Not looked into.
 
 **CI's `pad` job stopped for its whole hour on 02243d6 (22 December), and where
 is not known**: a job that GitHub cancels leaves no annotation. Since then
@@ -549,12 +537,11 @@ free space for that reason.
 
 ### Deploys
 
-A deploy, from a laptop or from CI, waits for `/healthz?deep=1` since 18
-October (`c060908`): the relay answering, and both its databases. The rest of
-the audit's B12 is open: `deploy.sh` rsyncs straight into the live
-directories — since 23 December in the order that keeps a page being loaded
-whole: its scripts, then the page, then what is gone — it records the commit
-as deployed before that check; and there is no release swap and no rollback.
+A deploy waits for `/healthz?deep=1` and asks every site, keeps the release
+before it, and can be taken back in seconds since 27 December
+([dev/operations.md](dev/operations.md#going-back)). It still rsyncs into the live
+directories, in the order that keeps a page being loaded whole. **Going back has not
+been tried on the box**: a minute of the maintainer's, on a quiet day.
 
 A deploy that does cut somebody off in the middle of opening a pad is no longer
 the end of it: since 26 December the page asks again until the relay is back
@@ -574,7 +561,7 @@ part of a first Run.
 The repository now says what every crate and npm package in production is
 and whether one has a published flaw (`scripts/audit.mjs`). It cannot say
 that of the box's own system — Node, nginx, OpenSSL, the kernel — and an
-agent may not look. Three things are open, each the maintainer's
+agent may not look. Two things are open, each the maintainer's
 ([dependencies.md](dev/dependencies.md#the-boxs-own-packages) has the one
 command that answers the first two):
 
@@ -585,11 +572,9 @@ command that answers the first two):
   installed by `deploy.sh`, or `pro attach`, or both.
 - **Whether updates are applied, and whether a reboot is owed** for a
   kernel that has been updated on disk and not in memory.
-- **Nothing asks on a schedule.** `audit.mjs` is run by hand. A weekly
-  workflow that runs it and fails is twenty lines, and would mail the
-  maintainer when an advisory lands on something locked; not written,
-  because a red run every time somebody publishes an advisory is a thing
-  to want before having.
+
+`audit.mjs` is asked each Monday since 27 December (`.github/workflows/audit.yml`),
+and an advisory against something locked is a failed run, which is a mail.
 
 Smaller, and also open: Monaco is two
 minors behind in both pages, with no advisory of its own; and Caddy's
@@ -611,12 +596,14 @@ it was asked to every five minutes. Left, each the maintainer's:
 - **It mails; it does not phone.** A call wants a paid plan there, or another
   service.
 
-### The runtime is 2.8 MB more to download
+### The engine has not been looked at for size
 
-Measured on 26 December: the engine and bash built here make what the page
-fetches for a first Run 18.8 MB, from 16.0, and that Run takes 7.3 s from the
-button on the lab's `cable`, from 6.4. The editor is as quick as it was. The
-engine has not been looked at for size.
+On 26 December a first Run fetched 18.8 MB, from 16.0 before the engine and bash
+built here, and took 7.3 s from the button on the lab's `cable`, from 6.4. All but
+0.2 MB of that was a mistake: bash and the process tools went out uncompressed,
+as did git, vim and the rest when first named. The next deploy sends them as they
+should be (`brotli-packages.mjs`, 27 December); the time has not been measured since. The
+engine is 1.2 MB of it, and nobody has tried to make it smaller.
 
 ### What a program still cannot do with a pad
 
@@ -637,29 +624,6 @@ waiting on the maintainer's word rather than on work:
 - **Take or give a whole pad in one request as a zip.** Many files go in
   as one JSON request and come out as one; a zip either way is the relay
   learning to read and write zips, which today only the page does.
-
-### Nothing builds the container image but a person
-
-The Dockerfile had not made a relay that starts since accounts (mid
-October), and nothing said so: the gate checks only that each `COPY` has
-its source, and since 23 December that what the relay has built in is copied
-([dev/operations.md](dev/operations.md), "Releasing"). It builds
-and runs again as of 23 December, tried by hand in podman on an arm64 Mac.
-A CI job that builds it and asks the container for `/healthz` is what would
-have caught all three of what was wrong; it is a few minutes a run, mostly
-the relay's release build, and not written.
-
-### `playwright` is declared in the wrong workspace
-
-`web/package.json` declares it and nothing in `web/` uses it; the root
-`scripts/` use it while declaring nothing, and work only because npm workspaces
-hoist. `pad/` declares and uses its own.
-
-Left alone deliberately, while fixing it meant regenerating
-`package-lock.json` by hand, which on a mac strips every platform binary out
-of it. Since 28 November `scripts/relock.mjs` does that safely
-([dev/dependencies.md](dev/dependencies.md#changing-what-the-lockfile-holds)),
-so it is now only a thing nobody has needed.
 
 ### The pad's network
 
@@ -682,10 +646,6 @@ with `PIP_PROGRESS_BAR=off` `pip install requests` finishes in about 6 s —
 - **S3** needs a CORS rule on each bucket, which most do not have. Only a
   relay, or a helper on the visitor's own machine, would reach the rest.
 - **A streamed reply arrives whole**, as every reply through the page does.
-- **`pip install … | tail` did not finish** in ten minutes, twice, where the
-  same install unpiped took seconds. Seen while building this; cause not
-  looked for.
-
 
 **Nothing limits the bytes.** Connections, open tunnels, new tunnels and what
 one may have the box hold are all bounded — 32 per tunnel, 8 open per address,

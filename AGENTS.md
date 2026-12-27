@@ -172,7 +172,7 @@ version, and what 28 November's update found, is in
 [dependencies.md](docs/dev/dependencies.md).
 
 ```sh
-node scripts/audit.mjs                # the four lockfiles against OSV.dev's advisories; needs the network, not in the gate
+node scripts/audit.mjs                # the four lockfiles against OSV.dev's advisories; needs the network, not in the gate; each Monday in audit.yml
 node scripts/audit.mjs --fresh        # and what, new since HEAD, was published under a week ago
 node scripts/relock.mjs update --before=<a week ago> <package>     # any npm command that changes package-lock.json
 node scripts/check-deps.mjs           # after `npm run build`; in the gate
@@ -216,6 +216,8 @@ node pad/scripts/keep-check.mjs                       # undo, deletes, failed sa
 node pad/scripts/complete-check.mjs                   # skips without the model in pad/public/packages
 (cd pad && VITE_PREVIEW_ORIGIN=http://127.0.0.1:5251 npx vite build && node scripts/preview-check.mjs)   # then build:pad again
 node scripts/test-ui.cjs                              # needs `npm run build`
+deploy/release/check.sh                               # a deploy can be taken back (`deploy.sh ajar-relay --back`); seconds
+scripts/image-check.sh                                # the container image builds, starts and serves; docker or podman, minutes; image.yml, not the gate
 deploy/backup/check.sh                                # what is backed up can be brought back: the real relay and Litestream, a stand-in for R2
 node scripts/check-egress.mjs                         # deploy/wisp-server.mjs, and what one tunnel can do to it; needs no build
 node scripts/smoke-files.mjs                          # the agent's file operations for a guest, on the wire; needs `cargo build`
