@@ -39,7 +39,8 @@ const OWN_HOST = "https://packages.ajar.invalid/";
 const read = new Map();
 function json(path) {
   if (!read.has(path)) {
-    const reading = fetch(path).then((r) => {
+    const reading = soon(async (signal) => {
+      const r = await fetch(path, { signal });
       if (!r.ok && r.status !== 404) throw new Error(`HTTP ${r.status}`);
       return r.ok ? r.json() : {};
     });
@@ -146,6 +147,80 @@ self.addEventListener("message", (event) => {
   }
 });
 
+// So long with nothing arriving is a connection that has died without saying so,
+// as a laptop's does between networks. The runtime waits for its packages with
+// no limit, and nothing at the terminal ends that wait, ctrl-c included.
+const STALLED = 15_000;
+const TRIES = 4;
+
+/** What `ask` promises, given up on, and its request with it, if nothing comes. */
+async function soon(ask, stop = new AbortController()) {
+  let timer;
+  const late = new Promise((_, no) => {
+    timer = setTimeout(() => {
+      no(new Error("nothing arrived"));
+      stop.abort();
+    }, STALLED);
+  });
+  try {
+    return await Promise.race([ask(stop.signal), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * A file's bytes, asked for again where they stop coming, and gone on with from
+ * there. From the start, over the wire: what is counted here is the file, and
+ * what is sent is compressed. After some tries with nothing new it is an error,
+ * which the runtime says and the next command starts it from.
+ */
+function unstalled(file, res, event) {
+  let reader = res.body.getReader();
+  let given = 0, seen = 0, tries = 0;
+  let over;
+  // A worker with nothing to answer is stopped, and the file with it.
+  event.waitUntil(new Promise((done) => (over = done)));
+  return new ReadableStream({
+    async pull(out) {
+      for (;;) {
+        try {
+          reader ??= await soon(async (signal) => {
+            const again = await fetch(file, { signal });
+            if (!again.ok) throw new Error(`HTTP ${again.status}`);
+            return again.body.getReader();
+          });
+          const { done, value } = await soon(() => reader.read());
+          if (done) {
+            over();
+            return out.close();
+          }
+          const from = given - seen;
+          seen += value.length;
+          if (seen <= given) continue;
+          given = seen;
+          tries = 0;
+          return out.enqueue(from > 0 ? value.subarray(from) : value);
+        } catch (e) {
+          reader?.cancel().catch(() => {});
+          reader = null;
+          seen = 0;
+          if (++tries > TRIES) {
+            over();
+            return out.error(e);
+          }
+          // A connection refused is refused at once.
+          await new Promise((r) => setTimeout(r, 500 * tries));
+        }
+      }
+    },
+    cancel(why) {
+      over();
+      return reader?.cancel(why);
+    },
+  });
+}
+
 self.addEventListener("fetch", (event) => {
   const url = event.request.url;
   if (url === REGISTRY && event.request.method === "POST") {
@@ -158,7 +233,7 @@ self.addEventListener("fetch", (event) => {
     (async () => {
       const local = (await map())[url] ?? (await ours()).files?.[url];
       if (!local) return fetch(event.request);
-      const res = await fetch(local).catch(() => null);
+      const res = await soon((signal) => fetch(local, { signal })).catch(() => null);
       // A mirror that 404s, or cannot be reached, must not break the app —
       // fall back to the origin it was mirroring rather than failing the
       // request.
@@ -179,7 +254,7 @@ self.addEventListener("fetch", (event) => {
       const headers = new Headers(res.headers);
       headers.delete("content-encoding");
       headers.delete("content-length");
-      return new Response(res.body, {
+      return new Response(unstalled(local, res, event), {
         status: res.status,
         statusText: res.statusText,
         headers,
