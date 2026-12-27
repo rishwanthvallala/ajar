@@ -92,6 +92,47 @@ function between(from: string, to: string): Edit {
   return { at: head, remove: from.length - head - tail, insert: to.slice(head, to.length - tail) };
 }
 
+/** How much of `result` is not in `text`, and of `text` not in it. */
+function apart(text: string, result: string): number {
+  const edit = carryOver(text, result, text);
+  return edit ? edit.remove + edit.insert.length : 0;
+}
+
+/** The longest text looked at for having been read across a write: what a program reads in one go. */
+const READ_AT_ONCE = 32 * 1024;
+
+/**
+ * Of the texts a command may have read, in the order they were written, the
+ * one its result differs from least — the latest of equals.
+ *
+ * It may have read two. A program reads until there is no more, so the file is
+ * read once for its text and again for its end, and the page writes a file
+ * where it lies: a keystroke longer between those two reads, its last
+ * character was read twice. `sed -i` then left a line end nobody typed, which
+ * went in as its change, in the middle of a teammate's word (CI, 21 October
+ * and 27 December). So what such a reading gives is looked at too. Not where it
+ * is all the command did, which is what adding that text to the file looks like.
+ */
+export function closest(written: readonly string[], result: string): string | undefined {
+  let best: string | undefined;
+  let size = Infinity;
+  for (const text of written) {
+    const n = apart(text, result);
+    if (n <= size) [best, size] = [text, n];
+  }
+  if (!size || result.length > READ_AT_ONCE) return best;
+  const bytes = written.map((text) => new TextEncoder().encode(text));
+  for (let i = 0; i < written.length; i++) {
+    for (let j = i + 1; j < Math.min(written.length, i + 9); j++) {
+      if (bytes[j]!.length <= bytes[i]!.length) continue;
+      const text = written[i]! + new TextDecoder().decode(bytes[j]!.subarray(bytes[i]!.length));
+      const n = apart(text, result);
+      if (n && n < size) [best, size] = [text, n];
+    }
+  }
+  return best;
+}
+
 // ------------------------------------------------------------------- merge
 
 /**

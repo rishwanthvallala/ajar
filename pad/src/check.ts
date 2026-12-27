@@ -7,7 +7,7 @@
 import { parsePadLink } from "./access";
 import { interpreterFor, mirrorPackages, Runtime, SPARE_MBPS, spareConnection } from "./runtime";
 import { DelimitedState, tokenizeLine } from "@ajar/workspace-ui/delimited-tokens";
-import { applied, carryOver, merge, putBack } from "./carry";
+import { applied, carryOver, closest, merge, putBack } from "./carry";
 import type * as Monaco from "monaco-editor";
 import { asEditorHolds, cssString, DocSession, eolOf, onlyEol, participantId, replaceText, seedId, utf8Of } from "./editing";
 import { LIB } from "./commands";
@@ -450,6 +450,17 @@ async function main() {
     is(back["mine.py"], "theirs\none\ntwo\nmine\n", "one changed here goes back onto the pad as it is now, theirs kept");
     is(back["gone.py"], null, "one deleted here is deleted");
     is(back["new.py"], "fresh\n", "and one the pad never had goes in whole");
+  }
+
+  // A command read the file across one of the page's writes: its text, and
+  // then, where that had ended, the last character of a longer one.
+  {
+    const one = "x = 1\ny = 2abcdefg\n", two = "x = 1\ny = 2abcdefgh\n", live = "x = 1\ny = 2abcdefghijklmnop\n";
+    const after = (result: string) => applied(live, carryOver(closest([one, two], result)!, result, live));
+    is(after("x = 42\ny = 2abcdefg\n\n"), "x = 42\ny = 2abcdefghijklmnop\n", "a file read as it was written to again: the command's change, and no line end nobody typed");
+    is(after("x = 42\ny = 2abcdefg\n"), "x = 42\ny = 2abcdefghijklmnop\n", "and one read whole, its change alone");
+    is(closest([one, two], `${one}\n`), one, "but a command that added a line to the file added it");
+    is(closest(["é\n", "éa\n"], "É\n\n"), "é\n\n", "counted in bytes, as a program reads");
   }
 
   // Emoji are two UTF-16 units, and two from one block share the first. Changed

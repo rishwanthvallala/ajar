@@ -11,7 +11,7 @@ import type { SandboxOptions } from "@wasmer/sdk";
 import { defineEditorThemes, editorTheme, languageFor, nameKeyboardButton, onThemeChange, registerDelimited } from "@ajar/workspace-ui";
 
 import { acceptCode, type Access, account, AccountError, codeFor, forgetCode, OPEN, restorePreviousCode, size } from "./access";
-import { applied, carryOver, type Edit, putBack } from "./carry";
+import { applied, carryOver, closest, type Edit, putBack } from "./carry";
 import { Suggestions } from "./complete";
 import { ProjectSearch } from "@ajar/workspace-ui/search";
 import { replaced, type ReplacementFile, type ReplacementPlan, type SearchMatch } from "@ajar/workspace-ui/search-match";
@@ -301,21 +301,6 @@ function terminalTheme(): { background: string; foreground: string } {
     background: style.getPropertyValue("--surface").trim(),
     foreground: style.getPropertyValue("--ink-2").trim(),
   };
-}
-
-/** Of the texts a command may have read, the one its result differs from least — the latest of equals. */
-function closest(candidates: readonly string[], result: string): string | undefined {
-  let best: string | undefined;
-  let size = Infinity;
-  for (const text of candidates) {
-    const edit = carryOver(text, result, text);
-    const n = edit ? edit.remove + edit.insert.length : 0;
-    if (n <= size) {
-      size = n;
-      best = text;
-    }
-  }
-  return best;
 }
 
 interface PadEditorView {
