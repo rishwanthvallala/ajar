@@ -20,10 +20,10 @@ source_at() {
 # edits <name>: how that checkout differs from its source, as a patch. Of the
 # SDK only its Rust: engine.sh changes the rest of it for each build.
 edits() {
-  local within=.
-  [ "$1" != sdk ] || within=rust
-  git -C "$WORK/$1" add -AN "$within"
-  git -C "$WORK/$1" diff --no-ext-diff --no-color -- "$within"
+  local within=(.)
+  [ "$1" != sdk ] || within=(rust js/bindgen)
+  git -C "$WORK/$1" add -AN "${within[@]}"
+  git -C "$WORK/$1" diff --no-ext-diff --no-color -- "${within[@]}"
 }
 
 # patched <name> <repo> <commit> <patch>: that source, with the patch here in

@@ -39,12 +39,21 @@ P
 
 podman volume create ajar-rt-cargo >/dev/null 2>&1 || true
 podman volume create ajar-rt-target >/dev/null 2>&1 || true
-podman run --rm -v "$WORK/sdk":/src -v "$WORK/wasmer":/wasmer \
+podman run --rm -v "$WORK/sdk":/src -v "$WORK/wasmer":/wasmer -v "$HERE/std.patch":/std.patch:ro \
   -v ajar-rt-cargo:/cargo -v ajar-rt-target:/target \
   -e CARGO_HOME=/cargo -e RUSTUP_HOME=/cargo/rustup -e CARGO_TARGET_DIR=/target -e BINDGEN="$BINDGEN" \
   -w /src "$RUST_IMAGE" bash -ec '
   export PATH=/cargo/bin:/usr/local/cargo/bin:$PATH
   [ -d /cargo/rustup/toolchains ] || rustup toolchain install nightly --profile minimal --component rust-src --target wasm32-unknown-unknown --no-self-update
+  # Rust keeps what it built of its own library whatever is changed there, so
+  # that is dropped when the patch is another.
+  futex=$(find /cargo/rustup/toolchains/nightly* -path "*/library/std/src/sys/sync/futex/wasm.rs")
+  [ -e "$futex.before" ] || cp "$futex" "$futex.before"
+  patch -s -o /tmp/futex.rs "$futex.before" /std.patch
+  if ! cmp -s /tmp/futex.rs "$futex"; then
+    cp /tmp/futex.rs "$futex"
+    rm -rf /target/wasm32-unknown-unknown/release/build/std
+  fi
   [ -x /cargo/bin/wasm-bindgen ] || cargo +nightly install wasm-bindgen-cli --version "$BINDGEN" --locked
   apt-get update -qq; apt-get install -y -qq nodejs npm >/dev/null
   cd js
@@ -52,6 +61,7 @@ podman run --rm -v "$WORK/sdk":/src -v "$WORK/wasmer":/wasmer \
   mkdir -p /src/target
   [ -e /src/target/wasm32-unknown-unknown ] || ln -s /target/wasm32-unknown-unknown /src/target/wasm32-unknown-unknown
   node scripts/build-wasm.mjs'
+node "$HERE/waits.mjs" "$WORK/sdk/js/pkg/wasmer_sdk_js_bg.wasm"
 rm -rf "$WORK/engine"
 cp -R "$WORK/sdk/js/pkg" "$WORK/engine"
 ls -l "$WORK/engine"

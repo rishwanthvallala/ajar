@@ -1,3 +1,27 @@
+diff --git a/lib/api/src/backend/js/entities/memory/mod.rs b/lib/api/src/backend/js/entities/memory/mod.rs
+index df4bfc8..697da16 100644
+--- a/lib/api/src/backend/js/entities/memory/mod.rs
++++ b/lib/api/src/backend/js/entities/memory/mod.rs
+@@ -107,7 +107,18 @@ impl Memory {
+             js_sys::Reflect::set(&descriptor, &"shared".into(), &ty.shared.into()).unwrap();
+         }
+ 
+-        let js_memory = js_sys::WebAssembly::Memory::new(&descriptor).map_err(|e| {
++        let mut refused = 0;
++        let made = loop {
++            match js_sys::WebAssembly::Memory::new(&descriptor) {
++                Ok(memory) => break Ok(memory),
++                // There may be room when others have let go of what they are done with
++                Err(_) if ty.shared && crate::js::utils::room::none() && crate::js::utils::room::again(refused) => {
++                    refused += 1;
++                }
++                Err(e) => break Err(e),
++            }
++        };
++        let js_memory = made.map_err(|e| {
+             let error_message = if let Some(s) = e.as_string() {
+                 s
+             } else if let Some(obj) = e.dyn_ref::<js_sys::Object>() {
 diff --git a/lib/api/src/backend/js/error.rs b/lib/api/src/backend/js/error.rs
 index 6bf6b2a..abef59a 100644
 --- a/lib/api/src/backend/js/error.rs
@@ -56,6 +80,116 @@ index 09525ad..1f81e4d 100644
  pub use entities::*;
 +pub use error::let_exception_through;
  pub use utils::*;
+diff --git a/lib/api/src/backend/js/utils/mod.rs b/lib/api/src/backend/js/utils/mod.rs
+index 2457b67..e3a7b61 100644
+--- a/lib/api/src/backend/js/utils/mod.rs
++++ b/lib/api/src/backend/js/utils/mod.rs
+@@ -1,9 +1,11 @@
+ pub(crate) mod convert;
+ pub(crate) mod js_handle;
++pub(crate) mod room;
+ pub(crate) mod shared_handle;
+ 
+ pub use convert::*;
+ pub use js_handle::*;
++pub use room::{ask_for_room, on_memory_refused};
+ pub use shared_handle::{
+     collect_shared_objects, export_shared_objects, import_shared_objects,
+     prepare_shared_object_message, receive_shared_object_message, shared_object_stats,
+diff --git a/lib/api/src/backend/js/utils/room.rs b/lib/api/src/backend/js/utils/room.rs
+new file mode 100644
+index 0000000..d0ae139
+--- /dev/null
++++ b/lib/api/src/backend/js/utils/room.rs
+@@ -0,0 +1,76 @@
++//! Room for another shared memory.
++//!
++//! A browser sets aside some ten gigabytes of addresses for each shared memory,
++//! however little of it is used, and Chrome has a terabyte of them for a tab: 124
++//! memories, a program each. One that is finished with counts until every thread
++//! that was handed it has collected its garbage, and a thread that only runs
++//! guests makes too little to do so by itself. A tab ran out after some hundreds
++//! of programs that way with a handful running, and could start no more.
++//!
++//! So when a memory is refused, every thread is asked to collect, and it is asked
++//! for again. Not before: a collection takes a thread some milliseconds, and one
++//! every few programs made each a quarter slower to start.
++use js_sys::{Array, Function, Object, Reflect, WebAssembly};
++use std::{
++    cell::Cell,
++    sync::{
++        OnceLock,
++        atomic::{AtomicU32, Ordering},
++    },
++};
++use wasm_bindgen::{JsCast, JsValue};
++
++/// How often everyone has been asked to collect.
++static ASKED: AtomicU32 = AtomicU32::new(0);
++static REFUSED: OnceLock<fn(u32) -> bool> = OnceLock::new();
++
++thread_local! {
++    static ANSWERED: Cell<u32> = const { Cell::new(0) };
++}
++
++/// What to do when the browser refuses a shared memory, told how many times it
++/// has been refused already: `true` is to try again. It runs in the thread that
++/// asked, and may block it where that is allowed.
++pub fn on_memory_refused(ask: fn(u32) -> bool) {
++    let _ = REFUSED.set(ask);
++}
++
++/// Have every thread collect at its next chance, `collect_shared_objects`.
++pub fn ask_for_room() {
++    ASKED.fetch_add(1, Ordering::Relaxed);
++}
++
++/// Whether even the smallest memory is refused. If not, it was the size of the one
++/// asked for, and waiting makes no difference to that.
++pub(crate) fn none() -> bool {
++    let descriptor = Object::new();
++    for (name, value) in [("initial", JsValue::from(1)), ("maximum", JsValue::from(1)), ("shared", JsValue::TRUE)] {
++        let _ = Reflect::set(&descriptor, &name.into(), &value);
++    }
++    WebAssembly::Memory::new(&descriptor).is_err()
++}
++
++/// Whether to ask the browser again for a memory it has refused.
++pub(crate) fn again(times: u32) -> bool {
++    REFUSED.get().is_some_and(|ask| ask(times))
++}
++
++/// Collect, if everyone has been asked to since this thread last did.
++pub(crate) fn tidy() {
++    let asked = ASKED.load(Ordering::Relaxed);
++    if ANSWERED.replace(asked) != asked {
++        collect();
++    }
++}
++
++/// Nothing asks for a collection. V8 makes one, and waits for it, before it
++/// refuses a buffer: and one of four gigabytes it always refuses, where many times
++/// that is turned away before it looks. Another browser gives it or does not, and
++/// collects as it does.
++fn collect() {
++    if let Ok(buffer) = Reflect::get(&js_sys::global(), &"ArrayBuffer".into())
++        && let Some(buffer) = buffer.dyn_ref::<Function>()
++    {
++        let _: Result<JsValue, JsValue> = Reflect::construct(buffer, &Array::of1(&JsValue::from(u32::MAX)));
++    }
++}
+diff --git a/lib/api/src/backend/js/utils/shared_handle.rs b/lib/api/src/backend/js/utils/shared_handle.rs
+index 3f74796..baa79a2 100644
+--- a/lib/api/src/backend/js/utils/shared_handle.rs
++++ b/lib/api/src/backend/js/utils/shared_handle.rs
+@@ -131,6 +131,7 @@ pub fn collect_shared_objects() {
+             entry.remove();
+         }
+     }
++    super::room::tidy();
+ }
+ 
+ /// Export all live local objects for structured cloning within one trusted runtime.
 diff --git a/lib/virtual-fs/src/mem_fs/file.rs b/lib/virtual-fs/src/mem_fs/file.rs
 index d050266..f0cf881 100644
 --- a/lib/virtual-fs/src/mem_fs/file.rs
@@ -2317,7 +2451,7 @@ index 1f67566..bcc025c 100644
              if options.echo {
                  self.write_stdout(&data).await;
 diff --git a/lib/wasix/src/state/env.rs b/lib/wasix/src/state/env.rs
-index 3eec737..2543ebf 100644
+index 3eec737..0001fc5 100644
 --- a/lib/wasix/src/state/env.rs
 +++ b/lib/wasix/src/state/env.rs
 @@ -25,7 +25,7 @@ use std::{
@@ -2538,6 +2672,28 @@ index 3eec737..2543ebf 100644
          } else {
              tracing::trace!("no signal handler");
              Ok(false)
+@@ -1025,6 +1085,21 @@ impl WasiEnv {
+             .map(|i| i.main_module_instance_handles().memory_clone())
+     }
+ 
++    /// How to end this program should it turn out that it cannot be started: with
++    /// why on its stderr, its files closed, or who reads from it would wait for
++    /// ever, and what a shell gives for a command it found and could not run.
++    pub fn if_not_started(&self) -> impl AsyncFnOnce(&str) + use<> {
++        let (thread, state) = (self.thread.clone(), self.state.clone());
++        async move |why: &str| {
++            use virtual_fs::AsyncWriteExt;
++            if let Ok(Some(mut stderr)) = state.stderr() {
++                let _ = stderr.write_all(format!("cannot start: {why}\n").as_bytes()).await;
++            }
++            state.fs.close_all().await;
++            thread.set_status_finished(Ok(ExitCode::from(126)));
++        }
++    }
++
+     /// Get the WASI state
+     pub(crate) fn state(&self) -> &WasiState {
+         &self.state
 diff --git a/lib/wasix/src/state/func_env.rs b/lib/wasix/src/state/func_env.rs
 index 2f85dfb..2b7a2d7 100644
 --- a/lib/wasix/src/state/func_env.rs
@@ -3638,7 +3794,7 @@ index e8a5d75..162373e 100644
          }
      }
 diff --git a/lib/wasix/src/syscalls/wasix/proc_fork.rs b/lib/wasix/src/syscalls/wasix/proc_fork.rs
-index 6760fc8..dd6c0b9 100644
+index 6760fc8..f24b65f 100644
 --- a/lib/wasix/src/syscalls/wasix/proc_fork.rs
 +++ b/lib/wasix/src/syscalls/wasix/proc_fork.rs
 @@ -83,6 +83,10 @@ pub fn proc_fork<M: MemorySize>(
@@ -3663,7 +3819,36 @@ index 6760fc8..dd6c0b9 100644
      // Create the thread that will back this forked process
      let state = env.state.clone();
      let bin_factory = env.bin_factory.clone();
-@@ -198,6 +206,29 @@ pub fn proc_fork<M: MemorySize>(
+@@ -182,7 +190,27 @@ pub fn proc_fork<M: MemorySize>(
+         let memory = instance_handles.memory_clone();
+         let spawn_type = SpawnType::AttachMemory(match memory.copy(&ctx.as_store_ref()) {
+             Ok(shared) => shared,
+-            Err(e) => return OnCalledAction::Trap(Box::new(e)),
++            // No room for another: fork fails, and the parent goes on. A shell says
++            // so and tries again, where this ended it.
++            Err(e) => {
++                warn!("no memory for a forked process: {e}");
++                child_handle.set_status_finished(Ok(Errno::Again.into()));
++                ctx.data().process.lock().children.retain(|child| child.pid() != child_pid);
++                drop(child_env);
++                return match rewind::<M, _>(
++                    ctx,
++                    Some(memory_stack),
++                    rewind_stack,
++                    store_data,
++                    ForkResult {
++                        pid: 0,
++                        ret: Errno::Again,
++                    },
++                ) {
++                    Errno::Success => OnCalledAction::InvokeAgain,
++                    err => OnCalledAction::Trap(Box::new(WasiError::Exit(err.into()))),
++                };
++            }
+         });
+ 
+         // Spawn a new process with this current execution environment
+@@ -198,6 +226,29 @@ pub fn proc_fork<M: MemorySize>(
                  let mut store = props.store;
                  let local_tasks = props.local_tasks;
  

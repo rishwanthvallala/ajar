@@ -468,6 +468,10 @@ export class Shell {
    * set under `set -u`. The terminal then waited for good. Its editor drew the
    * line, which ends in the number of the command, so what it draws after that
    * is the next prompt; and with no sentinel by then, it is asked for.
+   *
+   * A question of the page's own as well as a command: before most lines bash is
+   * asked whether they are whole, in a program of its own, and with no room for
+   * one (`fork: Resource temporarily unavailable`) that was what was given up.
    */
   private noticeAbandoned(): void {
     const { waiting, runs } = this;
@@ -484,7 +488,7 @@ export class Shell {
   /** Bash, back at its prompt, is asked what the line it gave up would have said. */
   private ask(status: string): void {
     const first = ASKED + this.runs * 256;
-    const line = this.ready
+    const line = this.ready && this.typed
       ? `__pad_after ${status} 2>/dev/null || :; printf '\\001${this.token}:%s\\001' $((${first} + __pad_s))`
       : `printf '\\001${this.token}:${first + 130}\\001'`;
     this.proc.stdin!.write(`${line}\n`).catch(() => {});
@@ -854,7 +858,7 @@ export class Shell {
         ? `\x05\x15printf '\\001${this.token}?\\001'; IFS= read -r __pad_l; printf %s "$__pad_l"; ${after}`
         : typed && this.ready
         ? `${set}; history -s "$__pad_c"; __pad_status ${this.status} ${this.status ? "||" : "&&"} eval "$__pad_c" 2>&1; ${after}`
-        : `${set}; eval "$__pad_c" 2>&1; printf '\\001${this.token}:%s\\001' "$?"`;
+        : `${set}; eval "$__pad_c" 2>&1; printf '\\001${this.token}:%s\\001%.0s' "$?" '#${this.runs}'`;
       // Without the newline. The terminal echoes CRLF where this writes LF, so
       // including it meant the two strings never matched and every command
       // after the first foreground job appeared twice.

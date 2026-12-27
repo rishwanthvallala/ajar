@@ -395,6 +395,52 @@ try {
   expect("Run pressed as a command ends runs, whatever was typed under it", await shown("from-run", 30_000), (await rows()).filter(Boolean).slice(-3).join(" | "));
   await idle(); await settle();
   expect("…which is still at the prompt after", (await promptLine()) === "$ ls", await promptLine());
+  await press("Control+c");
+
+  // ---- keys as a program prints ----
+  // Both write to the terminal, and the page may not wait for its turn at the lock:
+  // the shell was dead from then on, about once in twenty of these.
+  await run("clear");
+  await type("for i in $(seq 1 3000); do echo $i; done; echo all-printed"); await press("Enter");
+  await page.evaluate(async () => {
+    const area = document.querySelector("#terminal .xterm-helper-textarea");
+    for (const till = Date.now() + 2500; Date.now() < till; await new Promise((r) => setTimeout(r, 1))) {
+      for (let i = 0; i < 20; i++) {
+        const data = new DataTransfer();
+        data.setData("text/plain", " ");
+        area.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+      }
+    }
+  });
+  await idle(); await press("Control+c"); await settle();
+  await run("clear"); await run("echo still-here");
+  expect("keys pressed as fast as a program prints leave the shell alive", await shown("still-here"), (await rows()).filter(Boolean).slice(-3).join(" | "));
+
+  // ---- a tab with no room for another program ----
+  // Chrome gives a tab some 124 shared memories, one a program, and counts those of
+  // programs that are over until each worker has collected its garbage. The first
+  // refused was the end of the shell: after some hundreds of commands, or a few pads.
+  await run("clear");
+  const taken = await page.evaluate(() => {
+    const kept = (window.__kept = []);
+    try { while (kept.length < 2000) kept.push(new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true })); } catch { /* full */ }
+    return kept.length;
+  });
+  await run("echo one two | cat | tr a-z A-Z");
+  expect(`a pipe runs in a tab whose room is all taken (${taken} held)`, await shown("ONE TWO"), (await rows()).filter(Boolean).slice(-3).join(" | "));
+  await page.evaluate(() => {
+    window.__grab = setInterval(() => { try { for (;;) window.__kept.push(new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true })); } catch { /* full */ } }, 3);
+  });
+  await settle(500);
+  // The page asks bash whether a line with a quote in it is whole, which takes a
+  // program. Past its patience, some thirty seconds of trying again, bash gives up
+  // the whole line, and what tells the page that it is over with it.
+  await type('echo "run anyway"'); await press("Enter");
+  expect("…and with none to be had at all, what needs none still runs", await shown("run anyway", 90_000), (await rows()).filter(Boolean).slice(-3).join(" | "));
+  await page.evaluate(() => { clearInterval(window.__grab); window.__kept.length = 0; });
+  await idle();
+  await run("clear"); await run("echo three | tr a-z A-Z");
+  expect("…and goes on when there is room again", await shown("THREE", 20_000), (await rows()).filter(Boolean).slice(-3).join(" | "));
 } catch (e) {
   fail("the run completed", String(e.message).split("\n")[0]);
 } finally {

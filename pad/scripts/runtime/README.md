@@ -6,7 +6,8 @@ what is in them, and is in git; the files are not, and the pad's build fetches
 them (`built.mjs`) where they were not made. "Changing it", below, is how to.
 
 - `engine.sh` builds `@wasmer/sdk` 0.19.1's wasm, with `engine.patch` in the
-  engine under it and `sdk.patch` in the SDK's own Rust.
+  engine under it, `sdk.patch` in the SDK's own Rust, and `std.patch` in Rust's
+  own library.
 - `bash.sh` builds bash 5.1.16 from wasix-org's source and `bash.patch`, with
   job control, and first the C library it is built with, wasix-libc and
   `libc.patch`.
@@ -131,6 +132,22 @@ Against wasmer `5bd2b7d3`, MIT:
   byte the terminal's record does not use; for an older one it is as it was.
 - **A pipe with several readers wakes them all.** It woke the last to ask, and
   four processes at one lock stopped.
+- **The page's thread never sleeps at a lock.** A browser does not let it, and
+  Rust's locks do: a key pressed as a program printed met one at the terminal's
+  output, trapped ("Atomics.wait cannot be called in this context") with the lock
+  held, and the shell was dead. Seven pads printing with keys held down lost six
+  shells in half a minute. `std.patch` has Rust's own library ask first, and the
+  page goes round until the lock is free (`page_wait.rs`). Cargo does not rebuild
+  that library because it changed, so `engine.sh` makes it, and `waits.mjs` looks
+  in what was built.
+- **A tab does not run out of room for programs.** Chrome sets aside ten gigabytes
+  of addresses for each program's memory and has them for 124 in a tab, and one
+  that is over counts until every worker has collected its garbage, which idle ones
+  hardly do. The first refused ended every program there was, after some hundreds of
+  commands or with a few pads open. Now all collect when one is refused, and it is
+  asked for again (`utils/room.rs`); with truly none to be had, `fork` says "try
+  again", as on Linux, and a program that cannot be started is only that program's
+  failure, exit 126.
 
 ## Known faults
 
@@ -156,8 +173,6 @@ Against wasmer `5bd2b7d3`, MIT:
 - Perl's exit code for a module it cannot find is 44, not 2: it is an error
   number, and WASI has its own.
 - Files have no modes of their own: `chmod` and `umask` do nothing, and any file can be run.
-- Once in some 250 starts, on 24 December, a pad's page said "Atomics.wait
-  cannot be called in this context" as it opened. Not seen again, nor explained.
 - Once, on 25 December, `vim` came back from `fg` in insert mode. Not seen again
   in 80 tries, on a busy machine too, nor explained.
 

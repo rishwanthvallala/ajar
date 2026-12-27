@@ -1,0 +1,15 @@
+--- a/std/src/sys/sync/futex/wasm.rs
++++ b/std/src/sys/sync/futex/wasm.rs
+@@ -26,3 +26,11 @@
+ pub fn futex_wait(futex: &Atomic<u32>, expected: u32, timeout: Option<Duration>) -> bool {
+     let timeout = timeout.and_then(|t| t.as_nanos().try_into().ok()).unwrap_or(-1);
++    // The page's own thread may not sleep: sdk/js/bindgen/src/page_wait.rs.
++    unsafe extern "C" {
++        fn __wasm_page_wait(futex: *const Atomic<u32>, expected: u32, timeout: i64) -> i32;
++    }
++    match unsafe { __wasm_page_wait(futex, expected, timeout) } {
++        -1 => {}
++        waited => return waited < 2,
++    }
+     unsafe {
+         wasm::memory_atomic_wait32(

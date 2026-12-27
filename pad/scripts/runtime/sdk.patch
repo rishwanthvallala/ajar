@@ -1,3 +1,213 @@
+diff --git a/js/bindgen/src/lib.rs b/js/bindgen/src/lib.rs
+index 3c8da6a..180e3ed 100644
+--- a/js/bindgen/src/lib.rs
++++ b/js/bindgen/src/lib.rs
+@@ -15,6 +15,7 @@ mod module_cache;
+ mod node_network;
+ mod package_cache;
+ mod package_progress;
++mod page_wait;
+ mod task_manager;
+ mod tasks;
+ mod worker_utils;
+diff --git a/js/bindgen/src/page_wait.rs b/js/bindgen/src/page_wait.rs
+new file mode 100644
+index 0000000..4b601ff
+--- /dev/null
++++ b/js/bindgen/src/page_wait.rs
+@@ -0,0 +1,52 @@
++//! The page's own thread at a lock that another thread has.
++//!
++//! A browser does not let a page's thread sleep, and Rust's locks sleep: a key
++//! pressed as a program printed met it at the terminal's output, and the trap
++//! ("Atomics.wait cannot be called in this context") left the lock held and the
++//! shell dead. The standard library built with the engine asks here before it
++//! sleeps (`std.patch`), and the page goes round until the lock is let go, which
++//! is microseconds: nobody keeps one while they wait for the page.
++use std::{
++    cell::Cell,
++    sync::atomic::{AtomicU32, Ordering},
++};
++
++use js_sys::{Date, Reflect, global};
++
++/// After this long it is not a lock's wait but a mistake, and the trap says so.
++const LIMIT: f64 = 10_000.0;
++
++thread_local! {
++    static IS_PAGE: Cell<Option<bool>> = const { Cell::new(None) };
++}
++
++fn is_page() -> bool {
++    IS_PAGE.get().unwrap_or_else(|| {
++        let page = Reflect::has(&global(), &"document".into()).unwrap_or(false);
++        IS_PAGE.set(Some(page));
++        page
++    })
++}
++
++/// `memory.atomic.wait32` for the page's thread: 1 when the value is no longer the
++/// one expected, 2 when `timeout` nanoseconds have gone by (negative is for ever),
++/// and -1 for whoever may sleep, or has gone round for too long.
++#[unsafe(no_mangle)]
++extern "C" fn __wasm_page_wait(futex: &AtomicU32, expected: u32, timeout: i64) -> i32 {
++    if !is_page() {
++        return -1;
++    }
++    let limit = if timeout < 0 { LIMIT } else { (timeout as f64 / 1e6).min(LIMIT) };
++    let began = Date::now();
++    loop {
++        for _ in 0..1000 {
++            if futex.load(Ordering::Acquire) != expected {
++                return 1;
++            }
++            std::hint::spin_loop();
++        }
++        if Date::now() - began >= limit {
++            return if timeout < 0 || limit == LIMIT { -1 } else { 2 };
++        }
++    }
++}
+diff --git a/js/bindgen/src/tasks/scheduler.rs b/js/bindgen/src/tasks/scheduler.rs
+index ddd75f1..3ce2a48 100644
+--- a/js/bindgen/src/tasks/scheduler.rs
++++ b/js/bindgen/src/tasks/scheduler.rs
+@@ -303,6 +303,14 @@ impl SchedulerState {
+                 );
+                 Ok(())
+             }
++            SchedulerMessage::MakeRoom => {
++                wasmer::js::ask_for_room();
++                wasmer::js::collect_shared_objects();
++                for worker in &self.idle {
++                    worker.collect_shared_objects()?;
++                }
++                Ok(())
++            }
+             SchedulerMessage::TerminateWasmThread { pid, tid } => {
+                 scheduler_diag(format!("terminate wasm={pid}.{tid}"));
+                 self.terminate_wasm_thread((pid, tid));
+diff --git a/js/bindgen/src/tasks/scheduler_message.rs b/js/bindgen/src/tasks/scheduler_message.rs
+index d014fe4..c5b6f56 100644
+--- a/js/bindgen/src/tasks/scheduler_message.rs
++++ b/js/bindgen/src/tasks/scheduler_message.rs
+@@ -45,6 +45,8 @@ pub(crate) enum SchedulerMessage {
+     WorkerRetired {
+         worker_id: u32,
+     },
++    /// The browser has refused a worker a memory: have everyone let go of theirs.
++    MakeRoom,
+     /// Terminate the browser worker executing a WASIX thread.
+     TerminateWasmThread {
+         pid: u32,
+@@ -170,7 +172,8 @@ impl SchedulerMessage {
+             SchedulerMessage::WorkerFailed => {
+                 Err(anyhow::anyhow!("worker failures are local to the scheduler").into())
+             }
+-            SchedulerMessage::CapiShare { .. }
++            SchedulerMessage::MakeRoom
++            | SchedulerMessage::CapiShare { .. }
+             | SchedulerMessage::CapiRequest { .. }
+             | SchedulerMessage::CapiDelete { .. } => {
+                 Err(anyhow::anyhow!("C API messages are local to the scheduler").into())
+diff --git a/js/bindgen/src/tasks/task_wasm.rs b/js/bindgen/src/tasks/task_wasm.rs
+index 7b47c9d..3aabd48 100644
+--- a/js/bindgen/src/tasks/task_wasm.rs
++++ b/js/bindgen/src/tasks/task_wasm.rs
+@@ -51,7 +51,8 @@ impl ReadySpawnWasm {
+             }
+             SpawnType::NewLinkerInstanceGroup(data) => (SpawnMemoryTypeOrStore::New, Some(data)),
+         };
+-        let (mut ctx, mut store) = WasiFunctionEnv::new_with_store(
++        let not_started = task.env.if_not_started();
++        let made = WasiFunctionEnv::new_with_store(
+             task.module,
+             task.env,
+             task.globals,
+@@ -60,7 +61,18 @@ impl ReadySpawnWasm {
+             task.call_initialize,
+             instance_group,
+         )
+-        .context("Failed to create WASI context")?;
++        .context("Failed to create WASI context");
++        // A program that cannot be started is that program's failure. Returned from
++        // here, it was the worker's, and that ended every program there was and left
++        // the page waiting for them (`WorkerFailed`).
++        let (mut ctx, mut store) = match made {
++            Ok(made) => made,
++            Err(error) => {
++                tracing::error!(error = &*error, "a program could not be started");
++                not_started(&error.root_cause().to_string()).await;
++                return Ok(());
++            }
++        };
+         if let Some(pre_run) = task.callbacks.pre_run {
+             pre_run(&mut ctx, &mut store).await;
+         }
+diff --git a/js/bindgen/src/tasks/thread_pool.rs b/js/bindgen/src/tasks/thread_pool.rs
+index 1f469b2..cf318e1 100644
+--- a/js/bindgen/src/tasks/thread_pool.rs
++++ b/js/bindgen/src/tasks/thread_pool.rs
+@@ -35,6 +35,7 @@ impl ThreadPool {
+             );
+         }
+ 
++        wasmer::js::on_memory_refused(super::worker_handle::memory_refused);
+         let sender = Scheduler::spawn();
+         ThreadPool {
+             scheduler: sender,
+diff --git a/js/bindgen/src/tasks/worker_handle.rs b/js/bindgen/src/tasks/worker_handle.rs
+index f568ac1..3678cec 100644
+--- a/js/bindgen/src/tasks/worker_handle.rs
++++ b/js/bindgen/src/tasks/worker_handle.rs
+@@ -269,6 +269,10 @@ fn on_message(msg: web_sys::MessageEvent, sender: &Scheduler, worker_id: u32) {
+     if handle_host_rpc(&msg.data()) {
+         return;
+     }
++    if is_make_room(&msg.data()) {
++        let _ = sender.send(SchedulerMessage::MakeRoom);
++        return;
++    }
+ 
+     // Safety: The only way we can receive this message is if it was from the
+     // worker, because we are the ones that spawned the worker, we can trust
+@@ -403,6 +407,36 @@ fn handle_host_rpc(data: &JsValue) -> bool {
+     false
+ }
+ 
++const MAKE_ROOM: &str = "wasmer-make-room";
++
++fn is_make_room(data: &JsValue) -> bool {
++    js_sys::Reflect::get(data, &JsValue::from_str("type"))
++        .ok()
++        .and_then(|value| value.as_string())
++        .as_deref()
++        == Some(MAKE_ROOM)
++}
++
++/// Refused a memory, a worker asks for room and waits for it: a sixtieth of a second,
++/// then twice as long each time, two seconds in all. It is in the middle of a call
++/// and can do nothing else, `fork` above all. The page's own thread may not wait.
++pub(crate) fn memory_refused(times: u32) -> bool {
++    let global = js_sys::global();
++    let Some(scope) = global.dyn_ref::<web_sys::DedicatedWorkerGlobalScope>() else {
++        return false;
++    };
++    if times >= 7 {
++        return false;
++    }
++    let message = js_sys::Object::new();
++    let _ = js_sys::Reflect::set(&message, &JsValue::from_str("type"), &JsValue::from_str(MAKE_ROOM));
++    if scope.post_message(&message).is_err() {
++        return false;
++    }
++    let nobody_wakes = js_sys::Int32Array::new(&js_sys::SharedArrayBuffer::new(4));
++    js_sys::Atomics::wait_with_timeout(&nobody_wakes, 0, 0, f64::from(16_u32 << times)).is_ok()
++}
++
+ impl Drop for WorkerHandle {
+     fn drop(&mut self) {
+         tracing::debug!(id = self.id(), "Terminating worker");
 diff --git a/rust/src/process.rs b/rust/src/process.rs
 index ad7b2b7..1eca8d1 100644
 --- a/rust/src/process.rs
