@@ -477,13 +477,16 @@ try {
   // Chrome gives a tab some 124 shared memories, one a program, and counts those of
   // programs that are over until each worker has collected its garbage. The first
   // refused was the end of the shell: after some hundreds of commands, or a few pads.
-  await run("clear");
+  // Some that are over just now, for there to be any to collect: on 29 December CI's
+  // had all been collected already, and there was truly no room for the pipe.
+  await run("for i in 1 2 3 4 5 6 7 8; do cat /dev/null; done; clear");
   const taken = await page.evaluate(() => {
     const kept = (window.__kept = []);
     try { while (kept.length < 2000) kept.push(new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true })); } catch { /* full */ }
     return kept.length;
   });
-  await run("echo one two | cat | tr a-z A-Z");
+  // Each of the three may ask for its memory for half a minute.
+  await run("echo one two | cat | tr a-z A-Z").catch(() => {});
   expect(`a pipe runs in a tab whose room is all taken (${taken} held)`, await shown("ONE TWO"), (await rows()).filter(Boolean).slice(-3).join(" | "));
   await page.evaluate(() => {
     window.__grab = setInterval(() => { try { for (;;) window.__kept.push(new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true })); } catch { /* full */ } }, 3);
