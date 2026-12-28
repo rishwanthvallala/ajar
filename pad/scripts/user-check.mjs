@@ -1449,15 +1449,19 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     // The worker's own counts: a response it gives keeps the address asked
     // for, so the network log cannot tell (app-check.mjs). It sees the
     // downloads with no mirror here too, as on CI, and passes them on.
-    const stats = await first.evaluate(() => new Promise((resolve) => {
+    const counts = () => first.evaluate(() => new Promise((resolve) => {
       const sw = navigator.serviceWorker.controller;
       if (!sw) return resolve(null);
       navigator.serviceWorker.addEventListener("message", (e) => resolve(e.data), { once: true });
       sw.postMessage("stats");
       setTimeout(() => resolve(null), 3000);
     }));
-    expect("and the runtime's packages came through the service worker all the same", stats?.intercepted > 0, JSON.stringify(stats));
     const mirror = await readFile(join(ROOT, "packages/manifest.json")).then(() => true, () => false);
+    // A first Run waits for none of the runtime (first-result.md), so its output
+    // may be here before the packages are.
+    let stats = await counts();
+    for (const until = Date.now() + 240_000; !(mirror ? stats?.mirrored : stats?.intercepted) && Date.now() < until; stats = await counts()) await first.waitForTimeout(500);
+    expect("and the runtime's packages came through the service worker all the same", stats?.intercepted > 0, JSON.stringify(stats));
     if (mirror) expect("from the mirror, though its list was refused at first", refuseOnce.size === 0 && stats?.mirrored > 0, JSON.stringify([stats, [...refuseOnce]]));
     refuseOnce.clear();
     // Reloaded with Shift held, a page is nobody's until the worker is asked
