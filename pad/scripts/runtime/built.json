@@ -55,6 +55,12 @@
   "sha256": "17ec054ea1772f144637f8f62c1b60676a609852db8cddad9dbdb2b17fc3b9fa",
   "size": 1917128
  },
+ "first": {
+  "file": "ajar-first-f5a6d7450d2a9b45.tgz",
+  "sha256": "f5a6d7450d2a9b4571d8d91008500a0766b49416a1e26e57f6fb2e0fc0634098",
+  "size": 13234515,
+  "python": "c5507f9026ccc123-c53d189f.webc"
+ },
  "git": {
   "file": "ajar-git-ef5eb10002e66c5b.webc",
   "sha256": "ef5eb10002e66c5b0b5be171ba334b623fa3cc2e081166d93ed1807679e878e7",

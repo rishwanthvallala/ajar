@@ -65,7 +65,13 @@ export class TerminalSession {
   /** Characters xterm has and has not drawn, and who waits for that to fall. */
   private undrawn = 0;
   private waiting: (() => void)[] = [];
+  /** What a program has shown that is being run again (`repeat`), and how much of it has come again. */
+  private shown: { text: string; at: number } | null = null;
   shell: Shell | null = null;
+  /** To be run in the shell as it opens, once and unseen. */
+  atOpening = "";
+  /** A program that runs before there is a shell. */
+  first: { resize(cols: number, rows: number): void } | null = null;
   private opening: Promise<Shell> | null = null;
   /** Closed, perhaps with a shell still opening for it: `ensureShell`. */
   private closed = false;
@@ -125,6 +131,7 @@ export class TerminalSession {
         } else if (this.recording) {
           this.lastOutput = this.recording.join("").slice(-OUTPUT_KEPT);
           this.recording = null;
+          this.shown = null;
           this.ran++;
         }
         hooks.onBusy(this, busy);
@@ -147,6 +154,7 @@ export class TerminalSession {
       this.cols = cols;
       this.rows = rows;
       void this.shell?.resize(cols, rows);
+      this.first?.resize(cols, rows);
     });
   }
 
@@ -163,11 +171,45 @@ export class TerminalSession {
     this.term.write(text);
   }
 
+  /**
+   * What runs is to be run again, from its start: what it has shown is on the screen
+   * and is not shown twice. Where it does not say the same again, all of it is shown.
+   */
+  repeat(): void {
+    const text = this.recording?.join("") ?? "";
+    if (text) this.shown = { text: text.replaceAll("\r", ""), at: 0 };
+  }
+
+  /** What is left to show of `text`, of a program that is run again. */
+  private anew(text: string): string {
+    const { shown } = this;
+    if (!shown) return text;
+    let i = 0;
+    for (; i < text.length && shown.at < shown.text.length; i++) {
+      if (text[i] === "\r") continue;
+      if (text[i] !== shown.text[shown.at]) break;
+      shown.at++;
+    }
+    if (shown.at === shown.text.length) {
+      this.shown = null;
+      return text.slice(i);
+    }
+    if (i === text.length) return "";
+    this.shown = null;
+    this.recording = [];
+    this.recorded = 0;
+    this.term.write("\r\n\x1b[90m(this needs all of Python, and was begun again with it)\x1b[0m\r\n");
+    return shown.text.slice(0, shown.at) + text.slice(i);
+  }
+
   /** What the shell prints: onto the screen, and kept while a command runs. */
-  private output(text: string): void {
+  output(all: string, drawn?: () => void): void {
+    const text = this.anew(all);
+    if (!text) return drawn?.();
     this.undrawn += text.length;
     this.term.write(text, () => {
       this.undrawn -= text.length;
+      drawn?.();
       if (this.undrawn < UNDRAWN_MOST) for (const go of this.waiting.splice(0)) go();
     });
     if (!this.recording) return;
@@ -210,6 +252,8 @@ export class TerminalSession {
           void shell.close().catch(() => {});
           throw new Error("this terminal was closed");
         }
+        if (this.atOpening) await shell.query(this.atOpening).catch(() => "");
+        this.atOpening = "";
         this.shell = shell;
         this.shellInstalls = installs;
         // One that ctrl-c or ctrl-d ended, rather than `exit`: as it was.

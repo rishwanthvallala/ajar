@@ -3,22 +3,23 @@
 # the one command after a change to a patch or a version here.
 #
 #   pad/scripts/runtime/build.sh                       everything
-#   pad/scripts/runtime/build.sh engine|bash|<program>...   those
+#   pad/scripts/runtime/build.sh engine|bash|first|<program>...   those
 #
 # Then try it (npm run dev --workspace=ajar-pad), run the pad's checks, and
 # commit built.json with the change. README.md, "Changing it", has the rest.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 PROGRAMS=(make git vim less perl procps lua zsh man)
-[ $# -gt 0 ] || set -- engine bash "${PROGRAMS[@]}"
+[ $# -gt 0 ] || set -- engine bash first "${PROGRAMS[@]}"
 engine='' bash='' programs=()
 for name; do
   case $name in
     engine) engine=1 ;;
     bash) bash=1 ;;
+    first) ;; # pack.mjs makes it, of the mirror's python
     *)
       if [[ " ${PROGRAMS[*]} " != *" $name "* ]]; then
-        echo "usage: $0 [engine] [bash]$(printf ' [%s]' "${PROGRAMS[@]}")" >&2
+        echo "usage: $0 [engine] [bash] [first]$(printf ' [%s]' "${PROGRAMS[@]}")" >&2
         exit 2
       fi
       programs+=("$name")

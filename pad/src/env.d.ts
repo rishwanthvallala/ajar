@@ -11,6 +11,12 @@ declare module "*.sh?raw" {
 }
 
 /** `y-protocols` ships its own types but not for this subpath in every setup. */
+/** From vite.config.ts: null in a build that has none. */
+declare module "virtual:first" {
+  const first: { from: string; ahead: import("./first/first-run").Ahead } | null;
+  export default first;
+}
+
 declare module "y-protocols/awareness" {
   export class Awareness {
     constructor(doc: unknown);

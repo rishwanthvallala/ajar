@@ -212,6 +212,8 @@ part_pad() {
     # The whole of it in one visit. Here since 28 December: the day before, it was
     # run only against the live site, and found there that a slow line had no terminal.
     node pad/scripts/app-check.mjs
+    # And a first Run that waits for none of the runtime.
+    node pad/scripts/first-check.mjs
   fi
 }
 

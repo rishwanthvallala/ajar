@@ -16,6 +16,10 @@ them (`built.mjs`) where they were not made. "Changing it", below, is how to.
   with the same C library; `programs.env` is where their sources are and what
   they must hash to. And `man`, which is mandoc, with the pages Debian 13 has
   for the commands here, C's functions and git: `programs/manpages.py` chooses.
+- `pad/scripts/first/build.mjs` makes what a first Run starts from: the mirror's own
+  python, started and saved ([first-result.md](../../../docs/dev/first-result.md)).
+  `pack.mjs first` runs it. When `fetch-packages.mjs` brings another python the
+  pad's build stops until it is made again, two minutes.
 - `build.sh` runs those three, or the parts it is given, and `pack.mjs`, which
   puts what they made into the pad and names it in `built.json`.
 - `pins.env` is what the engine, bash and the C library are built from. The Rust toolchain is not pinned:

@@ -87,6 +87,12 @@ async function main() {
       "from the room\n",
       "a document beats both the model and the store",
     );
+    // Nobody has answered for it, and it is not stored: Run ran an empty program.
+    is(
+      seedFiles(new Map(), new Map([["a.py", model("print(1)\n")]]), new Map([["a.py", doc("")]]))["a.py"],
+      "print(1)\n",
+      "a document that is not there yet does not empty its file",
+    );
     // Empty is the truth only for a file the store has never heard of.
     is(
       seedFiles(new Map(), new Map([["new.txt", model("")]]), new Map())["new.txt"],

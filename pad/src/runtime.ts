@@ -118,6 +118,12 @@ export function interpreterFor(path: string): string | null {
   return INTERPRETERS[ext] ?? null;
 }
 
+/**
+ * For a shell, as it opens: what `Runtime.leftBy` could not put in its place. A shell
+ * has a /tmp of its own, so nobody else can.
+ */
+export const TAKE_LEFT = "cp -r /workspace/.ajar/left/tmp/. /tmp; rm -rf /workspace/.ajar/left";
+
 /** Versions of a file kept while a command runs (`Runtime.recordVersions`). */
 const VERSIONS_KEPT = 64;
 
@@ -365,6 +371,35 @@ export class Runtime {
    */
   recordVersions(): void {
     this.versions ??= new Map([...this.written].map(([path, text]) => [path, [text]]));
+  }
+
+  /**
+   * What a program changed that ran before the sandbox was there (first/), put into it
+   * as a command's own doing: not as something the page wrote. `from` is the text of
+   * each file it was given, which is what it may have read. Returns the names of any it
+   * could not put there: the sandbox is of use without them.
+   */
+  async leftBy(changed: [string, Uint8Array][], gone: string[], from: Map<string, string>): Promise<string[]> {
+    this.recordVersions();
+    const refused: string[] = [];
+    for (const [path, bytes] of changed) {
+      try {
+        const text = from.get(path);
+        if (text !== undefined) this.versions!.set(path, [text, ...(this.versions!.get(path) ?? [])]);
+        // The page reaches only the pad's folder. What goes elsewhere is taken there from it (`TAKE_LEFT`).
+        const to = at(path.startsWith("/") ? `.ajar/left${path}` : path);
+        await this.box.fs.mkdir(to.slice(0, to.lastIndexOf("/")), { recursive: true });
+        if (!path.endsWith("/")) await this.box.fs.writeFile(to, bytes);
+      } catch {
+        refused.push(path);
+      }
+    }
+    for (const path of gone) {
+      // Typed in since: that is not what the program took away.
+      const now = this.written.get(path);
+      if (now === undefined || now === from.get(path)) await this.box.fs.remove(at(path)).catch(() => {});
+    }
+    return refused;
   }
 
   /** What was kept since `recordVersions`, and keep nothing more. */

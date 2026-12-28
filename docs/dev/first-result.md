@@ -1,12 +1,26 @@
 # A newcomer's first result in half a second
 
-As of 27 December 2026: what was asked before building anything, and what it
-answered. Nothing here is in the pad yet.
+As of 28 December 2026. A first Run no longer waits for the runtime: Python, started
+beforehand and saved, runs it on a small host in a worker, and the runtime comes behind
+it. From the button to the first output, in the perf lab, nothing cached:
 
-A first Run takes 6.4 s from the button at 25 Mbit/s and fetches 15.5 MB after the
-page ([performance.md](performance.md)). Half a second there is 1.5 MB, the engine's
-1.2 MB included, so the usual way cannot reach it however well it is compressed.
-Two things had to be true for another.
+| | before | now |
+|---|---:|---:|
+| 25 Mbit/s, 20 ms (`cable`) | 6.6 s | **0.83 s** |
+| 1.6 Mbit/s, 150 ms (`slow`) | 83.9 s | **9.5 s** |
+| `cable`, once the page has settled | 1.35 s | **0.26 s** |
+| `cable`, a returning visitor | 0.97 s | **0.27 s** |
+| Fetched by then, the page included | 17.7 MB | 3.0 MB |
+
+Medians of three on 28 December, on battery, the build before and this one in turn; but
+for `slow`, one run, and the settled page, whose "before" is November's baseline.
+Half a second was the aim, and is not met on `cable`: 1.6 MB is half a second there by
+itself. The second Run is the one that now starts Python in the runtime, and is 56 ms
+slower than it was, once. A visitor who never presses Run fetches 1.6 MB more than
+before, after the page has settled and at a low priority.
+
+What follows is what was asked before building anything, what was built, and what it
+does not do.
 
 ## Can a started Python be saved and restored? Yes
 
@@ -56,12 +70,79 @@ behind it, and the pad goes on as it does today.
   piece may be left out only where nothing but left-out functions refer to it, and
   is fetched with them. The linker's own tables say who refers to what.
 
-## Not known
+## What was built
 
-- The same in Chrome, Firefox and Safari, on a slow machine: Node on a fast one was
-  asked.
-- `numpy` and `pandas`, which bring libraries of their own at run time.
-- What of the environment a saved copy freezes and has to be told again: `os.environ`,
-  the arguments, the folder, the seed of string hashes, and the clock.
-- What real programs use. These sixteen were written to find faults, and say
-  nothing of how often a function is missing.
+| | |
+|---|---|
+| `pad/scripts/first/build.mjs` | makes the files from the mirror's own python, and holds them to it |
+| `pad/src/first/host.ts`, `image.ts` | the small host; the saved copy put back and a program run in it |
+| `pad/src/first/worker.ts`, `first-run.ts` | the worker's side and the page's |
+| `App.runFirst`, `leave`, `saveFirst` | what a Run does with it (`pad/src/app.ts`) |
+
+| Fetched | brotli |
+|---|---:|
+| `first.wasm`: 8,509 of Python's 31,451 functions | 716 KB |
+| `first.mem`: its memory, started | 862 KB |
+| `rest.wasm`, `rest.mem`: only for a program that wants more | 3.4 MB |
+| `lib/`: the modules a program imports, a file each | some KB |
+
+They go to the live site as the engine does, an archive `built.json` names, and
+`runtime/built.mjs` refuses one that was not made from the python the mirror has.
+
+- **A function left out is a stand-in** that asks for the rest and then calls it through
+  a second table. The rest is Python's code untouched, over the same memory. That
+  is right only because its three changeable globals are set as it starts and never
+  after; the build stops if that stops being so.
+- **Ctrl-c is three bits** in Python's memory, which is shared, so the page can set them
+  in a program that never asks for anything.
+- **What the small host cannot do it does not refuse**, which a program would take for an
+  answer: it stops, and the runtime runs the program again from its start. What was on
+  the screen is not shown twice if it comes again the same; if it does not, a grey line
+  says so and all of it is shown.
+- **It runs on a copy of the pad's files.** What it changed is put into the sandbox as a
+  command's doing, and published from there as any command's is, so an edit typed
+  meanwhile is merged. The program's `/tmp` goes to that terminal's shell, which is the
+  only one that has it.
+- **What it imports comes at once with Python**, not a file at a time as it gets there:
+  the build writes down which files each module opens (`ahead.json`).
+- **Not every Run.** One with a `requirements.txt`, one that imports what is not in
+  Python's own library or is known to want the runtime (`subprocess`, sockets), and one
+  in a browser without WebAssembly's newer exceptions, Chrome before 137 among them,
+  goes the way it always did.
+
+**The memory was 1,690 KB, and half of it was nothing a program needs:**
+
+- *What only left-out functions read*. A function that is not there says so, and
+  bytes that are not there do not, so this has to be right. Everything the kept code
+  names, or Python has an address of, is followed; the rest is left out. The first
+  tries were wrong and mostly looked right. So `CHECK=1` watches every read the small
+  module makes; it found three mistakes the programs' output did not show.
+- *What had been freed*, 121 KB: a block keeps its old bytes. They are cleared.
+- *The frozen modules*, but for three often wanted. Their one reader looks whether what it
+  is to read is there, and asks for the rest if not.
+
+## Is it the same Python?
+
+288 programs print the same as on the whole module to the letter, with the same clock
+and the same random numbers, and nothing left out was read. 200 of them were written on
+28 December by somebody told nothing of how this works, as people would write them in a
+pad: first weeks, interviews, tutorials, 34 that end in an error, 28 that ask for input.
+
+**How often a program wants the rest** they answered too, and it was too often: 87 of the
+200, most for want of three small functions. So every other one of them is now part of
+what chooses the functions (`ordinary.txt`), with the short functions linked beside those
+that are used, and the other hundred (`unseen.txt`) only counts. It was 44 of the hundred
+and is 18, for 100 KB. What is left is threads, SQLite, `hashlib`, and single functions of
+a wide library. **Nothing is to be added for the sake of a program in `unseen.txt`**, or
+it says nothing any more.
+
+`first-check.mjs` is the same question of the pad ([testing.md](testing.md)), and was
+passed in Chromium, Firefox and WebKit.
+
+## Not known, and not done
+
+- What people's programs are. These were made up, if by somebody else.
+- `numpy` and `pandas`, which are the runtime's still; so is every language but Python.
+- How it is on a slow machine and a phone.
+- The 330 ms between what the line takes and what is seen on `cable`: the page's own last
+  files, two journeys of 40 ms, and 60 ms to start.

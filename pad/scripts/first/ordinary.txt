@@ -1,0 +1,2311 @@
+#--- p001
+print("Hello, World!")
+print("My name is Priya and I am learning Python")
+print(5 + 3)
+print("5" + "3")
+print("ha" * 3)
+#--- p003
+for i in range(1, 101):
+    if i % 15 == 0:
+        print("FizzBuzz")
+    elif i % 3 == 0:
+        print("Fizz")
+    elif i % 5 == 0:
+        print("Buzz")
+    else:
+        print(i)
+#--- p005
+# my first loop
+count = 1
+while count <= 5
+    print("count is", count)
+    count = count + 1
+print("done")
+#--- p007
+class BankAccount:
+    def __init__(self, owner, balance=0):
+        self.owner = owner
+        self.balance = balance
+        self.history = []
+
+    def deposit(self, amount):
+        if amount <= 0:
+            raise ValueError("Deposit must be positive")
+        self.balance += amount
+        self.history.append(("deposit", amount))
+
+    def withdraw(self, amount):
+        if amount > self.balance:
+            print("Insufficient funds!")
+            return False
+        self.balance -= amount
+        self.history.append(("withdraw", amount))
+        return True
+
+    def __str__(self):
+        return f"{self.owner}'s account: ${self.balance:,.2f}"
+
+
+acc = BankAccount("Miguel", 1000)
+acc.deposit(2500.50)
+acc.withdraw(300)
+acc.withdraw(99999)
+print(acc)
+for kind, amt in acc.history:
+    print(f"  {kind:>10}: {amt}")
+try:
+    acc.deposit(-5)
+except ValueError as e:
+    print("Error:", e)
+#--- p009
+# stdin: "5\n12\n7\n-3\n40\n9\n"
+n = int(input())
+nums = []
+for _ in range(n):
+    nums.append(int(input()))
+print("max:", max(nums))
+print("min:", min(nums))
+print("sum:", sum(nums))
+print("avg:", sum(nums) / len(nums))
+#--- p011
+with open("notes.txt", "w") as f:
+    f.write("Buy milk\n")
+    f.write("Call mom\n")
+    f.write("Finish homework\n")
+
+with open("notes.txt", "a") as f:
+    f.write("Go to gym\n")
+
+with open("notes.txt") as f:
+    for number, line in enumerate(f, start=1):
+        print(number, line.strip())
+
+with open("notes.txt") as f:
+    text = f.read()
+print("characters:", len(text))
+print("words:", len(text.split()))
+#--- p013
+from collections import Counter
+
+text = """the quick brown fox jumps over the lazy dog the fox
+was quick and the dog was not amused by the fox"""
+
+with open("fox.txt", "w") as f:
+    f.write(text)
+
+with open("fox.txt") as f:
+    words = Counter(word for line in f for word in line.split())
+for word, n in words.most_common(5):
+    print(f"{word:8} {'*' * n} ({n})")
+
+letters = Counter(c for c in text if c.isalpha())
+print(letters.most_common(3))
+print(words["cat"], words.total())
+print(words - Counter(["the"] * 4))
+print(sorted((words & Counter({"the": 2, "dog": 9})).items()))
+#--- p015
+def bubble_sort(arr):
+    n = len(arr)
+    passes = 0
+    for i in range(n):
+        swapped = False
+        for j in range(0, n - i - 1):
+            if arr[j] > arr[j + 1]:
+                arr[j], arr[j + 1] = arr[j + 1], arr[j]
+                swapped = True
+        passes += 1
+        print("Pass", passes, arr)
+        if not swapped:
+            break
+    return arr
+
+my_list = [64, 34, 25, 12, 22, 11, 90]
+print("Original:", my_list)
+print("Sorted:", bubble_sort(my_list))
+#--- p017
+inventory = {"apples": 10, "pears": 4, "plums": 0}
+
+def sell(item, qty):
+    inventory[item] -= qty
+    print("sold", qty, item, "-> left", inventory[item])
+
+sell("apples", 3)
+sell("pears", 1)
+sell("bananas", 2)
+sell("plums", 1)
+#--- p019
+# Tic tac toe board checker
+board = [
+    ["X", "O", "X"],
+    ["O", "X", "O"],
+    ["O", " ", "X"],
+]
+
+def show(b):
+    for r, row in enumerate(b):
+        print(" " + " | ".join(row))
+        if r < 2:
+            print("---+---+---")
+
+def winner(b):
+    lines = [row for row in b]
+    lines += [[b[r][c] for r in range(3)] for c in range(3)]
+    lines.append([b[i][i] for i in range(3)])
+    lines.append([b[i][2 - i] for i in range(3)])
+    for line in lines:
+        if line[0] != " " and line.count(line[0]) == 3:
+            return line[0]
+    return None
+
+show(board)
+w = winner(board)
+print("Winner:", w if w else "nobody yet")
+#--- p021
+import csv
+import io
+
+raw = """name,dept,salary
+"Smith, John",Sales,52000
+Ana Ruiz,Engineering,88000
+"Bob ""Bobby"" Lee",Sales,47500
+Chen Wei,Engineering,91000
+"""
+
+by_dept = {}
+for row in csv.DictReader(io.StringIO(raw)):
+    by_dept.setdefault(row["dept"], []).append((row["name"], int(row["salary"])))
+
+for dept, people in sorted(by_dept.items()):
+    avg = sum(s for _, s in people) / len(people)
+    print(f"{dept}: {len(people)} people, avg {avg:,.0f}")
+    for name, salary in people:
+        print("   ", name, salary)
+
+out = io.StringIO()
+w = csv.writer(out, quoting=csv.QUOTE_MINIMAL)
+w.writerow(["dept", "names"])
+for dept, people in by_dept.items():
+    w.writerow([dept, "; ".join(n for n, _ in people)])
+print(repr(out.getvalue()))
+#--- p023
+from datetime import date, datetime, timedelta
+
+start = date(2024, 2, 26)
+for i in range(5):
+    d = start + timedelta(days=i)
+    print(d.isoformat(), d.strftime("%A"), d.strftime("%d %b %Y"))
+
+birthday = date(1998, 7, 14)
+ref = date(2025, 3, 1)
+age = ref.year - birthday.year - ((ref.month, ref.day) < (birthday.month, birthday.day))
+print("age:", age)
+print("days alive:", (ref - birthday).days)
+
+dt = datetime.strptime("03/11/2023 17:45", "%d/%m/%Y %H:%M")
+print(dt, dt.isoformat(), dt.timetuple().tm_yday)
+diff = datetime(2024, 1, 1) - dt
+print(diff, diff.total_seconds())
+print(date(2024, 12, 30).isocalendar())
+print(dt.replace(minute=0) < dt)
+#--- p025
+def greet(name):
+print("Hello", name)
+
+greet("Sam")
+#--- p027
+from enum import Enum, auto, IntEnum, Flag
+
+
+class Color(Enum):
+    RED = 1
+    GREEN = 2
+    BLUE = 3
+
+
+class Priority(IntEnum):
+    LOW = auto()
+    MEDIUM = auto()
+    HIGH = auto()
+
+
+class Perm(Flag):
+    READ = auto()
+    WRITE = auto()
+    EXEC = auto()
+
+
+for c in Color:
+    print(c, c.name, c.value, repr(c))
+print(Color(2), Color["BLUE"])
+print(Priority.HIGH > Priority.LOW, sorted([Priority.HIGH, Priority.LOW]))
+rw = Perm.READ | Perm.WRITE
+print(rw, Perm.EXEC in rw, rw.value, list(rw))
+try:
+    Color(9)
+except ValueError as err:
+    print(err)
+#--- p029
+import sqlite3
+
+conn = sqlite3.connect(":memory:")
+cur = conn.cursor()
+cur.execute("CREATE TABLE students (id INTEGER PRIMARY KEY, name TEXT NOT NULL, grade REAL, city TEXT)")
+rows = [("Asha", 91.5, "Pune"), ("Ben", 78, "Leeds"), ("Chloe", 85.25, "Lyon"), ("Dev", None, "Pune")]
+cur.executemany("INSERT INTO students (name, grade, city) VALUES (?, ?, ?)", rows)
+conn.commit()
+
+for row in cur.execute("SELECT * FROM students ORDER BY grade DESC"):
+    print(row)
+
+cur.execute("SELECT city, COUNT(*), ROUND(AVG(grade), 2) FROM students GROUP BY city ORDER BY city")
+print(cur.fetchall())
+
+cur.execute("UPDATE students SET grade = grade + 5 WHERE grade < ?", (80,))
+print("updated", cur.rowcount)
+conn.row_factory = sqlite3.Row
+r = conn.execute("SELECT name, grade FROM students WHERE name = ?", ("Ben",)).fetchone()
+print(dict(r), r.keys())
+try:
+    conn.execute("INSERT INTO students (name) VALUES (NULL)")
+except sqlite3.IntegrityError as e:
+    print("IntegrityError:", e)
+conn.close()
+#--- p031
+# stdin: "3 + 4\n10 / 4\n2 ** 8\n7 / 0\n5 % x\nquit\n"
+import operator
+
+ops = {
+    "+": operator.add,
+    "-": operator.sub,
+    "*": operator.mul,
+    "/": operator.truediv,
+    "**": operator.pow,
+    "%": operator.mod,
+}
+
+print("Simple calculator. Type 'quit' to stop.")
+while (line := input("> ").strip()) != "quit":
+    try:
+        a, op, b = line.split()
+        result = ops[op](float(a), float(b))
+    except ZeroDivisionError:
+        print("cannot divide by zero")
+    except (ValueError, KeyError) as e:
+        print("bad input:", e)
+    else:
+        print("=", result)
+print("Bye")
+#--- p033
+import math
+
+print(math.pi, math.e, math.tau)
+print(math.sqrt(2), math.isqrt(99), math.cbrt(27))
+print(math.gcd(48, 180), math.lcm(4, 6, 10))
+print(math.factorial(25))
+print(math.comb(52, 5), math.perm(10, 3))
+print(math.floor(-2.5), math.ceil(-2.5), math.trunc(-2.5), round(-2.5), round(3.5))
+print(math.sin(math.pi), math.cos(math.radians(60)))
+print(math.log(100, 10), math.log10(1000), math.log2(1024), math.exp(1))
+print(math.hypot(3, 4), math.dist((0, 0, 0), (1, 2, 2)))
+print(math.fsum([0.1] * 10), sum([0.1] * 10))
+print(math.isclose(0.1 + 0.2, 0.3), 0.1 + 0.2 == 0.3)
+print(math.inf > 10**400, math.nan == math.nan)
+print(math.prod([1, 2, 3, 4]), math.degrees(1))
+print(math.frexp(10.0), math.modf(3.75), math.copysign(2, -0.0))
+#--- p035
+def hanoi(n, a, b, c, moves):
+    if n == 0:
+        return
+    hanoi(n - 1, a, c, b, moves)
+    moves.append((n, a, c))
+    hanoi(n - 1, c, b, a, moves)
+
+
+# NOTE: pegs are source, spare, target
+moves = []
+hanoi(3, "A", "B", "C", moves)
+for i, (disk, src, dst) in enumerate(moves, 1):
+    print(f"{i}. Move disk {disk} from {src} to {dst}")
+for n in range(1, 11):
+    m = []
+    hanoi(n, "A", "B", "C", m)
+    print(n, "disks:", len(m), "moves", "OK" if len(m) == 2**n - 1 else "??")
+#--- p037
+# working with a CSV file
+import csv
+
+rows = [
+    {"date": "2024-01-05", "item": "coffee", "cost": 3.5},
+    {"date": "2024-01-05", "item": "lunch", "cost": 11.2},
+    {"date": "2024-01-06", "item": "bus, return", "cost": 4},
+    {"date": "2024-01-07", "item": "coffee", "cost": 3.75},
+]
+
+with open("expenses.csv", "w", newline="") as f:
+    writer = csv.DictWriter(f, fieldnames=["date", "item", "cost"])
+    writer.writeheader()
+    writer.writerows(rows)
+
+print(open("expenses.csv").read())
+
+totals = {}
+with open("expenses.csv", newline="") as f:
+    for row in csv.DictReader(f):
+        totals[row["date"]] = totals.get(row["date"], 0) + float(row["cost"])
+
+for day in totals:
+    print(day, round(totals[day], 2))
+print("Grand total:", round(sum(totals.values()), 2))
+#--- p039
+import itertools as it
+
+print(list(it.chain([1, 2], "ab", (True,))))
+print(list(it.combinations("ABCD", 2)))
+print(["".join(p) for p in it.permutations("xyz")])
+print(list(it.product([0, 1], repeat=3)))
+print(list(it.islice(it.count(10, 5), 5)))
+print(list(it.accumulate([3, 1, 4, 1, 5], max)))
+print([(k, len(list(g))) for k, g in it.groupby("aaabbcddddd")])
+print(list(it.zip_longest("abc", [1], fillvalue="-")))
+print(list(it.takewhile(lambda x: x < 4, [1, 3, 5, 2])), list(it.dropwhile(lambda x: x < 4, [1, 3, 5, 2])))
+print(list(it.pairwise([1, 4, 9, 16])))
+print(list(it.batched("ABCDEFG", 3)))
+a, b = it.tee(iter(range(3)))
+print(list(a), list(b))
+print(list(it.starmap(pow, [(2, 5), (3, 2)])), list(it.compress("abcd", [1, 0, 1, 0])))
+#--- p041
+import base64
+import hashlib
+
+msg = "secret message ✓".encode("utf-8")
+print(len(msg), msg)
+
+enc = base64.b64encode(msg)
+print(enc.decode())
+print(base64.b64decode(enc).decode())
+print(base64.urlsafe_b64encode(bytes([251, 255, 254])), base64.b32encode(b"hi there"))
+print(base64.b85encode(b"python"), base64.b16encode(b"\x00\xffA"))
+
+for algo in ("md5", "sha1", "sha256", "sha512", "blake2b", "sha3_256"):
+    print(algo, hashlib.new(algo, msg).hexdigest()[:32])
+
+h = hashlib.sha256()
+for chunk in (b"abc", b"def"):
+    h.update(chunk)
+print(h.hexdigest() == hashlib.sha256(b"abcdef").hexdigest(), h.digest_size)
+print(hashlib.pbkdf2_hmac("sha256", b"pw", b"salt", 1000).hex())
+#--- p043
+# Grades program
+grades = {"Tom": 78, "Jerry": 92, "Spike": 65}
+
+for name in grades:
+    if grades[name] >= 90:
+        letter = "A"
+    elif grades[name] >= 75:
+        letter = "B"
+    else:
+        letter = "C"
+    print(name, letter)
+
+print("The best student is", max(grades, key=grades.get)
+print("Average:", sum(grades.values()) / len(grades))
+#--- p045
+def binary_search(arr, target):
+    lo, hi = 0, len(arr) - 1
+    steps = 0
+    while lo <= hi:
+        steps += 1
+        mid = (lo + hi) // 2
+        if arr[mid] == target:
+            return mid, steps
+        if arr[mid] < target:
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return -1, steps
+
+data = list(range(0, 1000, 7))
+for t in (0, 497, 500, 994, 1001):
+    idx, steps = binary_search(data, t)
+    if idx >= 0:
+        print(f"found {t} at index {idx} in {steps} steps")
+    else:
+        print(f"{t} not found after {steps} steps")
+#--- p047
+# stdin: "the cat sat\non the mat\n\nthe end\n"
+import sys
+
+lines = 0
+words = 0
+chars = 0
+longest = ""
+for line in sys.stdin:
+    lines += 1
+    chars += len(line)
+    ws = line.split()
+    words += len(ws)
+    for w in ws:
+        if len(w) > len(longest):
+            longest = w
+print(f"{lines:>7} {words:>7} {chars:>7}")
+print("longest word:", longest)
+print("stdin exhausted, read() gives", repr(sys.stdin.read()))
+#--- p049
+from decimal import Decimal, getcontext, ROUND_HALF_UP, localcontext, InvalidOperation, DivisionByZero
+
+print(0.1 + 0.2, Decimal("0.1") + Decimal("0.2"))
+print(Decimal(0.1))
+price = Decimal("19.995")
+print(price.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), price.quantize(Decimal("0.01")))
+print(Decimal(1) / Decimal(7))
+with localcontext() as ctx:
+    ctx.prec = 50
+    print(Decimal(2).sqrt())
+getcontext().prec = 6
+print(Decimal(1) / Decimal(7), Decimal("1E+3"), Decimal("1E+3").normalize())
+print(Decimal("123.4500").as_tuple())
+print(f"{Decimal('1234567.891'):,.2f}")
+for expr in (lambda: Decimal("abc"), lambda: Decimal(1) / 0):
+    try:
+        expr()
+    except (InvalidOperation, DivisionByZero) as e:
+        print(type(e).__name__, e)
+#--- p051
+from pathlib import Path
+import json
+
+settings = Path("settings.json")
+if settings.exists():
+    settings.unlink()
+
+defaults = {"theme": "dark", "font_size": 14, "plugins": ["lint", "format"]}
+settings.write_text(json.dumps(defaults, indent=4))
+
+loaded = json.loads(settings.read_text())
+loaded["font_size"] += 2
+loaded["plugins"].append("spell-check")
+with settings.open("w") as fh:
+    json.dump(loaded, fh, indent=4, sort_keys=True)
+
+print(settings.read_text())
+print(settings.name, settings.stem, settings.suffix, settings.is_file())
+p = Path("/usr/local/lib") / "python" / "site.py"
+print(p, p.parent, p.parts, p.with_suffix(".txt").name)
+settings.unlink()
+print(settings.exists())
+#--- p053
+# LeetCode 20: valid parentheses
+class Solution:
+    def isValid(self, s: str) -> bool:
+        stack = []
+        pairs = {')': '(', ']': '[', '}': '{'}
+        for ch in s:
+            if ch in pairs.values():
+                stack.append(ch)
+            elif not stack or stack.pop() != pairs[ch]:
+                return False
+        return not stack
+
+sol = Solution()
+cases = [("()", True), ("()[]{}", True), ("(]", False), ("([)]", False), ("{[]}", True), ("(", False), ("", True)]
+for s, want in cases:
+    got = sol.isValid(s)
+    print(f"{s!r:10} expected={want!s:5} got={got!s:5} {'PASS' if got == want else 'FAIL'}")
+#--- p055
+import textwrap
+
+text = """The quick brown fox jumped over the lazy dog, and then the dog decided that enough was enough. It got up, stretched, and wandered off in search of a quieter field with supercalifragilisticexpialidocious grass."""
+
+print(textwrap.fill(text, width=40))
+print()
+print(textwrap.fill(text, width=50, initial_indent="* ", subsequent_indent="  "))
+print()
+print(textwrap.shorten(text, width=60, placeholder="..."))
+block = """
+    def hello():
+        print("hi")
+"""
+print(textwrap.dedent(block))
+print(textwrap.indent("a\nb\n\nc", "> "))
+print(textwrap.wrap("supercalifragilistic", 7))
+#--- p057
+# stdin: "racecar\npython\nLevel\n\n"
+while True:
+    word = input("Enter a word (blank to quit): ")
+    if word == "":
+        break
+    if word.lower() == word.lower()[::-1]:
+        print(word, "is a palindrome")
+    else:
+        print(word, "is NOT a palindrome")
+print("Thanks for playing")
+#--- p059
+import argparse
+
+parser = argparse.ArgumentParser(prog="greet", description="Greet somebody politely.")
+parser.add_argument("name", help="who to greet")
+parser.add_argument("-n", "--times", type=int, default=1, help="how many times (default: %(default)s)")
+parser.add_argument("-s", "--shout", action="store_true", help="use upper case")
+parser.add_argument("--lang", choices=["en", "fr", "es"], default="en")
+
+parser.print_help()
+
+args = parser.parse_args(["Marie", "--times", "2", "--lang", "fr", "-s"])
+print(args)
+hello = {"en": "Hello", "fr": "Bonjour", "es": "Hola"}[args.lang]
+for _ in range(args.times):
+    msg = f"{hello}, {args.name}!"
+    print(msg.upper() if args.shout else msg)
+
+parser.parse_args(["Bob", "--lang", "de"])
+#--- p061
+import heapq
+
+def dijkstra(graph, start):
+    dist = {node: float("inf") for node in graph}
+    dist[start] = 0
+    prev = {}
+    heap = [(0, start)]
+    while heap:
+        d, u = heapq.heappop(heap)
+        if d > dist[u]:
+            continue
+        for v, w in graph[u].items():
+            nd = d + w
+            if nd < dist[v]:
+                dist[v] = nd
+                prev[v] = u
+                heapq.heappush(heap, (nd, v))
+    return dist, prev
+
+roads = {
+    "Home": {"Shop": 4, "Park": 1},
+    "Park": {"Shop": 2, "School": 5},
+    "Shop": {"School": 1},
+    "School": {"Home": 9},
+    "Island": {},
+}
+dist, prev = dijkstra(roads, "Home")
+for place, d in dist.items():
+    path = [place]
+    while path[-1] in prev:
+        path.append(prev[path[-1]])
+    print(f"{place:8} {d:>5}  {' < '.join(path)}")
+
+nums = [5, 1, 8, 3, 9, 2]
+print(heapq.nlargest(2, nums), heapq.nsmallest(3, nums))
+print(list(heapq.merge([1, 4, 7], [2, 5], [0, 9])))
+#--- p063
+import cowsay
+
+animals = ["cow", "tux", "dragon"]
+for a in animals:
+    cowsay.say("Hello from the " + a, character=a)
+print("done")
+#--- p065
+from contextlib import contextmanager, suppress, redirect_stdout
+import io
+
+
+@contextmanager
+def tag(name):
+    print(f"<{name}>")
+    try:
+        yield name.upper()
+    except ValueError as e:
+        print("  swallowed:", e)
+    finally:
+        print(f"</{name}>")
+
+
+with tag("div") as t:
+    print("  inside", t)
+    with tag("p"):
+        raise ValueError("oops")
+    print("  still inside div")
+
+with suppress(FileNotFoundError, KeyError):
+    {}["nope"]
+    print("never printed")
+
+buf = io.StringIO()
+with redirect_stdout(buf):
+    print("captured text")
+    help_text = "x"
+print("got:", repr(buf.getvalue()))
+
+
+class Resource:
+    def __enter__(self):
+        print("open")
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        print("close", exc_type.__name__ if exc_type else None)
+        return exc_type is KeyError
+
+
+with Resource():
+    raise KeyError("handled")
+with Resource():
+    pass
+#--- p067
+import xml.etree.ElementTree as ET
+
+xml = """<?xml version="1.0"?>
+<library>
+  <book id="b1" lang="en"><title>1984</title><year>1949</year></book>
+  <book id="b2" lang="fr"><title>L'Étranger</title><year>1942</year></book>
+  <book id="b3" lang="en"><title>Tom &amp; Jerry</title></book>
+</library>"""
+
+root = ET.fromstring(xml)
+print(root.tag, len(root))
+for book in root.iter("book"):
+    print(book.attrib, book.find("title").text, book.findtext("year", default="n/a"))
+print([b.get("id") for b in root.findall("book[@lang='en']")])
+
+new = ET.SubElement(root, "book", id="b4")
+ET.SubElement(new, "title").text = "<New> & shiny"
+ET.indent(root)
+print(ET.tostring(root, encoding="unicode"))
+try:
+    ET.fromstring("<a><b></a>")
+except ET.ParseError as e:
+    print("ParseError:", e)
+#--- p069
+from typing import TypedDict, Protocol, Generic, TypeVar, Callable, Optional, NamedTuple, get_type_hints
+
+T = TypeVar("T")
+
+
+class Stack(Generic[T]):
+    def __init__(self) -> None:
+        self._items: list[T] = []
+
+    def push(self, item: T) -> "Stack[T]":
+        self._items.append(item)
+        return self
+
+    def pop(self) -> Optional[T]:
+        return self._items.pop() if self._items else None
+
+
+class Movie(TypedDict, total=False):
+    title: str
+    year: int
+
+
+class Speaks(Protocol):
+    def speak(self) -> str: ...
+
+
+class Robot:
+    def speak(self) -> str:
+        return "beep"
+
+
+class Emp(NamedTuple):
+    name: str
+    id: int = 3
+
+
+def loud(x: Speaks, f: Callable[[str], str] = str.upper) -> str:
+    return f(x.speak())
+
+
+s: Stack[int] = Stack()
+s.push(1).push(2)
+print(s.pop(), s.pop(), s.pop())
+m: Movie = {"title": "Alien", "year": 1979}
+print(m, Movie.__annotations__)
+print(loud(Robot()), Emp("Guido"))
+print(get_type_hints(loud))
+print(Stack[int], Optional[int], list[int] | None)
+#--- p071
+# stdin: "4\n1 2 3 4\n5 6 7 8\n9 10 11 12\n13 14 15 16\n"
+n = int(input())
+grid = [list(map(int, input().split())) for _ in range(n)]
+
+def spiral(m):
+    out = []
+    while m:
+        out += m[0]
+        m = [list(r) for r in zip(*m[1:])][::-1]
+    return out
+
+print(*spiral(grid))
+print("main diagonal:", sum(grid[i][i] for i in range(n)))
+print("anti diagonal:", sum(grid[i][n - 1 - i] for i in range(n)))
+for row in grid:
+    print(*(f"{x:>3}" for x in row))
+#--- p073
+marks = [45, 67, 89, 32, 90]
+passed = []
+for m in marks:
+    if m > 40:
+        passed.append(m)
+      else:
+        print("failed:", m)
+print(passed)
+#--- p075
+import copy
+
+original = [[1, 2], [3, 4]]
+alias = original
+shallow = original[:]
+deep = copy.deepcopy(original)
+
+original[0].append(99)
+original.append("new")
+
+print("original", original)
+print("alias   ", alias, alias is original)
+print("shallow ", shallow, shallow[0] is original[0])
+print("deep    ", deep, deep[0] is original[0])
+
+def add_item(item, basket=[]):
+    basket.append(item)
+    return basket
+
+print(add_item("egg"))
+print(add_item("milk"))   # surprise!
+print(add_item("tea", []))
+print(add_item.__defaults__)
+#--- p077
+print("Let's do some checks")
+x = 10
+assert x == 10, "x should be ten"
+print("first check passed")
+
+def discount(price, pct):
+    result = price - price * pct / 100
+    assert 0 <= result <= price, f"bad discount: {result}"
+    return result
+
+print(discount(200, 25))
+print(discount(200, 120))
+#--- p079
+import shutil
+import os
+
+os.makedirs("project/src/utils", exist_ok=True)
+for name in ["project/README.txt", "project/src/main.py", "project/src/utils/helpers.py"]:
+    with open(name, "w") as f:
+        f.write(f"# {os.path.basename(name)}\n")
+
+for root, dirs, files in os.walk("project"):
+    dirs.sort()
+    level = root.count(os.sep)
+    print("  " * level + os.path.basename(root) + "/")
+    for fn in sorted(files):
+        print("  " * (level + 1) + fn)
+
+shutil.copy("project/README.txt", "project/src/COPY.txt")
+shutil.move("project/src/main.py", "project/app.py")
+print(sorted(os.listdir("project")), sorted(os.listdir("project/src")))
+print(os.path.splitext("archive.tar.gz"), os.path.join("a", "b", "c.txt"))
+shutil.rmtree("project")
+print(os.path.exists("project"))
+#--- p081
+# stdin: "Rahul\n"
+name = input("Enter name: ")
+marks1 = input("Enter marks 1: ")
+marks2 = input("Enter marks 2: ")
+print(name, int(marks1) + int(marks2))
+#--- p083
+class Matrix:
+    def __init__(self, rows):
+        self.rows = [list(r) for r in rows]
+        self.shape = (len(self.rows), len(self.rows[0]))
+
+    def __matmul__(self, other):
+        if self.shape[1] != other.shape[0]:
+            raise ValueError(f"shapes {self.shape} and {other.shape} not aligned")
+        return Matrix([[sum(a * b for a, b in zip(r, c)) for c in zip(*other.rows)] for r in self.rows])
+
+    def __getitem__(self, ij):
+        i, j = ij
+        return self.rows[i][j]
+
+    def __eq__(self, other):
+        return isinstance(other, Matrix) and self.rows == other.rows
+
+    def __mul__(self, k):
+        return Matrix([[k * v for v in r] for r in self.rows])
+
+    __rmul__ = __mul__
+
+    def det(self):
+        m = self.rows
+        if len(m) == 1:
+            return m[0][0]
+        return sum((-1) ** j * m[0][j] * Matrix([r[:j] + r[j + 1:] for r in m[1:]]).det() for j in range(len(m)))
+
+    def __repr__(self):
+        return "Matrix(" + repr(self.rows) + ")"
+
+
+A = Matrix([[1, 2], [3, 4]])
+I = Matrix([[1, 0], [0, 1]])
+print(A @ I == A, 3 * A, A[1, 0])
+print(Matrix([[2, 0, 1], [1, 3, 2], [1, 1, 1]]).det())
+print(A @ A @ A)
+try:
+    A @ Matrix([[1, 2, 3]])
+except ValueError as e:
+    print(e)
+#--- p085
+def merge_sort(a):
+    if len(a) <= 1:
+        return a
+    mid = len(a) // 2
+    left, right = merge_sort(a[:mid]), merge_sort(a[mid:])
+    out = []
+    i = j = 0
+    while i < len(left) and j < len(right):
+        if left[i] <= right[j]:
+            out.append(left[i]); i += 1
+        else:
+            out.append(right[j]); j += 1
+    return out + left[i:] + right[j:]
+
+def quick_sort(a):
+    if not a:
+        return []
+    p, *rest = a
+    return quick_sort([x for x in rest if x < p]) + [p] + quick_sort([x for x in rest if x >= p])
+
+def insertion_sort(a):
+    a = a[:]
+    for i in range(1, len(a)):
+        k = i
+        while k and a[k - 1] > a[k]:
+            a[k - 1], a[k] = a[k], a[k - 1]
+            k -= 1
+    return a
+
+import random
+random.seed(1234)
+data = [random.randrange(1000) for _ in range(300)]
+for fn in (merge_sort, quick_sort, insertion_sort):
+    r = fn(data)
+    print(fn.__name__, r == sorted(data), r[:6], r[-3:])
+#--- p087
+shopping = ["bread", "milk", "eggs"]
+shopping.append("butter")
+shopping.insert(1, "jam")
+print(shopping)
+shopping.remove("milk")
+print(shopping, len(shopping))
+last = shopping.pop()
+print("removed", last)
+shopping.extend(["tea", "bread"])
+print(shopping.index("eggs"), shopping.count("bread"))
+shopping.sort()
+print(shopping)
+shopping.reverse()
+print(shopping[0], shopping[-1], shopping[1:3])
+shopping.remove("coffee")
+print("finished")
+#--- p089
+import asyncio
+
+
+async def producer(q, n):
+    for i in range(n):
+        await q.put(i)
+        print("produced", i)
+        await asyncio.sleep(0)
+    await q.put(None)
+
+
+async def consumer(q):
+    total = 0
+    while (item := await q.get()) is not None:
+        print("consumed", item)
+        total += item
+    return total
+
+
+async def main():
+    q = asyncio.Queue(maxsize=2)
+    _, total = await asyncio.gather(producer(q, 5), consumer(q))
+    print("total", total)
+    try:
+        async with asyncio.timeout(0.05):
+            await asyncio.sleep(1)
+    except TimeoutError:
+        print("timed out")
+
+
+asyncio.run(main())
+#--- p091
+# stdin: "add milk\nadd eggs\nadd bread\ndone 2\nlist\nremove 7\nfly\nexit\n"
+todos = []
+
+def show():
+    if not todos:
+        print("(empty)")
+    for i, (text, done) in enumerate(todos, 1):
+        print(f"{i}. [{'x' if done else ' '}] {text}")
+
+while True:
+    cmd, _, arg = input("todo> ").partition(" ")
+    match cmd:
+        case "add":
+            todos.append([arg, False])
+        case "done" | "remove":
+            try:
+                idx = int(arg) - 1
+                if cmd == "done":
+                    todos[idx][1] = True
+                else:
+                    del todos[idx]
+            except (IndexError, ValueError) as e:
+                print("error:", e)
+        case "list":
+            show()
+        case "exit":
+            break
+        case other:
+            print(f"unknown command {other!r}")
+show()
+#--- p093
+for row in range(1, 6):
+    print(" " * (5 - row) + "*" * (2 * row - 1))
+for row in range(4, 0, -1):
+    print(" " * (5 - row) + "*" * (2 * row - 1))
+
+print()
+for i in range(1, 6):
+    print(*range(1, i + 1))
+print()
+size = 5
+for r in range(size):
+    line = ""
+    for c in range(size):
+        if r in (0, size - 1) or c in (0, size - 1):
+            line += "# "
+        else:
+            line += "  "
+    print(line.rstrip())
+#--- p095
+import configparser
+import sys
+
+ini = """
+[DEFAULT]
+retries = 3
+debug = no
+
+[server]
+host = localhost
+port = 8080
+url = http://%(host)s:%(port)s/
+
+[client]
+debug = yes
+name : tester
+; a comment
+"""
+cfg = configparser.ConfigParser()
+cfg.read_string(ini)
+print(cfg.sections())
+print(cfg["server"]["url"], cfg.getint("server", "port") + 1)
+print(cfg.getboolean("server", "debug"), cfg["client"].getboolean("debug"))
+print(cfg.get("client", "color", fallback="blue"), "retries" in cfg["client"])
+cfg["new"] = {"a": "1", "b": "two"}
+cfg.remove_section("server")
+cfg.write(sys.stdout)
+try:
+    cfg.get("server", "host")
+except configparser.NoSectionError as e:
+    print(e)
+#--- p097
+from urllib.parse import urlparse, parse_qs, urlencode, quote, unquote, urljoin, parse_qsl, urlunparse
+
+url = "https://user:pw@shop.example.com:8443/items/list;v=1?q=red+shoes&size=9&size=10&empty=#top"
+u = urlparse(url)
+print(u)
+print(u.hostname, u.port, u.username, u.scheme)
+print(parse_qs(u.query))
+print(parse_qsl(u.query, keep_blank_values=True))
+print(urlencode({"name": "José Díaz", "tags": ["a", "b"], "n": 5}, doseq=True))
+print(quote("/a b/ü?.txt"), quote("a/b", safe=""), unquote("%E2%9C%93%20ok"))
+print(urljoin("https://x.com/a/b/c.html", "../d.html"), urljoin("https://x.com/a", "//cdn.net/z"))
+print(urlunparse(u._replace(netloc="example.org", fragment="")))
+#--- p099
+# Rock paper scissors simulation
+import random
+
+random.seed("rps")
+CHOICES = ("rock", "paper", "scissors")
+BEATS = {"rock": "scissors", "paper": "rock", "scissors": "paper"}
+score = {"player": 0, "computer": 0, "tie": 0}
+
+for rnd in range(1, 11):
+    p = random.choice(CHOICES)
+    c = random.choice(CHOICES)
+    if p == c:
+        who = "tie"
+    elif BEATS[p] == c:
+        who = "player"
+    else:
+        who = "computer"
+    score[who] += 1
+    print(f"Round {rnd:>2}: {p:<8} vs {c:<8} -> {who}")
+print(score)
+print("Overall:", max(("player", "computer"), key=score.get) if score["player"] != score["computer"] else "draw")
+#--- p101
+# Which one is bigger??
+num1 = 15
+num2 = 27
+num3 = 9
+
+if num1 > num2 and num1 > num3:
+    print("num1 is biggest")
+elif num2 > num1 and num2 > num3:
+    print("num2 is biggest")
+else:
+    print("num3 is biggest")
+
+if num1 = 15:
+    print("num1 is fifteen")
+#--- p103
+# stdin: "3\nblue\n"
+print("How many shirts?")
+shirts = int(input())
+colour = input("Colour: ")
+pants = int(input("How many pants? "))
+print(f"You ordered {shirts} {colour} shirts and {pants} pants")
+#--- p105
+import pprint
+
+data = {
+    "users": [
+        {"name": "Alice Johnson", "email": "alice@example.com", "roles": ["admin", "editor", "viewer"]},
+        {"name": "Bob", "email": "bob@example.com", "roles": []},
+    ],
+    "meta": {"page": 1, "total": 2, "nested": {"a": {"b": {"c": {"d": 1}}}}},
+    "numbers": list(range(30)),
+}
+pprint.pprint(data)
+print("---")
+pprint.pprint(data, depth=2, width=60, sort_dicts=False)
+print("---")
+pprint.pp({"b": 1, "a": 2})
+print(pprint.pformat("a very long string that should be wrapped over several lines by pprint", width=30))
+pprint.pprint(list(range(40)), compact=True, width=50)
+pprint.pprint(123456789, underscore_numbers=True)
+#--- p107
+def flatten(x):
+    if isinstance(x, (list, tuple)):
+        for item in x:
+            yield from flatten(item)
+    else:
+        yield x
+
+print(list(flatten([1, [2, [3, (4, 5)], []], "six", [[[7]]]])))
+
+def power_set(items):
+    if not items:
+        return [[]]
+    rest = power_set(items[1:])
+    return rest + [[items[0]] + r for r in rest]
+
+for s in sorted(power_set(["a", "b", "c"]), key=lambda s: (len(s), s)):
+    print(s)
+
+def permutations(s):
+    if len(s) <= 1:
+        return [s]
+    return [c + p for i, c in enumerate(s) for p in permutations(s[:i] + s[i + 1:])]
+
+print(permutations("abc"))
+print(len(set(permutations("aabb"))))
+#--- p109
+import ast
+
+
+def safe_eval(expr):
+    ops = {
+        ast.Add: lambda a, b: a + b,
+        ast.Sub: lambda a, b: a - b,
+        ast.Mult: lambda a, b: a * b,
+        ast.Div: lambda a, b: a / b,
+        ast.Pow: lambda a, b: a ** b,
+    }
+
+    def ev(node):
+        if isinstance(node, ast.Expression):
+            return ev(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+            return node.value
+        if isinstance(node, ast.BinOp):
+            return ops[type(node.op)](ev(node.left), ev(node.right))
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+            return -ev(node.operand)
+        raise ValueError(f"not allowed: {type(node).__name__}")
+
+    return ev(ast.parse(expr, mode="eval"))
+
+
+for e in ["1 + 2 * 3", "-(4 - 6) ** 3", "10 / 4", "__import__('os')", "2 +"]:
+    try:
+        print(e, "=", safe_eval(e))
+    except (ValueError, SyntaxError) as err:
+        print(e, "!!", type(err).__name__)
+print(ast.dump(ast.parse("x = y + 1"), indent=2))
+print(ast.unparse(ast.parse("if a:b=1\nelse :b=  (2)")))
+print(ast.literal_eval("{'a': [1, 2.5, None], 'b': (True,)}"))
+#--- p111
+try:
+    import pyfiglet
+except ModuleNotFoundError as e:
+    print("Could not import:", e)
+    pyfiglet = None
+
+def banner(text):
+    if pyfiglet:
+        return pyfiglet.figlet_format(text)
+    line = "=" * (len(text) + 6)
+    return f"{line}\n|| {text} ||\n{line}"
+
+print(banner("Welcome!"))
+import colorama
+colorama.init()
+print(colorama.Fore.RED + "red text")
+#--- p113
+from bisect import bisect_left, bisect_right, insort
+
+scores = [33, 47, 60, 60, 60, 75, 89, 90, 100]
+
+def grade(score, breakpoints=(60, 70, 80, 90), grades="FDCBA"):
+    return grades[bisect_right(breakpoints, score)]
+
+print([grade(s) for s in scores])
+print(bisect_left(scores, 60), bisect_right(scores, 60))
+insort(scores, 72)
+print(scores)
+
+# longest increasing subsequence length
+def lis(nums):
+    tails = []
+    for n in nums:
+        i = bisect_left(tails, n)
+        tails[i:i + 1] = [n]
+    return len(tails)
+
+print(lis([10, 9, 2, 5, 3, 7, 101, 18]), lis([0, 1, 0, 3, 2, 3]), lis([7, 7, 7]))
+#--- p115
+import difflib
+
+old = """def area(w, h):
+    return w * h
+
+print(area(2, 3))
+""".splitlines(keepends=True)
+new = """def area(width, height):
+    return width * height
+
+print("Area:", area(2, 3))
+print("done")
+""".splitlines(keepends=True)
+
+print("".join(difflib.unified_diff(old, new, "before.py", "after.py")))
+print("".join(difflib.ndiff(["one\n", "two\n", "three\n"], ["ore\n", "tree\n", "emu\n"])))
+print(difflib.get_close_matches("appel", ["ape", "apple", "peach", "puppy"]))
+s = difflib.SequenceMatcher(None, "kitten", "sitting")
+print(round(s.ratio(), 4))
+for op in s.get_opcodes():
+    print(op)
+#--- p117
+class Temperature:
+    def __init__(self, celsius):
+        self.celsius = celsius
+
+    @property
+    def fahrenheit(self):
+        return self.celsius * 9 / 5 + 32
+
+    @fahrenheit.setter
+    def fahrenheit(self, f):
+        self.celsius = (f - 32) * 5 / 9
+
+    @property
+    def celsius(self):
+        return self._c
+
+    @celsius.setter
+    def celsius(self, value):
+        if value < -273.15:
+            raise ValueError("below absolute zero")
+        self._c = value
+
+    @classmethod
+    def from_kelvin(cls, k):
+        return cls(k - 273.15)
+
+    @staticmethod
+    def is_hot(c):
+        return c > 30
+
+
+t = Temperature(25)
+print(t.fahrenheit)
+t.fahrenheit = 212
+print(t.celsius, Temperature.is_hot(t.celsius))
+print(round(Temperature.from_kelvin(300).celsius, 2))
+try:
+    t.celsius = -300
+except ValueError as e:
+    print("ValueError:", e)
+print(Temperature.fahrenheit.fget(t))
+#--- p119
+#Program to calculate simple interest and compound interest
+p=10000
+r=7.5
+t=3
+si=(p*r*t)/100
+ci=p*(1+r/100)**t-p
+print("Simple interest =",si)
+print("Compound interest =",round(ci,2))
+bal=p
+for yr in range(1,t+1):
+    bal=bal+bal*r/100
+    print("Year",yr,"balance",round(bal,2))
+if ci>si:print("Compound is better by",round(ci-si,2))
+#--- p121
+# stdin: "5 3 9 1 9 4"
+nums = list(map(int, input("Numbers separated by spaces: ").split()))
+print(nums)
+unique = sorted(set(nums), reverse=True)
+print("Second largest:", unique[1])
+print("Evens:", [n for n in nums if not n % 2])
+print("Running total:", end=" ")
+t = 0
+for n in nums:
+    t += n
+    print(t, end=" ")
+print()
+#--- p123
+import subprocess
+import sys
+
+r = subprocess.run([sys.executable, "-c", "print('hello from child'); print(2 ** 16)"], capture_output=True, text=True)
+print("code", r.returncode)
+print(r.stdout)
+
+r = subprocess.run([sys.executable, "-c", "import sys; sys.exit(3)"])
+print("code", r.returncode)
+
+r = subprocess.run(
+    [sys.executable, "-c", "print(input()[::-1])"], input="desserts\n", capture_output=True, text=True
+)
+print(r.stdout.strip())
+#--- p125
+import glob
+import os
+import fnmatch
+from pathlib import Path
+
+base = Path("photos")
+(base / "2023").mkdir(parents=True, exist_ok=True)
+(base / "2024").mkdir(exist_ok=True)
+for rel in ["2023/beach.jpg", "2023/notes.txt", "2024/snow.jpg", "2024/snow.png", "cover.jpg"]:
+    (base / rel).write_bytes(b"x" * len(rel))
+
+print(sorted(p.replace(os.sep, "/") for p in glob.glob("photos/**/*.jpg", recursive=True)))
+print(sorted(p.name for p in base.rglob("snow.*")))
+print(sorted(p.as_posix() for p in base.glob("*") if p.is_dir()))
+total = sum(p.stat().st_size for p in base.rglob("*") if p.is_file())
+print("total bytes", total)
+print(fnmatch.filter(["a.py", "b.txt", "c.PY", "test_1.py"], "*.py"), fnmatch.fnmatch("data7.csv", "data[0-9].csv"))
+for p in sorted(base.rglob("*"), reverse=True):
+    p.rmdir() if p.is_dir() else p.unlink()
+base.rmdir()
+print(base.exists())
+#--- p127
+import traceback
+import sys
+
+
+def level3(x):
+    return 10 // x
+
+
+def level2(x):
+    try:
+        return level3(x)
+    except ZeroDivisionError:
+        raise ValueError("bad x")
+
+
+try:
+    level2(0)
+except ValueError as e:
+    traceback.print_exc(file=sys.stdout)
+    print("context:", repr(e.__context__), "cause:", e.__cause__)
+    frames = traceback.extract_tb(e.__traceback__)
+    print([f.name for f in frames], frames[-1].line)
+    print(traceback.format_exception_only(e))
+
+try:
+    level2(None)
+except TypeError as e:
+    e.add_note("x must be an int")
+    print("".join(traceback.format_exception_only(type(e), e)), end="")
+print("still running")
+#--- p129
+squares = [x**2 for x in range(10)]
+print(squares)
+print([x for x in squares if x % 2])
+print({x % 3 for x in squares} == {0, 1})
+print({w: len(w) for w in ("hi", "there")})
+gen = (n for n in range(3))
+print(next(gen), next(gen), next(gen), next(gen, "empty"))
+print([(a, b) for a in range(3) for b in range(a)])
+print(["even" if n % 2 == 0 else "odd" for n in range(4)])
+print(any(x > 50 for x in squares), all(x >= 0 for x in squares))
+print(list(map(lambda x: x + 1, filter(None, [0, 1, 2, 0, 3]))))
+print(dict(zip("abc", range(3))), list(enumerate("xy", 5)))
+print([[1 if i == j else 0 for j in range(4)] for i in range(4)])
+print([y := 5, y ** 2], list(reversed(range(3))))
+#--- p131
+# stdin: "1\n500\n2\n2000\n2\n300\n9\n3\n4\n"
+balance = 1000.0
+print("*** Welcome to Python Bank ATM ***")
+while True:
+    print("1) Deposit  2) Withdraw  3) Balance  4) Quit")
+    choice = input("Choose: ")
+    if choice == "1":
+        amt = float(input("Amount: "))
+        balance += amt
+        print(f"Deposited ${amt:.2f}")
+    elif choice == "2":
+        amt = float(input("Amount: "))
+        if amt > balance:
+            print("Not enough money")
+        else:
+            balance -= amt
+            print(f"Withdrew ${amt:.2f}")
+    elif choice == "3":
+        print(f"Balance: ${balance:.2f}")
+    elif choice == "4":
+        print("Goodbye!")
+        break
+    else:
+        print("Invalid choice")
+#--- p133
+import unicodedata
+
+for ch in "Aé€漢ß½🙂":
+    print(ch, f"U+{ord(ch):04X}", unicodedata.name(ch), unicodedata.category(ch), len(ch.encode("utf-8")))
+
+s1 = "caf\u00e9"
+s2 = "cafe\u0301"
+print(s1, s2, s1 == s2, len(s1), len(s2))
+print(unicodedata.normalize("NFC", s2) == s1)
+
+def strip_accents(s):
+    return "".join(c for c in unicodedata.normalize("NFD", s) if not unicodedata.combining(c))
+
+print(strip_accents("Crème brûlée à São Paulo, Žižek"))
+print(unicodedata.numeric("½"), unicodedata.lookup("GREEK SMALL LETTER PI"))
+print("ﬁ".upper(), "İ".lower().encode("unicode_escape"), "ǆ".title())
+print("naïve".encode("latin-1"), ascii("naïve"))
+try:
+    "漢字".encode("ascii")
+except UnicodeEncodeError as e:
+    print(e)
+#--- p135
+def collatz(n):
+    seq = [n]
+    while n != 1:
+        n = n // 2 if n % 2 == 0 else 3 * n + 1
+        seq.append(n)
+    return seq
+
+print(collatz(6))
+print(len(collatz(27)), max(collatz(27)))
+best = max(range(1, 3000), key=lambda n: len(collatz(n)))
+print("longest chain under 3000 starts at", best)
+
+def digits_sum(n):
+    return sum(int(d) for d in str(n))
+
+print("happy numbers:", end=" ")
+for n in range(1, 50):
+    seen, x = set(), n
+    while x != 1 and x not in seen:
+        seen.add(x)
+        x = sum(int(d) ** 2 for d in str(x))
+    if x == 1:
+        print(n, end=" ")
+print()
+print([n for n in range(10, 1000) if sum(int(d) ** len(str(n)) for d in str(n)) == n])
+print(digits_sum(2 ** 1000))
+#--- p137
+import html
+from html.parser import HTMLParser
+
+print(html.escape('<a href="x">Tom & Jerry\'s</a>'))
+print(html.unescape("&lt;b&gt; &copy; &eacute; &#8364; &notreal;"))
+
+
+class LinkFinder(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.links, self.text, self.stack = [], [], []
+
+    def handle_starttag(self, tag, attrs):
+        self.stack.append(tag)
+        if tag == "a":
+            self.links.append(dict(attrs).get("href"))
+
+    def handle_endtag(self, tag):
+        self.stack.pop()
+
+    def handle_data(self, data):
+        if data.strip():
+            self.text.append((">".join(self.stack), data.strip()))
+
+
+p = LinkFinder()
+p.feed("""<html><body><h1>News</h1><p>See <a href="/one">first</a> and
+<a class="ext" href="https://e.com/?a=1&amp;b=2">second</a>.</p></body></html>""")
+print(p.links)
+for where, t in p.text:
+    print(f"{where:<22}{t}")
+#--- p139
+import gzip
+import os
+
+text = "line of text number {}\n"
+with gzip.open("big.log.gz", "wt", encoding="utf-8") as f:
+    for i in range(1000):
+        f.write(text.format(i))
+
+with gzip.open("big.log.gz", "rt", encoding="utf-8") as f:
+    lines = f.readlines()
+
+print(len(lines), lines[0].strip(), "...", lines[-1].strip())
+raw = sum(len(l) for l in lines)
+print("smaller than original:", os.path.getsize("big.log.gz") < raw)
+with open("big.log.gz", "rb") as f:
+    print("magic:", f.read(2).hex())
+print(gzip.decompress(gzip.compress(b"round trip")))
+os.remove("big.log.gz")
+#--- p141
+import warnings
+import sys
+
+
+def show(message, category, filename, lineno, file=None, line=None):
+    print(f"[{category.__name__}] {message}")
+
+
+warnings.showwarning = show
+warnings.simplefilter("always")
+
+
+def old_api(x):
+    warnings.warn("old_api() is deprecated, use new_api()", DeprecationWarning, stacklevel=2)
+    return x * 2
+
+
+print(old_api(4))
+warnings.warn("just so you know")
+
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    old_api(1)
+    old_api(2)
+print(len(caught), caught[0].category.__name__, caught[0].message)
+
+with warnings.catch_warnings():
+    warnings.simplefilter("error")
+    try:
+        old_api(3)
+    except DeprecationWarning as w:
+        print("turned into an error:", w)
+#--- p143
+# stdin: "Paris\n4\nblue whale\n"
+questions = [
+    ("Capital of France?", "paris"),
+    ("2 + 2 = ?", "4"),
+    ("Largest animal on earth?", "blue whale"),
+]
+extra = [("Red planet?", "mars")]
+
+score = 0
+for q, answer in questions:
+    reply = input(q + " ").strip().lower()
+    if reply == answer:
+        print("Correct!")
+        score += 1
+    else:
+        print("Wrong, it was", answer)
+print(f"You scored {score}/{len(questions)} ({score / len(questions):.0%})")
+#--- p145
+def make_counter(start=0):
+    count = start
+
+    def inc(by=1):
+        nonlocal count
+        count += by
+        return count
+    return inc
+
+
+c1 = make_counter()
+c2 = make_counter(100)
+print(c1(), c1(), c2(5), c1(10))
+print(c1.__closure__[0].cell_contents)
+
+funcs = [lambda: i for i in range(3)]
+print([f() for f in funcs])
+funcs = [lambda i=i: i for i in range(3)]
+print([f() for f in funcs])
+
+x = "global"
+def scope():
+    x = "local"
+    def inner():
+        global x
+        x = "changed"
+    inner()
+    return x
+print(scope(), x)
+
+compose = lambda *fs: lambda v: [v := f(v) for f in fs][-1]
+print(compose(str.strip, str.title, len)("  hello there "))
+#--- p147
+# Bank queue simulation with a class for each customer
+import random
+random.seed(99)
+
+class Customer:
+    count = 0
+    def __init__(self, arrival):
+        Customer.count += 1
+        self.id = Customer.count
+        self.arrival = arrival
+        self.service = random.randint(2, 6)
+    def __repr__(self):
+        return f"C{self.id}"
+
+queue, now_serving, left = [], None, 0
+waits = []
+for minute in range(20):
+    if random.random() < 0.35:
+        c = Customer(minute)
+        queue.append(c)
+        print(f"{minute:02d} {c} arrives, queue={queue}")
+    if now_serving and left == 0:
+        print(f"{minute:02d} {now_serving} leaves")
+        now_serving = None
+    if not now_serving and queue:
+        now_serving = queue.pop(0)
+        left = now_serving.service
+        waits.append(minute - now_serving.arrival)
+        print(f"{minute:02d} {now_serving} at the counter for {left} min")
+    if now_serving:
+        left -= 1
+print("served:", len(waits), "average wait:", round(sum(waits) / len(waits), 2) if waits else 0)
+#--- p149
+import json
+import os
+
+# simple contact book stored as json
+def save(contacts):
+    with open("contacts.json", "w", encoding="utf-8") as f:
+        json.dump(contacts, f, ensure_ascii=False, indent=2)
+
+def load():
+    with open("contacts.json", encoding="utf-8") as f:
+        return json.load(f)
+
+save([])
+for name, phone in [("Åsa", "+46 70 123"), ("Bo", "555-1234"), ("Çelik", None)]:
+    book = load()
+    book.append(dict(name=name, phone=phone))
+    save(book)
+
+for c in sorted(load(), key=lambda c: c["name"], reverse=True):
+    print(c["name"], c["phone"] or "(no phone)")
+
+with open("contacts.json", "a") as f:
+    f.write("oops")
+try:
+    load()
+except json.JSONDecodeError as e:
+    print("Corrupted file:", e.msg, "line", e.lineno, "column", e.colno)
+os.remove("contacts.json")
+#--- p151
+# stdin: "Hello world hello\nPython is fun, hello Python!\n"
+import sys
+import re
+
+text = sys.stdin.read().lower()
+words = re.findall(r"[a-z']+", text)
+counts = {}
+for w in words:
+    counts[w] = counts.get(w, 0) + 1
+
+width = max(map(len, counts))
+for w, c in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
+    print(f"{w:>{width}} | {'█' * c} {c}")
+#--- p153
+import csv
+
+# messy survey data cleanup
+raw = [
+    ["  Name ", "Age", "Likes Pizza?"],
+    ["ana", "34", "Y"],
+    ["Ben ", "n/a", "yes"],
+    ["", "", ""],
+    ["CARLA", "29", "no"],
+    ["ana", "34", "Y"],
+    ["dmitri", "41.0", "N "],
+]
+header = [h.strip().lower().rstrip("?").replace(" ", "_") for h in raw[0]]
+clean, seen = [], set()
+for r in raw[1:]:
+    if not any(r) or tuple(r) in seen:
+        continue
+    seen.add(tuple(r))
+    rec = dict(zip(header, (c.strip() for c in r)))
+    rec["name"] = rec["name"].title()
+    try:
+        rec["age"] = int(float(rec["age"]))
+    except ValueError:
+        rec["age"] = None
+    rec["likes_pizza"] = rec["likes_pizza"].lower().startswith("y")
+    clean.append(rec)
+
+with open("clean.tsv", "w", newline="") as f:
+    w = csv.DictWriter(f, header, delimiter="\t", lineterminator="\n")
+    w.writeheader()
+    w.writerows(clean)
+print(open("clean.tsv").read())
+ages = [r["age"] for r in clean if r["age"] is not None]
+print("mean age", round(sum(ages) / len(ages), 2), "missing", sum(r["age"] is None for r in clean))
+print("pizza fans:", ", ".join(r["name"] for r in clean if r["likes_pizza"]))
+#--- p155
+import zipfile
+import os
+
+with zipfile.ZipFile("bundle.zip", "w", zipfile.ZIP_DEFLATED) as z:
+    z.writestr("hello.txt", "Hello zip\n")
+    z.writestr("data/numbers.csv", "\n".join(str(i) for i in range(50)))
+
+with zipfile.ZipFile("bundle.zip") as z:
+    print(z.namelist())
+    for info in z.infolist():
+        print(info.filename, info.file_size, info.is_dir())
+    print(z.read("hello.txt").decode(), end="")
+    print("bad file:", z.testzip())
+    with z.open("data/numbers.csv") as f:
+        print(sum(int(line) for line in f))
+    try:
+        z.read("nope.txt")
+    except KeyError as e:
+        print("KeyError:", e)
+
+print(zipfile.is_zipfile("bundle.zip"))
+os.unlink("bundle.zip")
+#--- p157
+import re
+
+emails = ["ann@example.com", "bad@", "x.y+z@mail.co.uk", "no spaces@a.com", "@nope.org"]
+rx = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
+for e in emails:
+    print(f"{e:<20}", "valid" if rx.fullmatch(e) else "invalid")
+
+print(re.split(r"[,;\s]+", "a, b;c   d,e"))
+print(re.sub(r"(\w+) (\w+)", r"\2 \1", "hello world foo bar"))
+print(re.sub(r"\d+", lambda m: str(int(m[0]) * 2), "3 cats and 12 dogs"))
+print(re.findall(r"#(\w+)", "I #love #python3 so much #100DaysOfCode"))
+m = re.search(r"(?P<area>\d{3})-(?P<num>\d{4})", "call 555-1234 now")
+print(m.group(), m.groups(), m.span("num"), m.start())
+print(re.findall(r"(?<=\$)\d+(?:\.\d\d)?", "costs $15 or $22.50, not 30"))
+print(re.match(r"b", "abc"), re.escape("1+1=2?"))
+snake = re.sub(r"(?<!^)(?=[A-Z])", "_", "someVariableName").lower()
+print(snake, re.sub(r"_(\w)", lambda m: m[1].upper(), snake))
+print(re.findall(r"<(.+?)>", "<a><b>"), re.findall(r"<(.+)>", "<a><b>"))
+try:
+    re.compile(r"(unclosed")
+except re.error as err:
+    print("re.error:", err)
+#--- p159
+"""Sudoku solver using backtracking"""
+puzzle = """
+53..7....
+6..195...
+.98....6.
+8...6...3
+4..8.3..1
+7...2...6
+.6....28.
+...419..5
+....8..79
+""".split()
+
+grid = [[0 if ch == "." else int(ch) for ch in row] for row in puzzle]
+
+def ok(r, c, n):
+    if n in grid[r] or any(grid[i][c] == n for i in range(9)):
+        return False
+    br, bc = r // 3 * 3, c // 3 * 3
+    return all(grid[i][j] != n for i in range(br, br + 3) for j in range(bc, bc + 3))
+
+def solve():
+    for r in range(9):
+        for c in range(9):
+            if grid[r][c] == 0:
+                for n in range(1, 10):
+                    if ok(r, c, n):
+                        grid[r][c] = n
+                        if solve():
+                            return True
+                        grid[r][c] = 0
+                return False
+    return True
+
+print("solved:", solve())
+for i, row in enumerate(grid):
+    if i % 3 == 0 and i:
+        print("------+-------+------")
+    print(" | ".join(" ".join(map(str, row[k:k + 3])) for k in (0, 3, 6)))
+#--- p161
+import sys
+
+config = {"mode": "fast", "workers": 0}
+
+def check(cfg):
+    if cfg["workers"] < 1:
+        sys.exit("fatal: at least one worker is needed")
+    print("config is fine")
+
+try:
+    print("checking config")
+    check(config)
+finally:
+    print("cleanup")
+#--- p163
+class Vector:
+    __slots__ = ("x", "y")
+
+    def __init__(self, x, y):
+        self.x, self.y = x, y
+
+    def __repr__(self): return f"Vector({self.x!r}, {self.y!r})"
+    def __add__(self, o): return Vector(self.x + o.x, self.y + o.y)
+    def __sub__(self, o): return self + -o
+    def __neg__(self): return Vector(-self.x, -self.y)
+    def __mul__(self, k):
+        if isinstance(k, Vector):
+            return self.x * k.x + self.y * k.y
+        if isinstance(k, (int, float)):
+            return Vector(self.x * k, self.y * k)
+        return NotImplemented
+    def __rmul__(self, k): return self * k
+    def __abs__(self): return (self * self) ** 0.5
+    def __bool__(self): return bool(self.x or self.y)
+    def __eq__(self, o): return (self.x, self.y) == (o.x, o.y)
+    def __iter__(self): return iter((self.x, self.y))
+    def __format__(self, spec): return f"<{self.x:{spec}}, {self.y:{spec}}>"
+
+
+v, w = Vector(3, 4), Vector(1, -2)
+print(v + w, v - w, 2 * v, v * w, abs(v))
+print(bool(Vector(0, 0)), v == Vector(3, 4), list(v), f"{v:.2f}")
+try:
+    v.z = 1
+except AttributeError as e:
+    print("AttributeError:", e)
+print(v.__mul__("a"))
+#--- p165
+import secrets
+import hmac
+import string
+
+token = secrets.token_hex(16)
+print(len(token), all(c in string.hexdigits for c in token))
+print(len(secrets.token_bytes(10)), len(secrets.token_urlsafe(24)) >= 32)
+
+alphabet = string.ascii_letters + string.digits
+pw = "".join(secrets.choice(alphabet) for _ in range(12))
+print("password length", len(pw), "alnum:", pw.isalnum())
+print(all(0 <= secrets.randbelow(6) < 6 for _ in range(100)))
+print(secrets.compare_digest("abc", "abc"), secrets.compare_digest(b"abc", b"abd"))
+
+sig = hmac.new(b"key", b"The quick brown fox jumps over the lazy dog", "sha256").hexdigest()
+print(sig)
+print(hmac.compare_digest(sig, sig.upper().lower()))
+#--- p167
+from typing import Callable, Iterable, Literal, Self, overload, assert_never
+from dataclasses import dataclass
+
+
+def first[T](xs: Iterable[T], pred: Callable[[T], bool] = lambda _: True) -> T | None:
+    return next((x for x in xs if pred(x)), None)
+
+
+class Box[T]:
+    def __init__(self, value: T) -> None:
+        self.value = value
+
+    def map[U](self, f: Callable[[T], U]) -> "Box[U]":
+        return Box(f(self.value))
+
+    def __repr__(self) -> str:
+        return f"Box({self.value!r})"
+
+
+type Expr = Num | Add | Mul
+type Mode = Literal["r", "w"]
+
+
+@dataclass
+class Num:
+    n: float
+
+
+@dataclass
+class Add:
+    a: Expr
+    b: Expr
+
+
+@dataclass
+class Mul:
+    a: Expr
+    b: Expr
+
+
+def ev(e: Expr) -> float:
+    match e:
+        case Num(n):
+            return n
+        case Add(a, b):
+            return ev(a) + ev(b)
+        case Mul(a, b=Num(0)) | Mul(Num(0), b=a):
+            return 0
+        case Mul(a, b):
+            return ev(a) * ev(b)
+        case _:
+            assert_never(e)
+
+
+print(first([1, 5, 8], lambda x: x > 4), first([]))
+print(Box("7").map(int).map(lambda n: n / 2))
+print(ev(Add(Num(2), Mul(Num(3), Num(4)))), ev(Mul(Num(0), Num(9))))
+print(Expr, Mode.__value__, Box.__type_params__, first.__type_params__[0].__name__)
+print(Add(Num(1), Num(2)))
+#--- p169
+from collections.abc import Mapping, Sequence, MutableSet, Iterable
+
+
+class CaseInsensitive(Mapping):
+    def __init__(self, data):
+        self._d = {k.lower(): v for k, v in data.items()}
+
+    def __getitem__(self, k):
+        return self._d[k.lower()]
+
+    def __iter__(self):
+        return iter(self._d)
+
+    def __len__(self):
+        return len(self._d)
+
+
+class Squares(Sequence):
+    def __init__(self, n):
+        self.n = n
+
+    def __len__(self):
+        return self.n
+
+    def __getitem__(self, i):
+        if isinstance(i, slice):
+            return [self[j] for j in range(*i.indices(self.n))]
+        if i < 0:
+            i += self.n
+        if not 0 <= i < self.n:
+            raise IndexError(i)
+        return i * i
+
+
+h = CaseInsensitive({"Content-Type": "text/html", "Host": "x"})
+print(h["CONTENT-TYPE"], "host" in h, h.get("nope"), dict(h), list(h.items()))
+s = Squares(6)
+print(list(s), s[-1], s[1:4], 16 in s, s.index(9), list(reversed(s)))
+print(isinstance([], Iterable), isinstance("x", Sequence), issubclass(set, MutableSet))
+try:
+    s[10]
+except IndexError as e:
+    print("IndexError", e)
+#--- p171
+# stdin: "[{\"id\": 1, \"qty\": 3, \"price\": 2.5}, {\"id\": 2, \"qty\": 1, \"price\": 10}, {\"id\": 3, \"qty\": 0, \"price\": 99}]"
+import json, sys
+
+orders = json.load(sys.stdin)
+print(type(orders).__name__, len(orders))
+for o in orders:
+    o["total"] = o["qty"] * o["price"]
+json.dump([o for o in orders if o["total"]], sys.stdout, indent=1)
+print()
+print("sum", sum(o["total"] for o in orders))
+#--- p173
+#include <stdio.h> -- oops wrong language, let's go again
+total = 0
+for item in range(5):
+    total =+ item
+print("total (bug!)", total)
+
+total = 0
+for item in range(5):
+    total += item
+print("total", total)
+
+a = [1, 2, 3]
+b = a
+b += [4]
+print(a, b)
+b = b + [5]
+print(a, b)
+print(0.1 * 3, 3 * 0.1 == 0.3, 1 / 3)
+print(True + True, "a" < "B", [1, 2] < [1, 3], None == False)
+print(type(5 / 1), type(5 // 1), 2 ** 0.5, 10 ** -2, round(2.675, 2))
+#--- p175
+def add_time(h, m, extra):
+    m = m + extra
+    h = (h + m // 60) % 24
+    m = m % 60
+    return f"{h:02d}:{m:02d}"
+
+print(add_time(9, 45, 30))
+print(add_time(23, 59, 2))
+print(add_time(0, 0, 1440))
+
+def leap(y):
+	return y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)
+
+print([y for y in (1900, 2000, 2023, 2024) if leap(y)])
+if True:
+    print("four spaces")
+	print("then a tab")
+#--- p177
+# stdin: "MCMXCIV\n42\niv\nhello\n"
+import sys
+
+VALS = dict(I=1, V=5, X=10, L=50, C=100, D=500, M=1000)
+
+def from_roman(s):
+    total = 0
+    for a, b in zip(s, s[1:] + " "):
+        v = VALS[a]
+        total += -v if VALS.get(b, 0) > v else v
+    return total
+
+for line in sys.stdin:
+    s = line.strip().upper()
+    if s.isdigit():
+        print(s, "is already a number")
+    elif set(s) <= set(VALS):
+        print(s, "=", from_roman(s))
+    else:
+        print(repr(line), "is not Roman")
+#--- p179
+# stdin: "Nora\n88 92 79\nOmar\n60 71\nstop\n"
+gradebook = {}
+while True:
+    name = input("Student (or stop): ")
+    if name == "stop":
+        break
+    gradebook[name] = [int(g) for g in input("Grades: ").split()]
+
+with open("gradebook.csv", "w") as out:
+    out.write("name,average\n")
+    for name, grades in gradebook.items():
+        out.write(f"{name},{sum(grades) / len(grades):.1f}\n")
+
+print()
+with open("gradebook.csv") as f:
+    next(f)
+    for line in f:
+        name, avg = line.strip().split(",")
+        print(f"{name} has average {avg}", "(honours)" if float(avg) >= 85 else "")
+#--- p181
+import locale
+import os
+
+locale.setlocale(locale.LC_ALL, "C")
+print(locale.setlocale(locale.LC_NUMERIC))
+print(locale.format_string("%.2f", 1234567.891, grouping=True))
+print(locale.localeconv()["decimal_point"], locale.atof("3.25"), locale.atoi("42"))
+print(sorted(["banana", "Apple", "cherry"], key=locale.strxfrm))
+print(sorted(["banana", "Apple", "cherry"], key=str.casefold))
+
+os.environ["MY_APP_MODE"] = "test"
+print(os.environ.get("MY_APP_MODE"), os.getenv("MY_APP_NOTHING", "unset"))
+print(os.path.expandvars("mode is $MY_APP_MODE"))
+print(os.path.normpath("a/./b/../c//d"), os.path.commonpath(["/x/y/z", "/x/y/w"]), os.path.relpath("/a/b", "/a/c"))
+#--- p183
+import math
+import random
+
+# Monte Carlo pi and a random walk
+random.seed(2024)
+inside = 0
+N = 50_000
+for i in range(1, N + 1):
+    x, y = random.random(), random.random()
+    if x * x + y * y <= 1:
+        inside += 1
+    if i in (100, 1000, 10_000, N):
+        est = 4 * inside / i
+        print(f"{i:>6} points: pi ~ {est:.5f} (error {abs(est - math.pi):.5f})")
+
+pos = 0
+path = [pos]
+for _ in range(25):
+    pos += random.choice((-1, 1))
+    path.append(pos)
+print(path)
+for p in path[:10]:
+    print(" " * (p + 12) + "o")
+#--- p185
+# stdin: "3\n10 3\n-7 2\n5 0\n"
+# Competitive programming style: T test cases
+import sys
+input = sys.stdin.readline
+
+def solve(a, b):
+    if b == 0:
+        return "undefined"
+    q = abs(a) // abs(b)
+    if (a < 0) != (b < 0):
+        q = -q
+    return f"{q} {a - q * b}"
+
+t = int(input())
+out = []
+for case in range(1, t + 1):
+    a, b = map(int, input().split())
+    out.append(f"Case #{case}: {solve(a, b)}")
+sys.stdout.write("\n".join(out) + "\n")
+#--- p187
+import ipaddress
+from email.message import EmailMessage
+from email import message_from_string
+
+net = ipaddress.ip_network("192.168.1.0/29")
+print(net.num_addresses, net.netmask, net.broadcast_address)
+print([str(h) for h in net.hosts()])
+print(ipaddress.ip_address("10.0.0.7").is_private, ipaddress.ip_address("::1").is_loopback)
+print(ipaddress.ip_address("192.168.1.5") in net, int(ipaddress.ip_address("1.2.3.4")))
+try:
+    ipaddress.ip_address("300.1.1.1")
+except ValueError as e:
+    print(e)
+
+msg = EmailMessage()
+msg["Subject"] = "Lunch?"
+msg["From"] = "me@example.com"
+msg["To"] = "you@example.com"
+msg.set_content("Pizza at noon.\n")
+print(msg.as_string())
+back = message_from_string(msg.as_string())
+print(back["subject"], back.get_content_type(), back.get_payload().strip())
+#--- p189
+# stdin: "s3cret\nletmein\nopen sesame\n"
+PASSWORD = "swordfish"
+attempts = 3
+while attempts > 0:
+    guess = input("Password: ")
+    if guess == PASSWORD:
+        print("Access granted")
+        break
+    attempts -= 1
+    print("Wrong!", attempts, "attempts left")
+else:
+    print("Account locked")
+    raise SystemExit(1)
+#--- p191
+total_sales = [1200, 950, 1780, 600]
+months = ["Jan", "Feb", "Mar", "Apr"]
+
+biggest = max(total_sales)
+for month, sale in zip(months, total_sales):
+    bar = "█" * round(sale / biggest * 30)
+    print(f"{month} {bar} {sale}")
+
+print("Best:", months[total_sales.index(biggest)])
+growth = [(b - a) / a * 100 for a, b in zip(total_sales, total_sales[1:])]
+print(", ".join(f"{g:+.1f}%" for g in growth))
+
+height = 6
+for level in range(height, 0, -1):
+    print("".join(" ## " if s / biggest * height >= level - 0.5 else "    " for s in total_sales).rstrip())
+print(" ".join(months))
+
+with open("sales.txt", "w") as f:
+    for m, s in zip(months, total_sales):
+        f.write(f"{m}\t{s}\n")
+with open("sales.txt") as f:
+    print("total from file:", sum(int(line.split("\t")[1]) for line in f))
+#--- p193
+import sys
+from datetime import date
+
+# Library management, chatbot style answer
+class Book:
+    def __init__(self, title: str, author: str, copies: int = 1) -> None:
+        self.title = title
+        self.author = author
+        self.copies = copies
+
+    def __str__(self) -> str:
+        return f"'{self.title}' by {self.author} ({self.copies} available)"
+
+
+class Library:
+    FINE_PER_DAY = 0.25
+
+    def __init__(self) -> None:
+        self.books: dict[str, Book] = {}
+        self.loans: dict[tuple[str, str], date] = {}
+
+    def add_book(self, book: Book) -> None:
+        self.books[book.title] = book
+        print(f"Added {book}")
+
+    def borrow(self, who: str, title: str, due: date) -> bool:
+        book = self.books.get(title)
+        if not book or book.copies == 0:
+            print(f"Sorry {who}, '{title}' is not available.")
+            return False
+        book.copies -= 1
+        self.loans[who, title] = due
+        print(f"{who} borrowed '{title}', due {due:%b %d, %Y}")
+        return True
+
+    def give_back(self, who: str, title: str, today: date) -> float:
+        due = self.loans.pop((who, title))
+        self.books[title].copies += 1
+        late = max(0, (today - due).days)
+        fine = late * self.FINE_PER_DAY
+        print(f"{who} returned '{title}' {f'{late} days late, fine ${fine:.2f}' if late else 'on time'}")
+        return fine
+
+
+def main() -> int:
+    lib = Library()
+    lib.add_book(Book("Dracula", "Bram Stoker"))
+    lib.add_book(Book("Ulysses", "James Joyce", 2))
+    lib.borrow("Eve", "Dracula", date(2024, 2, 20))
+    lib.borrow("Sam", "Dracula", date(2024, 2, 21))
+    lib.borrow("Sam", "Ulysses", date(2024, 3, 1))
+    total = lib.give_back("Eve", "Dracula", date(2024, 3, 2))
+    total += lib.give_back("Sam", "Ulysses", date(2024, 2, 28))
+    print("Fines collected:", total)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+#--- p195
+# stdin: "The year 2023 had 365 days\n"
+s = input("Type a sentence: ")
+letters = digits = spaces = other = 0
+for ch in s:
+    if ch.isalpha():
+        letters += 1
+    elif ch.isdigit():
+        digits += 1
+    elif ch.isspace():
+        spaces += 1
+    else:
+        other += 1
+print("Letters", letters, "Digits", digits, "Spaces", spaces, "Other", other)
+print("Longest:", max(s.split(), key=len))
+print("Acronym:", "".join(w[0].upper() for w in s.split()))
+print("Numbers add up to", sum(int(w) for w in s.split() if w.isdigit()))
+#--- p197
+# stdin: "4\n"
+size = int(input("How big? "))
+for i in range(1, size + 1):
+    print(" " * (size - i) + "/" + "__" * (i - 1) + "\\")
+print("Floyd's triangle:")
+n = 1
+for i in range(1, size + 1):
+    for _ in range(i):
+        print(n, end="\t")
+        n += 1
+    print()
+print("Pascal's triangle:")
+row = [1]
+for _ in range(size + 1):
+    print(" ".join(map(str, row)).center(size * 4))
+    row = [1] + [a + b for a, b in zip(row, row[1:])] + [1]
+#--- p199
+def tokenize(src):
+    out, num = [], ""
+    for ch in src + " ":
+        if ch.isdigit() or ch == ".":
+            num += ch
+            continue
+        if num:
+            out.append(float(num))
+            num = ""
+        if ch in "+-*/()":
+            out.append(ch)
+        elif not ch.isspace():
+            raise SyntaxError(f"unexpected character {ch!r}")
+    return out
+
+
+PREC = {"+": 1, "-": 1, "*": 2, "/": 2}
+
+
+def to_rpn(tokens):
+    out, stack = [], []
+    for t in tokens:
+        if isinstance(t, float):
+            out.append(t)
+        elif t == "(":
+            stack.append(t)
+        elif t == ")":
+            while stack[-1] != "(":
+                out.append(stack.pop())
+            stack.pop()
+        else:
+            while stack and stack[-1] != "(" and PREC[stack[-1]] >= PREC[t]:
+                out.append(stack.pop())
+            stack.append(t)
+    return out + stack[::-1]
+
+
+def run(rpn):
+    st = []
+    for t in rpn:
+        if isinstance(t, float):
+            st.append(t)
+        else:
+            b, a = st.pop(), st.pop()
+            st.append({"+": a + b, "-": a - b, "*": a * b, "/": a / b if b else float("nan")}[t])
+    return st[0]
+
+
+for e in ["1 + 2 * 3", "(1 + 2) * 3", "10 / 4 - 1", "2 * (3 + 4) * 5", "1 / 0"]:
+    rpn = to_rpn(tokenize(e))
+    print(e, "->", " ".join(map(str, rpn)), "=", run(rpn))
+try:
+    tokenize("2 $ 3")
+except SyntaxError as e:
+    print("SyntaxError:", e)

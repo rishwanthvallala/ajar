@@ -22,7 +22,7 @@ import { DOC_AWARENESS, DOC_NONE, DOC_UPDATE, DOC_WANT, Peers, streamFor } from 
 import { JavacBridge } from "./javac/bridge";
 import { FetchBridge } from "./fetch-bridge";
 import { PreviewBrowser } from "./preview";
-import { at, interpreterFor, prefetch, prefetchBytes, ROOT, Runtime, spareConnection } from "./runtime";
+import { TAKE_LEFT, at, interpreterFor, prefetch, prefetchBytes, ROOT, Runtime, spareConnection } from "./runtime";
 import { interpretersIn, isMakefile, neededBy, quoted, recipesIn, runnerFor, TOOLCHAINS, scriptsIn, withoutHeredocs } from "./toolchains";
 import { type Finished, type Shell } from "./shell";
 import type { TerminalSession } from "./terminals";
@@ -178,6 +178,9 @@ export interface AppHooks {
  */
 const WISP_URL: string = import.meta.env.VITE_WISP_URL ?? "";
 const PREVIEW_ORIGIN = import.meta.env.VITE_PREVIEW_ORIGIN ?? "";
+
+/** How a Run ended, for the status line. */
+const outcome = ({ exitCode, interrupted }: Finished) => (exitCode === 0 ? "done" : interrupted ? "stopped" : `exited ${exitCode}`);
 
 /** Installed before Python first runs, and when it changes: `App.installRequirements`. */
 const REQUIREMENTS = "requirements.txt";
@@ -484,6 +487,11 @@ export class App {
    * the moment it starts until the diff after it has read the sandbox.
    */
   private commandOut = false;
+  /**
+   * What programs changed that ran before the sandbox was up (`runFirst`): put into
+   * it as it comes up, and published from there as any command's work is.
+   */
+  private leftBefore: { changed: [string, Uint8Array][]; gone: string[]; from: Map<string, string> }[] = [];
   /** Files of the pad's the sandbox would not take (`refreshOnce`): missing from it, and not deleted. */
   private readonly outOfSandbox = new Set<string>();
   /**
@@ -649,6 +657,8 @@ export class App {
       // Whether the runtime has been started, is up, and whether its bytes
       // were fetched unasked (`warm`, `prefetchSoon`).
       runtime: () => ({ started: this.runtime !== null, ready: this.runtimeReady, bytes: this.bytes }),
+      // How the last Run went that did not wait for the runtime (`runFirst`).
+      first: () => this.firstRan,
       terminals: () => this.sessions.map((t) => ({ number: t.number, busy: t.busy, front: t === this.session })),
       preview: () => this.preview?.state(),
       lastOutput: () => this.session?.lastOutput ?? "",
@@ -2552,7 +2562,7 @@ export class App {
     // download, and "saved" with it — 11 s on production (review of 28
     // October). What the sandbox reads is settled before a command runs.
     void this.runtime?.then(async (rt) => {
-      for (const c of changes) if (this.current(c.path) === c.content) await rt.write(c.path, c.content);
+      for (const c of changes) if (this.current(c.path) === c.content) await this.intoSandbox(rt, c.path, () => c.content!);
     }).catch(() => {});
     this.peers?.moved(seq);
   }
@@ -2889,6 +2899,16 @@ export class App {
    * downloads what it needs then.
    */
   private prefetchSoon(): void {
+    // The page's half of a first Run, some kilobytes: on any line. And the worker's, 1.5 MB,
+    // from when a pointer or the keyboard is on the button, which is before it is pressed.
+    const half = () => void import("./first/begin").catch(() => {});
+    if (document.readyState === "complete") half();
+    else window.addEventListener("load", half, { once: true, signal: this.events.signal });
+    for (const near of ["pointerenter", "focus"]) {
+      this.el.run.addEventListener(near, () => {
+        if (!this.runtimeReady && interpreterFor(this.active)) void import("./first/begin").then((first) => first.fetchFirst(), () => {});
+      }, { once: true, signal: this.events.signal });
+    }
     const settled = () => {
       if (this.disposed || this.prefetched) return;
       const loaded = performance.getEntriesByType("resource") as PerformanceResourceTiming[];
@@ -2898,7 +2918,9 @@ export class App {
         return;
       }
       this.bytes = "fetching";
-      void this.mirrored.then(prefetchBytes).then((all) => {
+      // What a first Run starts from before the rest, which it does without.
+      const first = import("./first/begin").then((m) => m.fetchFirst("low")).catch(() => false);
+      void Promise.all([this.mirrored, first]).then(prefetchBytes).then((all) => {
         this.bytes = all ? "fetched" : "failed";
       });
     };
@@ -2939,6 +2961,8 @@ export class App {
       // egress: `connect` is still refused. See docs/dev/networking.md.
       if (PREVIEW_ORIGIN) this.watchForServers(rt);
       await this.catchUp(rt, files, binaries);
+      // And what was run while it was on its way: before anything is run in it.
+      for (const left of this.leftBefore) await this.putLeft(rt, left);
       return rt;
     })().catch((e: unknown) => {
       // Not kept: a download that failed once — a dropped connection, a CDN
@@ -4143,7 +4167,7 @@ export class App {
       if (!this.viewer && this.saveTrouble && this.dirty.size > 0) e.preventDefault();
       // And what a command made that the store has not been reached with,
       // which is nowhere but in this page's sandbox.
-      if (!this.viewer && this.owed) e.preventDefault();
+      if (!this.viewer && (this.owed || this.leftBefore.length > 0)) e.preventDefault();
     }, { signal: this.events.signal });
     // Typing still inside its save delay went nowhere when the tab closed —
     // half a second of it, or two seconds in a big file — unless someone else
@@ -4230,7 +4254,16 @@ export class App {
     const prompt = session.console;
     prompt.hold();
     let held = true, began = false, saves = false;
+    let ranFirst: Finished | null = null;
     try {
+      const first = program ? await this.runFirst(session, ran, plain) : null;
+      if (first?.finished) {
+        held = false;
+        saves = true;
+        ranFirst = first.finished;
+        this.say("", outcome(ranFirst));
+        return;
+      }
       // Asked for at load now, so whether it exists says nothing about whether
       // it is ready — only a Run pressed within the first seconds waits here.
       this.say("loading", this.runtimeReady ? "" : "getting python ready…");
@@ -4266,8 +4299,11 @@ export class App {
       const command = !here || here === "/workspace" ? plain : `(cd /workspace && ${plain})`;
       // Shown the way a typed one would be, because that is what it is: the
       // button is a shortcut for typing, not a second way to execute.
-      prompt.announce(command);
-      countRun(languageOfFile(ran), "run");
+      // It is there already where it was begun without the runtime.
+      if (!first) {
+        prompt.announce(command);
+        countRun(languageOfFile(ran), "run");
+      }
       this.commandOf.set(session, command);
       if (program?.startsWith("python")) await prompt.unlessStopped(() => this.installRequirements(rt, session, sh));
       const running = sh.run(command);
@@ -4284,8 +4320,7 @@ export class App {
       // After the files, so a pad saved for the first time by this Run is
       // there to keep it with.
       this.keepRun(ran, command, finished, session.lastOutput);
-      const { exitCode, interrupted } = finished;
-      this.say("", exitCode === 0 ? "done" : interrupted ? "stopped" : `exited ${exitCode}`);
+      this.say("", outcome(finished));
     } catch (e) {
       const stopped = !began && prompt.stopped.aborted;
       if (held) prompt.resume(stopped ? await prompt.halted() : null);
@@ -4296,6 +4331,7 @@ export class App {
       this.paintRun();
       // What a command in another terminal made meanwhile was left to this.
       if (!saves) void this.afterCommand();
+      if (ranFirst) void this.saveFirst(session, ran, plain, ranFirst, session.lastOutput);
       // A change that arrived mid-run was put off rather than dropped.
       if (this.missed) {
         const forced = this.missedForced;
@@ -4305,6 +4341,113 @@ export class App {
       }
     }
   }
+
+  /**
+   * A Run that does not wait for the runtime: Python started beforehand, on a small
+   * host in a worker, with a copy of the pad's files (first/, docs/dev/first-result.md).
+   * Only while the runtime is not up, and for a program that looks to want no more.
+   *
+   * Null when it is not for one. Without `finished` it was begun here and wants what
+   * is not to be had here: nothing of it is kept, and it is the runtime's to run from
+   * the start.
+   */
+  private async runFirst(session: TerminalSession, ran: string, command: string): Promise<{ finished?: Finished } | null> {
+    // One that changed something is in the sandbox once that is up, and not before.
+    if (this.runtimeReady || session.shell || this.leftBefore.length > 0) return null;
+    const began = performance.now(), prompt = session.console, seed = this.seed();
+    // What it lists is installed first, and by pip.
+    if (/^\s*[^#\s]/m.test(seed[REQUIREMENTS] ?? "")) return null;
+    const { begin } = await import("./first/begin").catch(() => ({ begin: null }));
+    if (prompt.stopped.aborted || !begin) return null;
+    const text = new TextEncoder(), said = new TextDecoder();
+    // As a Run writes the editor's text before it: what was cleared is empty, whatever is stored.
+    for (const path of this.texts.keys()) {
+      const now = this.current(path);
+      if (now !== undefined && Object.hasOwn(seed, path) && (now || this.docs.get(path)?.ready || this.dirty.has(path))) seed[path] = now;
+    }
+    const files: [string, Uint8Array][] = Object.entries(seed).map(([path, contents]) => [path, text.encode(contents)]);
+    for (const [path, base64] of this.binaries) if (!ignored(path)) files.push([path, fromBase64(base64)]);
+    let shown = 0;
+    const run = begin(files, (path) => (Object.hasOwn(seed, path) ? seed[path] : undefined), {
+      program: ran,
+      name: ran,
+      cols: session.cols,
+      rows: session.rows,
+      write: (bytes, drawn) => {
+        shown ||= performance.now() - began;
+        session.output(said.decode(bytes, { stream: true }), drawn);
+      },
+    });
+    if (!run) return null;
+    prompt.announce(command);
+    countRun(languageOfFile(ran), "run");
+    this.say("loading", "getting python ready…");
+    session.first = run;
+    prompt.handOver(run);
+    // The runtime after it, not beside it: they would share the line. The next command wants it.
+    void run.started.then(() => {
+      if (this.busy && session.first === run) this.say("running", "running…");
+      this.warm();
+    });
+    const ended = await run.ended;
+    session.first = null;
+    this.firstRan = { how: ended.how, why: ended.why, first: Math.round(shown), took: Math.round(performance.now() - began) };
+    if (ended.how === "engine") {
+      if (ended.seen) session.repeat();
+      prompt.takeBack(run.typed);
+      return {};
+    }
+    const finished: Finished = { exitCode: ended.code, interrupted: ended.interrupted, left: ended.left };
+    if (ended.changed.length + ended.gone.length > 0) this.leave({ changed: ended.changed, gone: ended.gone, from: new Map(Object.entries(seed)) });
+    if (ended.changed.some(([path]) => path.startsWith("/"))) session.atOpening = TAKE_LEFT;
+    prompt.resume(finished);
+    return { finished };
+  }
+
+  /** For the sandbox: as it comes up, and before anything else uses one that is up, or about to be. */
+  private leave(left: (typeof this.leftBefore)[number]): void {
+    this.leftBefore.push(left);
+    if (!this.runtime) return;
+    const next = this.runtime.then(async (rt) => {
+      await this.putLeft(rt, left);
+      return rt;
+    });
+    this.runtime = next;
+    // Asked for again, it is made anew, and given all of these.
+    next.catch(() => {
+      if (this.runtime === next) this.runtime = null;
+    });
+  }
+
+  private async putLeft(rt: Runtime, { changed, gone, from }: (typeof this.leftBefore)[number]): Promise<void> {
+    const refused = await rt.leftBy(changed, gone, from);
+    if (refused.length) this.say("error", `could not keep what the program wrote: ${refused.join(", ")}`);
+  }
+
+  /** What a `runFirst` left, saved: its files from the sandbox they are put into, when that is up, and then its output. */
+  private async saveFirst(session: TerminalSession, ran: string, command: string, finished: Finished, output: string): Promise<void> {
+    for (let tries = 0; ; tries++) {
+      try {
+        const rt = await this.ensureRuntime();
+        // A command that runs by now sends all there is at its end.
+        if (!this.busy) await this.publish(rt);
+        this.leftBefore = [];
+        if (this.disposed) return;
+        this.keepRun(ran, command, finished, output);
+        // The next line there wants a shell, which a Run used to leave behind it.
+        void session.ensureShell().catch(() => {});
+        return;
+      } catch (e) {
+        if (this.disposed) return;
+        // Nothing shows it otherwise: the Run itself was done.
+        if (tries === 3 && this.leftBefore.length > 0) return this.say("error", `what ${ran} wrote is not saved yet: ${(e as Error).message}`);
+        if (tries === 3) return;
+        await new Promise((r) => setTimeout(r, 3000 * 2 ** tries));
+      }
+    }
+  }
+
+  private firstRan: { how: string; why: string; first: number; took: number } | null = null;
 
   /**
    * Sync after anything the shell did, typed or clicked.

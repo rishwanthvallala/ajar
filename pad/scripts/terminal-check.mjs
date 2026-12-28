@@ -189,7 +189,8 @@ try {
     expect("…and the line that was stopped never ran", !(await known("stopped-line.txt")) && (await rows()).some((l) => l.includes("No such file")), (await rows()).filter(Boolean).slice(-2).join(" | "));
 
     await early();
-    await page.evaluate(() => window.monaco.editor.getEditors()[0].setValue("open('run-was-stopped.txt', 'w').close()\n"));
+    // Of threads, or it would be over before it is stopped (first-check.mjs).
+    await page.evaluate(() => window.monaco.editor.getEditors()[0].setValue("import threading\nopen('run-was-stopped.txt', 'w').close()\n"));
     await page.click("#run"); await settle(700);
     expect("Run is Stop from the moment it is pressed", (await button()) === "Stop", await button());
     await page.click("#run"); await settle();

@@ -58,7 +58,7 @@ const sdkRoot = new URL("../", pathToFileURL(sdkEntry));
  * `pkg/`: scripts/runtime/README.md. Not in git; got here, with our bash and
  * programs, by whatever builds or serves the pad first (built.mjs).
  */
-const engineRoot = await runtime(console.log);
+const { engine: engineRoot, first: firstRoot } = await runtime(console.log);
 const SDK_PARTS: [URL, string][] = [[sdkRoot, "dist"], [engineRoot, "pkg"]];
 
 /** Twelve hex digits of a hash of every file in these folders, with their names. */
@@ -142,8 +142,32 @@ const vendorSdk: Plugin = {
  */
 const SUGGEST = existsSync(new URL("./public/packages/ajar-complete.json", import.meta.url));
 
+/**
+ * What a first Run starts from (docs/dev/first-result.md), at a name of its content's
+ * as the SDK is; and to the page as a module, where that is and what each of Python's
+ * modules opens. None of it where the build has none: Run is then the engine's.
+ */
+const firstRun: Plugin = {
+  name: "first-run",
+  async buildStart() {
+    const all = new URL("./public/vendor/first/", import.meta.url);
+    await rm(all, { recursive: true, force: true });
+    if (!firstRoot) return;
+    // What says what is ahead is in the page.
+    await cp(new URL("first/", firstRoot), new URL(`${FIRST_NAME}/`, all), { recursive: true, filter: (from) => !from.endsWith("ahead.json") });
+  },
+  resolveId: (id) => (id === "virtual:first" ? "\0virtual:first" : null),
+  load(id) {
+    if (id !== "\0virtual:first") return null;
+    if (!firstRoot) return "export default null;";
+    const ahead = readFileSync(new URL("first/ahead.json", firstRoot), "utf8");
+    return `export default { from: ${JSON.stringify(`/vendor/first/${FIRST_NAME}/`)}, ahead: JSON.parse(${JSON.stringify(ahead)}) };`;
+  },
+};
+const FIRST_NAME = firstRoot?.pathname.split("/").at(-2);
+
 export default defineConfig({
-  plugins: [isolation, vendorSdk],
+  plugins: [isolation, vendorSdk, firstRun],
   resolve: { alias: [oneSanitizer()] },
   server: {
     port: 5175,

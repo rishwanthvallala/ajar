@@ -28,7 +28,7 @@ const SCENARIOS = (process.argv[3] ?? ALL.join(",")).split(",");
 const RUNS = Number(process.argv[4] ?? 1);
 const LAB = process.env.LAB === "1";
 const OUTPUT = "wrote 10 rows";
-const RUNTIME_FILE = /\.webc$|wasmer_sdk_js_bg\.wasm$/;
+const RUNTIME_FILE = /\.webc$|wasmer_sdk_js_bg\.wasm$|\/vendor\/first\//;
 /**
  * The page's main thread slowed this many times (CPU_SLOWDOWN), as a cheap
  * laptop's or a phone's: Lighthouse's mobile run is 4. Chrome slows the
@@ -236,6 +236,9 @@ async function returning(context) {
   // Back later, not the same second: what the first visit fetched written to
   // the cache first. Straight after it, on the unshaped link, the return
   // visit downloaded the 17 MB again.
+  // And all of it here: since 28 December the first Run is over before the runtime has
+  // come, and a page opened then shared the line with it.
+  await context.pages().at(-1).waitForFunction(() => window.__pad.runtime().ready, null, { timeout: 300_000 });
   await new Promise((r) => setTimeout(r, 2000));
   const page = await tab(context);
   const ledger = [];

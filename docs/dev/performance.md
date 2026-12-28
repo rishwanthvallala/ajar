@@ -125,6 +125,21 @@ then typing, saving, Run again and a command, on its page.
 | A command in the terminal, to its output | 46 ms | 47 ms |
 | The suggestion model, once code is typed | 16.12 MB | 0.16 MB (still coming) |
 
+### A first Run since 28 December
+
+The tables above are November's, and the baseline too. A first Run of Python no longer
+waits for the runtime ([first-result.md](first-result.md)): from the button, 0.83 s on
+`cable` for 6.6 and the same with a slow processor for 7.4, 9.5 s on `slow` for 83.9,
+0.24 s unshaped for 1.1, and 0.27 s coming back for 0.97. The page opens as it did. Two numbers are worse for it, and were traded:
+
+- **The second Run**, 283 ms for 227, and 295 for 212 unshaped: it is now the first in the runtime, whose first
+  start of Python the first Run had paid for with the rest of its second.
+- **A visitor who never runs anything** fetches 1.6 MB more once the page has settled, at
+  a low priority, beside the 14 MB that were fetched then already.
+
+A return visit is measured once the runtime has come: the first Run is over so early
+now that the page opened after it shared the line with the rest, and took 2.6 s.
+
 ### Two people in one pad
 
 A key typed in one browser, to the change in the other's (p50 / p95):

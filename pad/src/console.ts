@@ -61,6 +61,12 @@ export class Stopped extends Error {
   }
 }
 
+/** What has the terminal in a shell's place: a program that waits for none (first/first-run.ts). */
+export interface Foreground {
+  type(text: string): void;
+  interrupt(insist: boolean): void;
+}
+
 interface Search {
   query: string;
   /** Index into history of the current match; history.length means none yet. */
@@ -96,6 +102,8 @@ export class Console {
   private turn = new AbortController();
   /** Whether the shell has it yet, and with it whatever is typed. */
   private handed = false;
+  /** Who has it, where that is not the shell. */
+  private foreground: Foreground | null = null;
   /** Typed before that, for it: a terminal keeps what is typed ahead. */
   private early: string[] = [];
   /** A terminal may split one escape sequence across several callbacks. */
@@ -191,6 +199,8 @@ export class Console {
         this.early.push(data);
         return;
       }
+      // It has a line discipline of its own, and knows a ctrl-d.
+      if (this.foreground) return this.foreground.type(data.replace(/\r/g, "\n"));
       if (data === "\x04" && !fullScreen) {
         void this.shell?.closeStdin().catch(() => {});
         return;
@@ -576,6 +586,7 @@ export class Console {
     this.early = [];
     // Not written over a full-screen program's display.
     if (!this.hooks.fullScreen?.()) this.screen.write("^C\r\n");
+    if (this.foreground) return this.foreground.interrupt(insist);
     this.turn.abort();
     // What is in the shell now, which before the line itself can be pip,
     // installing what it needs. Not the question about a line: it is short.
@@ -591,6 +602,7 @@ export class Console {
   private newTurn(): AbortSignal {
     this.turn = new AbortController();
     this.handed = false;
+    this.foreground = null;
     this.early = [];
     return this.turn.signal;
   }
@@ -618,10 +630,18 @@ export class Console {
     while (this.openShell()?.busy) await new Promise((r) => setTimeout(r, 20));
   }
 
-  /** The shell has the line, and is given what was typed since Enter. */
-  handOver(): void {
+  /** The shell has the line, or `to` has, and is given what was typed since Enter. */
+  handOver(to: Foreground | null = null): void {
     this.handed = true;
+    this.foreground = to;
     for (const data of this.early.splice(0)) this.handle(data);
+  }
+
+  /** The line is nobody's again, and goes to the shell: with `typed`, which had been given to another. */
+  takeBack(typed: string): void {
+    this.handed = false;
+    this.foreground = null;
+    if (typed) this.early.unshift(typed);
   }
 
   private setRunning(running: boolean): void {

@@ -107,7 +107,30 @@ async function answers(built) {
   if (after !== before) await put(path, after);
 }
 
-/** Every built file in the mirror, fetched if it is not; returns the engine's folder, unpacked. */
+/** Where the mirror is, and which file in it is the registry's python. */
+export async function mirrored() {
+  const [recorded, files] = await Promise.all(["registry.json", "manifest.json"].map(async (n) => JSON.parse(await readFile(PACKAGES + n, "utf8"))));
+  for (const { v3 } of recorded["python/python"].data.getPackage.versions) {
+    const file = files[v3?.piritaDownloadUrl];
+    if (file) return { packages: PACKAGES, python: file.slice("/packages/".length) };
+  }
+  throw new Error("the mirror has no python: run pad/scripts/fetch-packages.mjs");
+}
+
+/** An archive of `add`'s, unpacked once under target/: the folder it is in. */
+async function unpacked(name, { file, sha256: hash }) {
+  const to = `${ROOT}target/pad-${name}/${hash.slice(0, 16)}`;
+  if (!existsSync(to)) {
+    const part = `${to}.${process.pid}`;
+    await mkdir(part, { recursive: true });
+    await run("tar", ["-xzf", PACKAGES + file, "-C", part]);
+    // Another build may have been first; its copy is the same.
+    await rename(part, to).catch(() => rm(part, { recursive: true, force: true }));
+  }
+  return pathToFileURL(`${to}/`);
+}
+
+/** Every built file in the mirror, fetched if it is not; returns the folders of the engine and of a first Run's Python. */
 export async function runtime(say = () => {}) {
   const built = await list();
   await mkdir(PACKAGES, { recursive: true });
@@ -130,16 +153,17 @@ export async function runtime(say = () => {}) {
   );
   await answers(built);
 
-  const { file, sha256: hash } = built.engine;
-  const to = `${ROOT}target/pad-engine/${hash.slice(0, 16)}`;
-  if (!existsSync(to)) {
-    const part = `${to}.${process.pid}`;
-    await mkdir(part, { recursive: true });
-    await run("tar", ["-xzf", PACKAGES + file, "-C", part]);
-    // Another build may have been first; its copy is the same.
-    await rename(part, to).catch(() => rm(part, { recursive: true, force: true }));
+  // A first Run and the ones after it are the same Python, or a program could change
+  // its mind between them. CI has no mirror to ask.
+  if (built.first && existsSync(`${PACKAGES}registry.json`) && existsSync(`${PACKAGES}manifest.json`)) {
+    const { python } = await mirrored();
+    if (python !== built.first.python) {
+      throw new Error(`a first Run's Python was made from ${built.first.python}, and the mirror has ${python}: node pad/scripts/runtime/pack.mjs first`);
+    }
   }
-  return pathToFileURL(`${to}/`);
+
+  const [engine, first] = await Promise.all([unpacked("engine", built.engine), built.first ? unpacked("first", built.first) : null]);
+  return { engine, first };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {

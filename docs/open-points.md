@@ -553,8 +553,9 @@ Found in November and not started, each written where it belongs:
 the suggestion model's 17 MB holding up a typist's other traffic
 ([performance.md](dev/performance.md), "What the scorecard found"); an office
 behind one address meeting `MAX_OPEN_PER_IP = 8`
-([scaling.md](dev/scaling.md)); and the Python package's 9.3 MB, the largest
-part of a first Run.
+([scaling.md](dev/scaling.md)). The Python package's 9.3 MB, which was the largest
+part of a first Run, is not waited for since 28 December
+([first-result.md](dev/first-result.md)).
 
 ### The box's own packages, which nothing here can see
 
@@ -603,7 +604,8 @@ built here, and took 7.3 s from the button on the lab's `cable`, from 6.4. All b
 0.2 MB of that was a mistake: bash and the process tools went out uncompressed,
 as did git, vim and the rest when first named. The next deploy sends them as they
 should be (`brotli-packages.mjs`, 27 December); the time has not been measured since. The
-engine is 1.2 MB of it, and nobody has tried to make it smaller.
+engine is 1.2 MB of it, and nobody has tried to make it smaller. Since 28 December
+a first Run of Python waits for none of it; the second, and every other language, do.
 
 ### What a program still cannot do with a pad
 

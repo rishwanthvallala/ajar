@@ -4,13 +4,15 @@
 //
 //   ajar-engine-<hash>.tgz     the pkg/ folder of @wasmer/sdk, which the
 //                              pad's build unpacks and serves as its own
+//   ajar-first-<hash>.tgz      what a first Run starts from (scripts/first/build.mjs):
+//                              unpacked and served as the engine is
 //   ajar-<name>-<hash>.webc    a package (with .zst and .gz)
 //   own.json                   the registry's answers for them
 //
 // and into built.json which files those are: that is in git, and committing it
 // is what moves the pad to them (built.mjs).
 //
-//   node pad/scripts/runtime/pack.mjs [engine|bash|<program>...]
+//   node pad/scripts/runtime/pack.mjs [engine|first|bash|<program>...]
 //
 // build.sh runs it after building. bash and procps are there from the start; the
 // others are fetched when a line first names one (src/toolchains.ts). The
@@ -21,9 +23,9 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
-import { add } from "./built.mjs";
+import { add, mirrored } from "./built.mjs";
 
 const run = promisify(execFile);
 
@@ -91,19 +93,19 @@ const mb = (n) => `${(n / 1048576).toFixed(1)} MB`;
 /** The engine's folder as an archive that is the same for the same files. */
 const ARCHIVE = `
 import gzip, os, sys, tarfile
-root, out = sys.argv[1:]
+root, out, name = sys.argv[1:]
 def plain(info):
     info.uid = info.gid = info.mtime = 0
     info.uname = info.gname = ""
     info.mode = 0o755 if info.isdir() else 0o644
     return info
 with open(out, "wb") as raw, gzip.GzipFile("", "wb", 9, raw, 0) as packed, tarfile.open(fileobj=packed, mode="w") as tar:
-    tar.add(root, "pkg", filter=plain)
+    tar.add(root, name, filter=plain)
 `;
 async function engine() {
   if (!existsSync(`${WORK}engine/wasmer_sdk_js_bg.wasm`)) throw new Error(`no ${WORK}engine: run pad/scripts/runtime/engine.sh first`);
   await mkdir(SCRATCH, { recursive: true });
-  await sh("python3", ["-I", "-c", ARCHIVE, `${WORK}engine`, `${SCRATCH}engine.tgz`]);
+  await sh("python3", ["-I", "-c", ARCHIVE, `${WORK}engine`, `${SCRATCH}engine.tgz`, "pkg"]);
   const bytes = await readFile(`${SCRATCH}engine.tgz`);
   await add("engine", "tgz", bytes);
   console.log(`  the engine: ${mb(bytes.length)}`);
@@ -118,9 +120,30 @@ const tools = () => (packer ??= (async () => {
   return `${dir}release/webc-pack`;
 })());
 
+/**
+ * A started Python, for a first Run to begin from (docs/dev/first-result.md): made from
+ * the mirror's own python, so after `fetch-packages.mjs` has brought another it is made
+ * again. The build runs its programs on the pieces and on the whole, and stops where
+ * they differ.
+ */
+async function first() {
+  const { packages, python } = await mirrored();
+  const from = `${WORK}first/python`, to = `${WORK}first/pieces`;
+  await rm(`${WORK}first`, { recursive: true, force: true });
+  await mkdir(to, { recursive: true });
+  await sh(await tools(), ["--extract", `${packages}${python}`, from]);
+  // Its sizes are only said: at a quicker setting.
+  await sh("env", ["FAST=1", "node", new URL("../first/build.mjs", import.meta.url).pathname, from, to]);
+  await sh("python3", ["-I", "-c", ARCHIVE, to, `${SCRATCH}first.tgz`, "first"]);
+  const bytes = await readFile(`${SCRATCH}first.tgz`);
+  await add("first", "tgz", bytes, { python });
+  console.log(`  a first Run's Python, from ${python}: ${mb(bytes.length)}`);
+}
+
 async function packed(name) {
   if (name === "engine") return engine();
-  if (!PACKAGES[name]) throw new Error(`no ${name} here: engine, ${Object.keys(PACKAGES).join(", ")}`);
+  if (name === "first") return first();
+  if (!PACKAGES[name]) throw new Error(`no ${name} here: engine, first, ${Object.keys(PACKAGES).join(", ")}`);
   const pack = await tools();
   const { commands, programs, mount, use, license, repository } = PACKAGES[name];
   const version = versionOf(name);
@@ -161,7 +184,7 @@ async function packed(name) {
 }
 
 // Four at once: most of the time goes on compressing, a processor to each.
-const names = process.argv.length > 2 ? process.argv.slice(2) : ["engine", ...Object.keys(PACKAGES)];
+const names = process.argv.length > 2 ? process.argv.slice(2) : ["engine", "first", ...Object.keys(PACKAGES)];
 await Promise.all(Array.from({ length: 4 }, async () => {
   for (let name; (name = names.shift()); ) await packed(name);
 }));

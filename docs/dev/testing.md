@@ -159,6 +159,21 @@ for `SharedArrayBuffer` — does not exist outside a browser. Pointing
 `app-check.mjs` at a deployment is how a service worker that worked locally
 and broke over https was caught.
 
+`first-check.mjs` is of a first Run that waits for none of the runtime
+([first-result.md](first-result.md)), eleven pads each just opened, with the
+runtime's own files held back until the program has ended or is known to want
+them. What it is there to hold: that the runtime was not up when the first line
+was shown; that a program begun again on the runtime is shown once, and shown
+whole when it says something else the second time; that what the program wrote is
+in the pad, in the sandbox and in /tmp, also when somebody typed in the same file
+meanwhile; and that a program is told of its terminal, arguments, folder and
+environment what the runtime would tell it, by running one in both. Firefox and
+WebKit are in Playwright's own container on a Mac that has neither, with the relay
+outside it: `PAD_BROWSER=firefox PAD_RELAY=host.containers.internal:<port>`.
+What Python itself prints there is held to the whole module by the build of the
+files (`pad/scripts/first/build.mjs`), and that both are the same Python by
+`runtime/built.mjs`.
+
 ## The workspace preview
 
 Both workspace UIs can be opened without Rust, a relay, or a session at all:

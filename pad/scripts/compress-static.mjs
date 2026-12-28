@@ -20,7 +20,8 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { constants, createBrotliCompress, createGzip } from "node:zlib";
 
-const COMPRESSIBLE = /\.(js|mjs|css|wasm|ttf|otf|svg|json|html|txt|map)$/;
+// The last three are a first Run's Python (vite.config.ts, `firstRun`).
+const COMPRESSIBLE = /\.(js|mjs|css|wasm|ttf|otf|svg|json|html|txt|map|mem|pyc|py)$/;
 /** Smaller files gain less than the header the encoding costs. */
 const MIN_BYTES = 1024;
 

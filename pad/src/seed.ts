@@ -35,6 +35,8 @@ export interface Doc {
  * is preferred when it is non-empty, and an empty one is taken only for a file
  * the store has never heard of — a new, still-empty file, which is the only
  * case where empty is the truth rather than a file that has not loaded yet.
+ * A shared document is empty for as long as nobody has answered for it, which
+ * without a connection is for good: then too it is the model that knows.
  * A file nobody has opened has no model since 18 October, only its text
  * (`texts.ts`), which reads the same way.
  */
@@ -50,7 +52,7 @@ export function seedFiles(
   // (18 October). The store keeps them, unseen.
   for (const [path, content] of known) if (!ignored(path)) files[path] = content;
   for (const [path, model] of models) {
-    const text = docs.get(path)?.contents() ?? model.getValue();
+    const text = docs.get(path)?.contents() || model.getValue();
     if (text || files[path] === undefined) files[path] = text;
   }
   return files;

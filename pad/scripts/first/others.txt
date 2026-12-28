@@ -1,0 +1,370 @@
+#--- strings1
+s = "Hello, World"; print(s.upper(), s.lower(), s.title(), s.swapcase(), s.casefold(), s.center(20, "*"), s.zfill(15), s[::-1])
+print(s.split(","), s.partition(","), s.rpartition("o"), s.find("o"), s.rfind("o"), s.index("W"), s.count("l"), s.replace("l", "L", 2))
+print("a,b,,c".split(","), " x ".strip(), "xxabcxx".strip("x"), "a\tb".expandtabs(4), "x".join("abc"), "line1\nline2\r\nline3".splitlines())
+print("abc".isalpha(), "12".isdigit(), "a1".isalnum(), " ".isspace(), "Ab".istitle(), "½".isnumeric(), "١".isdecimal(), "a b".isidentifier())
+#--- strings2
+print("naïve café ÀÉÎ ß Ω ı İ".upper(), "ÀÉÎ ß Ω İ".lower(), "ß".casefold(), "ǆ".title(), len("👩‍💻"), [hex(ord(c)) for c in "é👍"])
+print("héllo".encode(), "héllo".encode("latin-1"), "héllo".encode("utf-16"), b"\xe9".decode("latin-1"), "€".encode("ascii", "replace"), "€".encode("ascii", "xmlcharrefreplace"), "€".encode("ascii", "backslashreplace"))
+print(ascii("é👍"), repr("é\u200b\x00\n"), "日本語".center(9, "・"), "\N{GREEK SMALL LETTER ALPHA}")
+#--- format1
+x = 1234567.891; n = 255
+print(f"{x:,.2f} {x:e} {x:.3g} {x:015.2f} {x:+.1f} {n:b} {n:o} {n:x} {n:#X} {n:08b} {n:_} {0.256:.1%} {'hi':>10}|{'hi':<10}|{'hi':^10}|{'hi':*^10} {n!r:>6} {x=:.1f}")
+print("%d %5d %-5d| %05d %s %r %.3f %e %x %o %c %%" % (3, 4, 5, 6, "s", "r", 3.14159, 1e10, 255, 8, "A"), "{} {0}".replace("{0}", "") .format(1), "{a[0]} {b.real}".format(a=[7], b=3+4j))
+import datetime; print(f"{datetime.date(2024, 2, 29):%A %d %B %Y %j %U}")
+#--- numbers1
+print(2 ** 200, -7 // 2, -7 % 3, divmod(-17, 5), 7 / 2, round(2.5), round(3.5), round(2.675, 2), round(1234, -2), pow(3, 100, 7), pow(3, -1, 7), abs(-3.2), int("ff", 16), int("0b101", 0), float("1e-5"), float("inf"), float("nan"), 0.1 + 0.2, 1e300 * 1e10)
+print((123456789 ** 9) // (987654321 ** 3), (10 ** 40) % 97, 1 << 100, ~5, 6 & 3, 6 | 3, 6 ^ 3, (255).bit_length(), (255).to_bytes(2, "big"), int.from_bytes(b"\x01\x02", "little"), (0.75).as_integer_ratio(), (3.0).is_integer(), float.hex(0.1), float.fromhex("0x1.8p1"))
+print(3 + 4j, abs(3 + 4j), (1 + 2j) * (3 - 1j), (1 + 2j) ** 2, complex("1+2j").conjugate(), 1 / 3, 2 ** 0.5, 2 ** -1, 1e16, 1e15, 123456789012345678, 1.0, 100000000000000000000.0)
+#--- numbers2
+import math
+print(math.pi, math.e, math.tau, math.sqrt(2), math.sin(1), math.cos(1), math.tan(1), math.asin(.5), math.acos(.5), math.atan(1), math.atan2(1, 2), math.sinh(1), math.cosh(1), math.tanh(1), math.log(10), math.log2(10), math.log10(1000), math.log1p(.1), math.expm1(.1), math.exp(2))
+print(math.gcd(12, 18), math.lcm(4, 6), math.factorial(30), math.comb(50, 6), math.perm(10, 3), math.isqrt(10 ** 20), math.floor(-1.5), math.ceil(-1.5), math.trunc(-1.5), math.hypot(3, 4), math.dist((0, 0), (1, 1)), math.fsum([.1] * 10), math.prod(range(1, 10)), math.degrees(1), math.radians(180), math.copysign(1, -0.0), math.fmod(7, 3), math.modf(1.5), math.frexp(8), math.ldexp(1, 5), math.gamma(5), math.lgamma(5), math.erf(.5), math.isclose(.1 + .2, .3), math.nan, math.inf, math.cbrt(27), math.exp2(3), math.nextafter(1, 2), math.ulp(1))
+#--- numbers3
+s = 0
+for i in range(200000): s += i * i % 7
+print(s); print(str(3 ** 5000)[:50], len(str(3 ** 5000)), int("9" * 300) + 1 == 10 ** 300, 7 ** 77 // 5 ** 30, (7 ** 300) * (11 ** 300) % 1000007, -(2 ** 64) >> 3, hash(2 ** 61), hash(1.5), hash("") == 0, hash((1, 2)) == hash((1, 2)))
+#--- lists
+a = [5, 3, 8, 1]; a.append(9); a.extend([2, 7]); a.insert(1, 100); a.remove(8); print(a, a.pop(), a.pop(0), a.index(9), a.count(1), sorted(a), sorted(a, reverse=True), sorted("banana", key=lambda c: -ord(c)))
+a.sort(key=lambda v: (v % 3, v)); a.reverse(); b = a.copy(); b[1:3] = [0]; del b[0]; print(a, b, a[::2], a[-2:], a + b, a * 2, 3 in a, min(a), max(a), sum(a), len(a), any(a), all(a), list(zip(a, "abc")), list(enumerate(b, 1)), list(map(str, a)), list(filter(None, [0, 1, 2])), list(reversed(a)))
+print([[i * j for j in range(4)] for i in range(4)], [x for x in range(20) if x % 3 == 0], a == b, a < b, [*a, *b], (1,) + (2,), tuple("ab"), [1.5, 2] < [1.5, 3], [None] * 2)
+#--- dicts
+d = {"a": 1, "b": 2}; d["c"] = 3; d.update(d=4, e=5); d.setdefault("f", []).append(1); print(d, d.get("z"), d.get("z", 0), d.pop("a"), d.popitem(), list(d.items()), list(d.keys()), list(d.values()), "b" in d, len(d))
+print({k: v for k, v in zip("abc", range(3))}, dict([(1, 2)]), dict.fromkeys("ab", 0), {**d, "x": 1}, d | {"y": 2}, sorted(d.items(), key=lambda kv: -kv[1]), {(1, 2): "t", 1.0: "f"}, list(reversed(d)))
+for k in list(d): del d[k]
+print(d, not d); d = {i: i * i for i in range(1000)}; print(len(d), d[999], sum(d.values()))
+#--- sets
+s = {1, 2, 3}; t = set([3, 4]); print(s | t, s & t, s - t, s ^ t, s <= t, {1} < s, s.isdisjoint({9}), frozenset([1, 2]), len(s)); s.add(5); s.discard(1); s.update([7, 8]); s.remove(2); print(sorted(s), s.union([100]), s.intersection([5]), s.symmetric_difference([5, 6]), {frozenset([1]): 1})
+#--- bytes
+b = bytearray(b"hello"); b[0] = 72; b += b" w"; b.extend([111]); print(b, bytes(b).hex(), bytes.fromhex("48 69"), b.find(b"l"), b.replace(b"l", b"L"), b.upper(), b"a,b".split(b","), list(b"ab"), bytes(3), memoryview(b)[1:3].tobytes(), b"%d %s" % (3, b"x"), b"x" * 3, b"ab" < b"b", b.pop(), b"\x00\xff")
+import struct; print(struct.pack(">IhB", 1, -2, 3), struct.unpack("<f", struct.pack("<f", 1.5)), struct.calcsize("iqd"))
+#--- classes1
+class A:
+    n = 0
+    def __init__(self, x): self.x = x; A.n += 1
+    def __repr__(self): return f"A({self.x})"
+    def __eq__(self, o): return self.x == o.x
+    def __lt__(self, o): return self.x < o.x
+    def __hash__(self): return hash(self.x)
+    def __add__(self, o): return A(self.x + o.x)
+    def __getitem__(self, i): return self.x * i
+    def __len__(self): return 3
+    def __iter__(self): yield from range(self.x)
+    def __contains__(self, v): return v == self.x
+    def __call__(self, *a, **k): return a, k
+    def __enter__(self): print("in"); return self
+    def __exit__(self, *e): print("out", e[0]); return True
+    def __getattr__(self, name): return name * 2
+    def __bool__(self): return False
+    def __format__(self, spec): return "F" + spec
+    @property
+    def double(self): return self.x * 2
+    @double.setter
+    def double(self, v): self.x = v // 2
+    @classmethod
+    def make(cls): return cls(9)
+    @staticmethod
+    def s(): return "static"
+a = A(3); b = A(1); print(a + b, a[4], len(a), list(a), 3 in a, a(1, k=2), a.foo, bool(a), f"{a:xx}", a.double, A.make(), A.s(), sorted([a, b]), max(a, b), {a: 1}, a == A(3), A.n)
+a.double = 10; print(a.x)
+with a as q: raise ValueError("swallowed")
+#--- classes2
+from abc import ABC, abstractmethod
+class Shape(ABC):
+    @abstractmethod
+    def area(self): ...
+class Sq(Shape):
+    __slots__ = ("s",)
+    def __init__(self, s): self.s = s
+    def area(self): return self.s ** 2
+try: Shape()
+except TypeError as e: print(e)
+print(Sq(3).area(), isinstance(Sq(1), Shape), issubclass(Sq, Shape), Sq.__mro__, type(Sq).__name__)
+class M(type):
+    def __new__(m, n, b, d): d["tag"] = n.lower(); return super().__new__(m, n, b, d)
+class T(metaclass=M): pass
+print(T.tag, type("Dyn", (), {"v": 1})().v, vars(T)["tag"], T.__dict__.keys() >= {"tag"}, dir(T)[:3], getattr(T, "zz", None), hasattr(T, "tag"))
+class P:
+    def __init_subclass__(cls, **k): print("sub", cls.__name__, k)
+class C(P, x=1): pass
+class D:
+    def __get__(self, o, t): return "got"
+    def __set__(self, o, v): print("set", v)
+class E: d = D()
+e = E(); e.d = 5; print(e.d); del C
+#--- generators
+def g():
+    x = yield 1
+    print("got", x)
+    try: yield 2
+    except ValueError as e: print("caught", e); yield 3
+    finally: print("fin")
+    return 7
+it = g(); print(next(it), it.send("v"), it.throw(ValueError("boom")))
+try: next(it)
+except StopIteration as s: print(s.value)
+def d(): r = yield from g(); print("r", r)
+print(list(d()), sum(i for i in range(5)), next(iter([]), "dflt")); h = g(); next(h); h.close()
+#--- async1
+import asyncio
+async def w(n, t): await asyncio.sleep(t); print("done", n); return n
+async def main():
+    print(await asyncio.gather(w(1, .02), w(2, .01)))
+    try: await asyncio.wait_for(asyncio.sleep(1), .01)
+    except asyncio.TimeoutError: print("timeout")
+    q = asyncio.Queue(); await q.put(1); print(await q.get())
+asyncio.run(main())
+#--- match1
+def f(v):
+    match v:
+        case 0: return "zero"
+        case int() | float() if v < 0: return "neg"
+        case [a, b, *rest]: return f"seq {a} {b} {rest}"
+        case {"k": k, **o}: return f"map {k} {o}"
+        case str(s): return "str " + s
+        case None: return "none"
+        case _: return "other"
+print([f(v) for v in (0, -1, [1, 2, 3], {"k": 1, "z": 2}, "s", None, 5)])
+#--- closures
+def outer():
+    n = 0
+    def inc(by=1, *a, k=2, **kw):
+        nonlocal n
+        n += by * k; return n, a, kw
+    return inc
+i = outer(); print(i(), i(2, 3, 4), i(k=5, z=1)); print((lambda *a, **k: (a, k))(1, b=2), [f(3) for f in [lambda x, m=m: x * m for m in range(3)]])
+def deco(f):
+    def w(*a): print("call", f.__name__); return f(*a)
+    return w
+@deco
+def add(a: int, b: int = 1) -> int:
+    "Adds."
+    return a + b
+print(add(1, 2), add.__name__); global_x = 1
+def rec(n): return 1 if n < 2 else n * rec(n - 1)
+print(rec(100)); print((y := 5) + y, 1 if y else 2, 1 < y < 10, not y, y and "t", 0 or "d")
+#--- recursion
+def f(n): return f(n + 1)
+try: f(0)
+except RecursionError as e: print(type(e).__name__, e)
+def fib(n): return n if n < 2 else fib(n - 1) + fib(n - 2)
+print(fib(20))
+#--- traceback1
+def a(x): return b(x)
+def b(x): return {}[x]
+a("key")
+#--- traceback2
+class MyErr(Exception):
+    def __str__(self): return "mine"
+try:
+    try: 1 / 0
+    except ZeroDivisionError as e: raise MyErr() from e
+except MyErr as e: print(repr(e), repr(e.__cause__)); e.add_note("a note"); raise
+#--- traceback3
+import nothing_here_at_all
+#--- traceback4
+print("before")
+def f(:
+    pass
+#--- traceback5
+x = [1, 2, 3
+print(x)
+#--- traceback6
+if True:
+print("indent")
+#--- traceback7
+prnt("hello")
+#--- traceback8
+"abc".uper()
+#--- traceback9
+raise SystemExit(3)
+#--- traceback10
+import sys; print("to stderr", file=sys.stderr); sys.exit("a message")
+#--- traceback11
+raise ExceptionGroup("many", [ValueError(1), TypeError("t")])
+#--- traceback12
+print("x" + 1)
+#--- traceback13
+assert 1 == 2, "not equal"
+#--- traceback14
+s = "unterminated
+#--- traceback15
+int("12a") if True else None
+#--- warnings1
+import warnings; warnings.warn("careful"); print("\d", 1 is 1)
+#--- collections1
+from collections import Counter, defaultdict, deque, namedtuple, OrderedDict, ChainMap
+c = Counter("mississippi"); print(c, c.most_common(2), c + Counter("ms"), c - Counter("ss"), c["zz"]); d = defaultdict(list); d["a"].append(1); print(d); q = deque([1, 2, 3], maxlen=3); q.append(4); q.appendleft(0); q.rotate(1); print(q, q.pop()); P = namedtuple("P", "x y"); p = P(1, y=2); print(p, p.x, p._replace(x=5), p._asdict()); o = OrderedDict(a=1, b=2); o.move_to_end("a"); print(o, ChainMap({"a": 1}, {"b": 2})["b"])
+#--- itertools1
+import itertools as I
+print(list(I.permutations("abc", 2)), list(I.combinations(range(4), 2)), list(I.product("ab", repeat=2)), list(I.chain([1], [2])), list(I.islice(I.count(5), 3)), list(I.accumulate([1, 2, 3])), [(k, list(g)) for k, g in I.groupby("aabbc")], list(I.zip_longest("ab", "c", fillvalue="-")), list(I.takewhile(lambda x: x < 3, range(9))), list(I.dropwhile(lambda x: x < 7, range(9))), list(I.pairwise("abcd")), list(I.batched("abcde", 2)), list(I.repeat(1, 2)), list(I.starmap(pow, [(2, 3)])), list(I.compress("abc", [1, 0, 1])), list(I.combinations_with_replacement("ab", 2)), [next(c) for c in [I.cycle("xy")] * 3], list(I.filterfalse(None, [0, 1])), I.tee([1])[0])
+#--- functools1
+import functools as F, operator as O
+@F.lru_cache(None)
+def fib(n): return n if n < 2 else fib(n - 1) + fib(n - 2)
+print(fib(90), fib.cache_info(), F.reduce(O.mul, range(1, 8)), F.partial(int, base=2)("101"), sorted([(2, 1), (1, 2)], key=O.itemgetter(1)), O.attrgetter("real")(3), sorted([3, 1], key=F.cmp_to_key(lambda a, b: a - b)))
+@F.singledispatch
+def s(x): return "o"
+@s.register
+def _(x: int): return "i"
+print(s(1), s("")); 
+@F.total_ordering
+class T:
+    def __init__(s, v): s.v = v
+    def __eq__(s, o): return s.v == o.v
+    def __lt__(s, o): return s.v < o.v
+print(T(1) >= T(0), F.wraps(fib)(lambda: 0).__name__)
+#--- json1
+import json
+o = {"a": [1, 2.5, None, True, "é\n\""], "b": {"c": []}}; s = json.dumps(o, indent=2, sort_keys=True); print(s, json.loads(s) == o, json.dumps(o, ensure_ascii=False), json.dumps([1, 2], separators=(",", ":")), json.loads('{"x": 1e3, "y": "\\u00e9"}'))
+try: json.loads("{bad}")
+except json.JSONDecodeError as e: print(e)
+#--- csv1
+import csv, io
+f = io.StringIO(); w = csv.writer(f); w.writerow(["a", "b,c", 'q"']); w.writerows([[1, 2, 3]]); print(repr(f.getvalue())); print(list(csv.reader(io.StringIO('x,"y,z"\n1,2\n'))), list(csv.DictReader(io.StringIO("n,m\n1,2\n"))))
+#--- re1
+import re
+print(re.findall(r"\b(\w)(\w*)\b", "hello big world"), re.sub(r"(\d+)", lambda m: str(int(m[1]) * 2), "a1b22"), re.match(r"(?P<y>\d{4})-(?P<m>\d\d)", "2024-05-06").groupdict(), re.split(r"[,;]\s*", "a, b;c"), re.search("x", "abc"), re.fullmatch(r"[a-z]+", "abc"), re.compile(r"^\s*#.*$", re.M | re.I).findall("# a\nb\n #c"), re.sub(r"(?<=a)b(?!c)", "X", "abab abc"), re.escape("a.b*c"), [m.span() for m in re.finditer("a+?", "aaa")], re.findall("é|Ü", "éü", re.I))
+try: re.compile("(")
+except re.error as e: print(e)
+#--- datetime1
+from datetime import datetime, date, time, timedelta, timezone
+d = datetime(2024, 1, 31, 13, 5, 9, tzinfo=timezone.utc); print(d, d.isoformat(), d.strftime("%Y-%m-%d %H:%M:%S %p %b %a %y %I %Z"), d + timedelta(days=30, hours=5), (date(2024, 3, 1) - date(2024, 2, 1)).days, date(2024, 2, 29).weekday(), date.fromisoformat("2024-12-25").isocalendar(), datetime.strptime("05/06/2023 14:30", "%d/%m/%Y %H:%M"), d.timestamp(), datetime.fromtimestamp(0, timezone.utc), timedelta(seconds=3661), time(1, 2).isoformat(), d.astimezone(timezone(timedelta(hours=5, minutes=30))), repr(d.date()))
+#--- random1
+import random
+random.seed(42); print(random.random(), random.randint(1, 100), random.choice("abc"), random.sample(range(100), 5), random.uniform(1, 2), random.gauss(0, 1), random.choices("ab", [1, 9], k=5), random.getrandbits(80), random.randrange(0, 100, 7), random.triangular(0, 1), random.expovariate(1), random.betavariate(1, 2)); l = list(range(10)); random.shuffle(l); print(l)
+#--- decimal1
+from decimal import Decimal as D, getcontext, ROUND_HALF_UP; from fractions import Fraction as Fr
+print(D("0.1") + D("0.2"), D(1) / D(3), D("2.675").quantize(D(".01"), ROUND_HALF_UP), D(2).sqrt(), D("1e5").normalize(), D("1.10") * 3, Fr(1, 3) + Fr(1, 6), Fr("0.125"), Fr(3.5), float(Fr(1, 7)), D("NaN"), D("12345.678").to_eng_string(), f"{D('1234.5'):,.2f}"); getcontext().prec = 50; print(D(1) / 7, D(2).ln(), D(2) ** 100)
+#--- statistics1
+import statistics as s; d = [2, 4, 4, 4, 5, 5, 7, 9]; print(s.mean(d), s.median(d), s.mode(d), s.stdev(d), s.pstdev(d), s.variance(d), s.quantiles(d), s.fmean(d), s.geometric_mean(d), s.harmonic_mean(d), s.multimode(d), s.linear_regression([1, 2, 3], [2, 4, 6]), s.correlation([1, 2, 3], [1, 2, 4]))
+#--- enum1
+from enum import Enum, IntEnum, Flag, auto
+class C(Enum): R = 1; G = auto(); B = "b"
+class F(Flag): A = auto(); B = auto()
+print(C.R, C(1), C["G"], C.B.value, list(C), C.R.name, F.A | F.B, F.A in (F.A | F.B), repr(C.G), C.R is C.R, IntEnum("I", "x y").y + 1)
+#--- dataclass1
+from dataclasses import dataclass, field, asdict, astuple, replace
+@dataclass(order=True, frozen=True)
+class P: x: int; y: float = 1.0; t: list = field(default_factory=list, compare=False)
+p = P(1); print(p, replace(p, x=2), asdict(p), astuple(p), P(1) < P(2), p == P(1))
+try: p.x = 3
+except Exception as e: print(type(e).__name__, e)
+#--- typing1
+from typing import List, Optional, Union, TypeVar, Generic, Protocol, Literal, TypedDict, NamedTuple
+T = TypeVar("T")
+class S(Generic[T]):
+    def __init__(self): self.i: List[T] = []
+    def push(self, v: T) -> None: self.i.append(v)
+s = S[int](); s.push(1); print(s.i, Optional[int], Union[int, str], List[int], Literal["a"], int | None, S.push.__annotations__)
+class N(NamedTuple): a: int; b: str = "z"
+class TD(TypedDict): k: int
+type X = list[int]
+def g[U](x: U) -> U: return x
+print(N(1), TD(k=1), X, g(3))
+#--- files1
+import os
+with open("a.txt", "w") as f: f.write("one\ntwo\n"); print("three", file=f)
+with open("a.txt") as f: print(f.readline(), f.read(), f.tell()); f.seek(0); print(f.readlines(), [l.strip() for l in open("a.txt")])
+with open("a.txt", "a", encoding="utf-8") as f: f.write("é")
+with open("a.txt", "rb") as f: print(f.read()[-4:])
+print(os.path.exists("a.txt"), os.listdir("."), os.path.getsize("a.txt"), os.path.join("a", "b"), os.path.splitext("x.tar.gz"), os.path.basename("/a/b"), os.getcwd()); os.mkdir("d"); os.rename("a.txt", "d/b.txt"); print(list(os.walk(".")), os.path.isdir("d")); os.remove("d/b.txt"); os.rmdir("d"); print(os.listdir("."))
+try: open("nope")
+except OSError as e: print(e.errno, e)
+#--- files2
+from pathlib import Path; import shutil, tempfile, glob
+p = Path("x/y"); p.mkdir(parents=True); (p / "f.txt").write_text("hi\nyou"); print((p / "f.txt").read_text().splitlines(), list(Path("x").rglob("*")), p.parent, p.name, Path("a.b.c").suffix, Path("a.b").stem, p.exists(), sorted(glob.glob("x/**", recursive=True)), Path("x").resolve()); shutil.copy(p / "f.txt", "z.txt"); shutil.rmtree("x"); print(Path("z.txt").stat().st_size, list(Path().iterdir()))
+with tempfile.TemporaryDirectory() as t: print(Path(t).exists())
+#--- input1
+name = input("name? "); n = int(input("n? ")); print(f"hi {name}", n * 2)
+#--- input2
+import sys
+for line in sys.stdin: print(line.strip()[::-1])
+#--- heap1
+import heapq, bisect, array, copy, pprint, string, textwrap, time, types
+h = [5, 1, 4]; heapq.heapify(h); heapq.heappush(h, 0); print(heapq.heappop(h), heapq.nlargest(2, h), heapq.nsmallest(2, h), list(heapq.merge([1, 4], [2]))); l = [1, 3, 5]; bisect.insort(l, 4); print(l, bisect.bisect_left(l, 3)); a = array.array("i", [1, 2]); a.append(3); print(a, a.tobytes()); x = [[1], {"a": [2]}]; y = copy.deepcopy(x); y[0].append(9); print(x, y, copy.copy(x) == x); pprint.pprint({"k" * 30: list(range(30)), "z": {"n": "v" * 60}}); print(string.ascii_letters, string.punctuation, string.Template("$a b").substitute(a=1)); print(textwrap.fill("the quick brown fox jumps over the lazy dog " * 3, 40), textwrap.dedent("  a\n   b"), textwrap.shorten("hello big world", 12)); t = time.time(); time.sleep(.01); print(time.time() > t, time.strftime("%Y", time.gmtime(0)), types.SimpleNamespace(a=1))
+#--- hash1
+import hashlib, base64, zlib, binascii, hmac, uuid, secrets
+print(hashlib.md5(b"a").hexdigest(), hashlib.sha1(b"a").hexdigest(), hashlib.sha256(b"a").hexdigest(), hashlib.sha512(b"a").hexdigest()[:20], hashlib.blake2b(b"a").hexdigest()[:20], hashlib.sha3_256(b"a").hexdigest()[:20], base64.b64encode(b"hello"), base64.b64decode("aGk="), base64.urlsafe_b64encode(b"\xff\xfe"), base64.b32encode(b"x"), zlib.crc32(b"a"), zlib.decompress(zlib.compress(b"abc" * 50)) == b"abc" * 50, binascii.hexlify(b"z"), hmac.new(b"k", b"m", "sha256").hexdigest()[:10], len(secrets.token_hex(8)), uuid.UUID(int=5), len(str(uuid.uuid4())))
+#--- compress1
+import gzip, bz2, lzma, zipfile, io, tarfile
+d = b"some text " * 200; print(gzip.decompress(gzip.compress(d)) == d, bz2.decompress(bz2.compress(d)) == d, lzma.decompress(lzma.compress(d)) == d); b = io.BytesIO(); z = zipfile.ZipFile(b, "w", zipfile.ZIP_DEFLATED); z.writestr("a.txt", d); z.close(); print(zipfile.ZipFile(b).namelist(), zipfile.ZipFile(b).read("a.txt") == d)
+#--- sqlite1
+import sqlite3
+c = sqlite3.connect(":memory:"); c.execute("create table t(a int, b text)"); c.executemany("insert into t values(?,?)", [(1, "x"), (2, "y")]); print(c.execute("select sum(a), group_concat(b), upper(b) from t where a > ? order by 1", (0,)).fetchall()); c.close()
+#--- unicode1
+import unicodedata as u; print(u.normalize("NFD", "é") == "e\u0301", u.normalize("NFKC", "ﬁ①"), u.name("é"), u.lookup("SNOWMAN"), u.category("a"), u.bidirectional("א"), u.numeric("½"), u.combining("\u0301"), u.east_asian_width("日"))
+#--- codecs1
+import codecs; print("日本".encode("shift_jis"), "日本".encode("gb18030"), "日本".encode("euc_kr", "replace"), codecs.encode("abc", "rot13"), "ü".encode("cp1252"), "ü".encode("cp437"), b"\x82\xa0".decode("shift_jis"), "a".encode("utf-7"), "é".encode("idna"), codecs.lookup("utf8").name, codecs.BOM_UTF8)
+#--- introspect1
+import inspect, sys, dis, ast, gc, weakref
+def f(a, b=2, *c, d, **e): "Doc."; return a
+print(inspect.signature(f), f.__doc__, f.__defaults__, f.__code__.co_varnames, f.__kwdefaults__, inspect.getsource(f)[:10], sys.version_info[:2], sys.platform, sys.maxsize, sys.getrecursionlimit(), sys.byteorder, sys.argv, __name__, __file__); print(ast.dump(ast.parse("a + 1"))); print(eval("1+2"), type(compile("1", "", "eval"))); exec("z = 5"); print(z, gc.isenabled()); dis.dis(lambda x: x + 1)
+#--- doc1
+print(len.__doc__, str.join.__doc__, dict.__doc__[:40], [].append.__doc__, int.__add__.__doc__, len.__text_signature__, type(len), print, str.join, (3).__add__, [].append.__self__)
+#--- help1
+help(len); help(str.join)
+#--- help2
+class A:
+    "About A."
+    def m(self, x=1): "About m."
+help(A)
+#--- argparse1
+import argparse
+p = argparse.ArgumentParser(prog="x"); p.add_argument("n", type=int, nargs="?", default=3); p.add_argument("-v", "--verbose", action="store_true", help="more"); print(p.parse_args(["5", "-v"])); print(p.format_help()); p.parse_args(["zz"])
+#--- logging1
+import logging; logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s"); logging.info("hi %d", 3); logging.warning("w"); logging.getLogger("x").error("e")
+#--- unittest1
+import unittest
+class T(unittest.TestCase):
+    def test_a(self): self.assertEqual(1, 1)
+    def test_b(self): self.assertEqual([1, 2], [1, 3])
+unittest.main(argv=["x"], exit=False)
+#--- html1
+import html, html.parser, urllib.parse as U, xml.etree.ElementTree as E
+print(html.escape("<a&b>"), html.unescape("&lt;&eacute;&#39;"), U.quote("a b/é"), U.urlencode({"a": "1 2"}), U.urlparse("http://h:80/p?q=1#f"), U.parse_qs("a=1&a=2")); r = E.fromstring("<r a='1'><c>t</c></r>"); print(r.attrib, r[0].text, E.tostring(r), r.find("c").tag)
+#--- print1
+import sys
+print(1, 2, sep="-", end="!\n"); print(*range(5), sep=", "); print("a", flush=True); print(); sys.stdout.write("raw\n"); print("é日本👍", "\x1b[31mred\x1b[0m", "tab\there", 'q\'s "x"', r"\n", """multi
+line"""); print([1, "a", None, 2.0, (1,), {"k": {1}}, ..., print is print, NotImplemented, range(3), slice(1, 2), type(1), object])
+#--- turtle1
+import turtle
+#--- threads1
+import threading; print(threading.current_thread().name, threading.active_count(), threading.main_thread()); l = threading.Lock(); l.acquire(); print(l.locked()); l.release()
+#--- threads2
+import threading; t = threading.Thread(target=print, args=("in thread",)); t.start(); t.join()
+#--- subprocess1
+import subprocess; print(subprocess.run(["echo", "hi"], capture_output=True))
+#--- sockets1
+import urllib.request; print(urllib.request.urlopen("http://example.com").status)
+#--- contexts1
+import contextlib, io, os
+with contextlib.redirect_stdout(io.StringIO()) as f: print("hid")
+print(repr(f.getvalue()))
+@contextlib.contextmanager
+def c(): print("s"); yield 1; print("e")
+with c() as v, contextlib.suppress(KeyError): print(v); {}[1]
+print(os.environ.get("HOME"), os.environ.get("NOPE"), sorted(os.environ)[:3], os.name, os.sep, os.getpid() > 0)
+#--- exit1
+import atexit; atexit.register(print, "bye"); print("hi")
+class D:
+    def __del__(self): print("del")
+d = D(); d2 = D(); del d2
+#--- sort1
+import time; l = [(i * 7919) % 100003 for i in range(50000)]; l.sort(); print(l[:3], l[-1]); w = sorted(str(x) for x in l[:1000]); print(w[:5]); print(sorted([(2, "b"), (1, "z"), (2, "a")]), sorted([1.5, 1, True, 0.5])); m = [[0] * 50 for _ in range(50)]
+for i in range(50):
+    for j in range(50): m[i][j] = sum(i * k * j for k in range(10))
+print(m[49][49]); s = "".join(chr(97 + i % 26) for i in range(10000)); print(s.count("abc"), len(s))
+#--- primes1
+n = 10000; sieve = [True] * (n + 1)
+for i in range(2, int(n ** .5) + 1):
+    if sieve[i]: sieve[i * i::i] = [False] * len(sieve[i * i::i])
+print(sum(sieve) - 2, [i for i in range(2, 60) if all(i % d for d in range(2, i))]); a, b = 0, 1
+while a < 100: print(a, end=" "); a, b = b, a + b
+print(); x = 27; c = 0
+while x != 1: x = x // 2 if x % 2 == 0 else 3 * x + 1; c += 1
+else: print("steps", c)
+for i in range(5):
+    if i == 1: continue
+    if i == 3: break
+    print(i)
