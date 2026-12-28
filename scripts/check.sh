@@ -209,6 +209,9 @@ part_pad() {
     node pad/scripts/user-check.mjs
     node pad/scripts/upload-check.mjs
     node pad/scripts/search-check.mjs
+    # The whole of it in one visit. Here since 28 December: the day before, it was
+    # run only against the live site, and found there that a slow line had no terminal.
+    node pad/scripts/app-check.mjs
   fi
 }
 

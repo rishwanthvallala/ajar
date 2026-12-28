@@ -234,8 +234,11 @@ try {
   // The editor is usable before any runtime exists.
   await page.waitForSelector(".monaco-editor", { timeout: 30_000 });
   ok("the editor is on screen");
-  const starter = await page.evaluate(() => document.querySelector(".monaco-editor")?.textContent ?? "");
-  is(starter.includes("csv"), true, "it opens with something runnable in it");
+  // Its text a moment after it: looked for at once, a busy machine had none yet.
+  const starter = await page
+    .waitForFunction(() => (document.querySelector(".monaco-editor")?.textContent ?? "").includes("csv"), null, { timeout: 15_000 })
+    .then(() => true, () => false);
+  is(starter, true, "it opens with something runnable in it");
   is(await page.locator("#files .file").count(), 1, "the folder lists its one file");
 
   // Run. Everything after this is the runtime arriving for the first time.

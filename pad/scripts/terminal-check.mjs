@@ -35,9 +35,12 @@ const TYPES = {
 let release = () => {}, held = null;
 const hold = () => { held = new Promise((r) => { release = () => { held = null; r(); }; }); };
 
-// And a second pad, elsewhere, whose first download of bash stops half way
-// without the connection ending, as a laptop's does between networks.
-let cut = 0;
+// And two more pads, elsewhere. One's first download of bash stops half way
+// without the connection ending, as a laptop's does between networks. The other's
+// comes, each time, only after twenty seconds, as one does on a slow line that has
+// others before it: taken for the first kind on 27 December, it was given up and asked
+// for again until there was no terminal.
+const others = new Map();
 
 const answer = async (req, res) => {
   res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
@@ -54,7 +57,10 @@ const answer = async (req, res) => {
     const file = join(ROOT, path);
     const body = await readFile(file);
     res.setHeader("Content-Type", TYPES[extname(file)] ?? "application/octet-stream");
-    if (req.socket.localPort !== PORT && path.startsWith("/packages/ajar-bash-") && cut++ === 0) {
+    const other = path.startsWith("/packages/ajar-bash-") ? others.get(req.socket.localPort) : undefined;
+    if (other) other.asked++;
+    if (other?.how === "late") await new Promise((r) => setTimeout(r, 20_000));
+    if (other?.how === "cut" && other.asked === 1) {
       res.setHeader("Content-Length", body.length);
       return void res.write(body.subarray(0, body.length >> 1));
     }
@@ -74,10 +80,12 @@ const profile = process.env.PROFILE ?? (await mkdtemp(join(tmpdir(), "pad-termin
 const context = await marked(await chromium.launchPersistentContext(profile, { channel: process.env.PAD_BROWSER_CHANNEL || undefined, headless: true, viewport: { width: 1280, height: 800 } }), ORIGIN);
 const page = context.pages()[0] ?? (await context.newPage());
 
-/** What that second pad's terminal comes to, looked at beside the rest: the wait for the bytes is a quarter of a minute. */
-async function afterCut() {
+/** What such a pad's terminal comes to, looked at beside the rest: the waits are most of it. */
+async function elsewhere(how) {
+  const at = { how, asked: 0 };
   const other = createServer(answer);
   await new Promise((r) => other.listen(0, "127.0.0.1", r));
+  others.set(other.address().port, at);
   const dir = await mkdtemp(join(tmpdir(), "pad-terminal-cut-"));
   const c = await chromium.launchPersistentContext(dir, { channel: process.env.PAD_BROWSER_CHANNEL || undefined, headless: true });
   try {
@@ -89,9 +97,9 @@ async function afterCut() {
     await p.keyboard.press("Enter");
     const said = () => p.evaluate(() => document.querySelector("#terminal .xterm-rows")?.innerText ?? "");
     const came = await p.waitForFunction(() => /^HERE\s*$/m.test((document.querySelector("#terminal .xterm-rows")?.innerText ?? "").replace(/\u00a0/g, " ")), null, { timeout: 90_000 }).then(() => true, () => false);
-    return { came, said: `${cut} asked for: ${(await said()).split("\n").filter((l) => l.trim()).slice(-3).join(" | ")}` };
+    return { came, asked: at.asked, said: `${at.asked} asked for: ${(await said()).split("\n").filter((l) => l.trim()).slice(-3).join(" | ")}` };
   } catch (e) {
-    return { came: false, said: String(e.message).split("\n")[0] };
+    return { came: false, asked: at.asked, said: String(e.message).split("\n")[0] };
   } finally {
     await c.close();
     await rm(dir, { recursive: true, force: true });
@@ -99,7 +107,7 @@ async function afterCut() {
     other.closeAllConnections();
   }
 }
-const resumed = LIVE ? null : afterCut();
+const resumed = LIVE ? null : Promise.all([elsewhere("cut"), elsewhere("late")]);
 
 let failures = 0;
 const ok = (m) => console.log(`  ok   ${m}`);
@@ -478,8 +486,9 @@ try {
   await run("clear"); await run("echo three | tr a-z A-Z");
   expect("…and goes on when there is room again", await shown("THREE", 20_000), (await rows()).filter(Boolean).slice(-3).join(" | "));
   if (resumed) {
-    const { came, said } = await resumed;
-    expect("a download that stops half way is asked for again, and the terminal starts", came && cut > 1, said);
+    const [cut, late] = await resumed;
+    expect("a download that stops half way is asked for again, and the terminal starts", cut.came && cut.asked > 1, cut.said);
+    expect("and one that is only late is waited for", late.came, late.said);
   }
 } catch (e) {
   fail("the run completed", String(e.message).split("\n")[0]);

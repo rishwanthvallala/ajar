@@ -39,11 +39,15 @@ const OWN_HOST = "https://packages.ajar.invalid/";
 const read = new Map();
 function json(path) {
   if (!read.has(path)) {
-    const reading = soon(async (signal) => {
-      const r = await fetch(path, { signal });
+    const reading = (async () => {
+      const file = download(path);
+      const r = await file.begun();
       if (!r.ok && r.status !== 404) throw new Error(`HTTP ${r.status}`);
-      return r.ok ? r.json() : {};
-    });
+      if (!r.ok) return {};
+      const parts = [];
+      for (let part; (part = await file.next()); ) parts.push(part);
+      return JSON.parse(await new Blob(parts).text());
+    })();
     read.set(path, reading);
     reading.catch(() => read.delete(path));
   }
@@ -147,76 +151,134 @@ self.addEventListener("message", (event) => {
   }
 });
 
-// So long with nothing arriving is a connection that has died without saying so,
-// as a laptop's does between networks. The runtime waits for its packages with
-// no limit, and nothing at the terminal ends that wait, ctrl-c included.
+// So long with nothing arriving, for any file, is a connection that has died
+// without saying so, as a laptop's does between networks. The runtime waits for its
+// packages with no limit, and nothing at the terminal ends that wait, ctrl-c included.
+//
+// For any file: on a slow line one waits its turn behind another for longer than
+// this, and is none the worse for it. And what was asked for is left to come, with
+// the same asked for again beside it. For some hours of 27 December a file was judged
+// by itself and begun again, and at 1.6 Mbit/s the first command never ran at all.
 const STALLED = 15_000;
-const TRIES = 4;
+const TRIES = 5;
+let heard = 0;
 
-/** What `ask` promises, given up on, and its request with it, if nothing comes. */
-async function soon(ask, stop = new AbortController()) {
+/** When nothing has arrived for so long, counted from now at the earliest. */
+function silence() {
+  const from = performance.now();
   let timer;
-  const late = new Promise((_, no) => {
-    timer = setTimeout(() => {
-      no(new Error("nothing arrived"));
-      stop.abort();
-    }, STALLED);
+  const come = new Promise((done) => {
+    const look = () => {
+      const left = Math.max(heard, from) + STALLED - performance.now();
+      if (left <= 0) done({ silent: true });
+      else timer = setTimeout(look, left);
+    };
+    look();
   });
-  try {
-    return await Promise.race([ask(stop.signal), late]);
-  } finally {
-    clearTimeout(timer);
-  }
+  return { come, over: () => clearTimeout(timer) };
 }
 
 /**
- * A file's bytes, asked for again where they stop coming, and gone on with from
- * there. From the start, over the wire: what is counted here is the file, and
- * what is sent is compressed. After some tries with nothing new it is an error,
- * which the runtime says and the next command starts it from.
+ * One of our files, a piece at a time, and asked for again beside itself where the
+ * pieces stop. Again is from its start: what is counted here is the file, and what is
+ * sent is compressed. Whichever brings something new is gone on with. After some tries
+ * it is an error, which the runtime says, and the next command starts it from.
  */
-function unstalled(file, res, event) {
-  let reader = res.body.getReader();
-  let given = 0, seen = 0, tries = 0;
+function download(path) {
+  let given = 0, tries = 0, failed = 0, first = null;
+  let asked = [];
+  const ask = () => {
+    tries += 1;
+    const stop = new AbortController();
+    const one = { stop, seen: 0, reader: null, coming: null };
+    one.coming = fetch(path, { signal: stop.signal }).then((res) => ({ one, res }), (error) => ({ one, error }));
+    asked.push(one);
+  };
+  const only = (kept) => {
+    for (const one of asked) if (one !== kept) one.stop.abort();
+    asked = kept ? [kept] : [];
+  };
+  /** What comes first of any of them. */
+  const news = async () => {
+    const quiet = silence();
+    try {
+      return await Promise.race([...asked.map((one) => one.coming), quiet.come]);
+    } finally {
+      quiet.over();
+    }
+  };
+  /** Goes on until there is an answer to the first of them, or with `piece` until there is more of the file. */
+  const until = async (piece) => {
+    if (!asked.length) ask();
+    for (;;) {
+      if (!piece && first) return first;
+      const { silent, one, error, res, read } = await news();
+      if (silent) {
+        if (tries >= TRIES) {
+          only(null);
+          throw new Error(`nothing arrived of ${path}`);
+        }
+        ask();
+        continue;
+      }
+      const short = read?.done && one.seen < given;
+      const refused = first && res && !res.ok;
+      if (error || short || refused) {
+        asked = asked.filter((other) => other !== one);
+        one.stop.abort();
+        if (asked.length) continue;
+        if (tries >= TRIES) throw error ?? new Error(`${path} came in part`);
+        // One refused is refused at once.
+        await new Promise((r) => setTimeout(r, 500 * ++failed));
+        ask();
+        continue;
+      }
+      heard = performance.now();
+      if (res) {
+        first ??= res;
+        if (!res.ok) {
+          only(null);
+          return first;
+        }
+        one.reader = res.body.getReader();
+      }
+      if (read?.done) {
+        only(null);
+        return null;
+      }
+      one.coming = one.reader.read().then((next) => ({ one, read: next }), (e) => ({ one, error: e }));
+      if (!read) continue;
+      const known = given - one.seen;
+      one.seen += read.value.length;
+      if (one.seen <= given) continue;
+      given = one.seen;
+      tries = 1;
+      failed = 0;
+      only(one);
+      return known > 0 ? read.value.subarray(known) : read.value;
+    }
+  };
+  return { begun: () => until(false), next: () => until(true), stop: () => only(null) };
+}
+
+/** It as a body. A worker with nothing to answer is stopped, and the file with it. */
+function body(file, event) {
   let over;
-  // A worker with nothing to answer is stopped, and the file with it.
   event.waitUntil(new Promise((done) => (over = done)));
   return new ReadableStream({
     async pull(out) {
-      for (;;) {
-        try {
-          reader ??= await soon(async (signal) => {
-            const again = await fetch(file, { signal });
-            if (!again.ok) throw new Error(`HTTP ${again.status}`);
-            return again.body.getReader();
-          });
-          const { done, value } = await soon(() => reader.read());
-          if (done) {
-            over();
-            return out.close();
-          }
-          const from = given - seen;
-          seen += value.length;
-          if (seen <= given) continue;
-          given = seen;
-          tries = 0;
-          return out.enqueue(from > 0 ? value.subarray(from) : value);
-        } catch (e) {
-          reader?.cancel().catch(() => {});
-          reader = null;
-          seen = 0;
-          if (++tries > TRIES) {
-            over();
-            return out.error(e);
-          }
-          // A connection refused is refused at once.
-          await new Promise((r) => setTimeout(r, 500 * tries));
-        }
+      try {
+        const piece = await file.next();
+        if (piece) return out.enqueue(piece);
+        out.close();
+      } catch (e) {
+        out.error(e);
       }
-    },
-    cancel(why) {
       over();
-      return reader?.cancel(why);
+    },
+    cancel() {
+      over();
+      file.stop();
     },
   });
 }
@@ -233,7 +295,8 @@ self.addEventListener("fetch", (event) => {
     (async () => {
       const local = (await map())[url] ?? (await ours()).files?.[url];
       if (!local) return fetch(event.request);
-      const res = await soon((signal) => fetch(local, { signal })).catch(() => null);
+      const file = download(local);
+      const res = await file.begun().catch(() => null);
       // A mirror that 404s, or cannot be reached, must not break the app —
       // fall back to the origin it was mirroring rather than failing the
       // request.
@@ -254,7 +317,7 @@ self.addEventListener("fetch", (event) => {
       const headers = new Headers(res.headers);
       headers.delete("content-encoding");
       headers.delete("content-length");
-      return new Response(unstalled(local, res, event), {
+      return new Response(body(file, event), {
         status: res.status,
         statusText: res.statusText,
         headers,

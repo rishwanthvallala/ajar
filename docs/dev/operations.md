@@ -830,7 +830,9 @@ to. What both releases have is on the disk once.
 - The watcher and the backups' scripts are not taken back: they serve nobody.
 
 `deploy/release/check.sh`, in the gate, does it in a folder with two releases.
-**It has not been done on the box.**
+On the box it was first done on 28 December, twenty hours after the deploy it took
+back (`d838998`: a slow line had no terminal), and every site answered on the release
+before.
 
 ## Verifying a protocol change, both ways
 

@@ -211,6 +211,7 @@ node pad/scripts/search-check.mjs
 node pad/scripts/accounts-check.mjs
 node pad/scripts/billing-check.mjs                    # /pricing, paying against a stand-in Razorpay
 node pad/scripts/page-check.mjs                       # what the pad's pages do on a phone, on Cancel, to the keyboard
+node pad/scripts/app-check.mjs                        # the whole of it in one visit; in the gate since 28 December
 node pad/scripts/pair-check.mjs                       # two browsers, one pad
 node pad/scripts/keep-check.mjs                       # undo, deletes, failed saves, history; some parts: `… keep-check.mjs undo,history`
 node pad/scripts/complete-check.mjs                   # skips without the model in pad/public/packages

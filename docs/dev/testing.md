@@ -188,11 +188,14 @@ and experimenting in either fixture writes neither set.
 
 ## The pad's own harnesses
 
-`check.sh` does not run these in full — each drives a real browser and moves
-real bytes, and the gate is already the slowest thing in the repository. Of
-`npm run check`'s five, `browser-check.mjs`, `terminal-check.mjs`, `shell-check.mjs` and
-`user-check.mjs` are in the gate, and `upload-check.mjs` with them since 3
-December; `app-check.mjs` is not. `browser-check.mjs`
+Each drives a real browser and moves real bytes, and the gate is already the
+slowest thing in the repository. Of
+`npm run check`'s, `browser-check.mjs`, `terminal-check.mjs`, `shell-check.mjs` and
+`user-check.mjs` are in the gate, `upload-check.mjs` with them since 3
+December, and `app-check.mjs` since 28 December, for having been left out: a service
+worker that took a slow download for a dead one passed the gate on 27 December, and
+two lines of `app-check`, run against the live site after the deploy, were the first to
+say that a slow line had no terminal. `browser-check.mjs`
 joined on 9 October, when the line-ending checks in `check.ts` turned out to
 have run nowhere but on the machine they were written on. `accounts-check.mjs`,
 `pair-check.mjs` and `keep-check.mjs`, which `npm run check` does not run, are in the gate too,
