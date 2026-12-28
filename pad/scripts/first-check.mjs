@@ -282,14 +282,16 @@ for name, f in {
     const pad = await open({ "main.py": "print('kept for later')\n" });
     await run(pad);
     await pad.see(/kept for later\n\$/);
-    pad.release();
-    const until = Date.now() + 60_000;
+    // With the runtime still on its way: the page may be closed before it has come.
+    const until = Date.now() + 10_000;
     for (;;) {
       const kept = await fetch(`${RELAY}/api/pad/${pad.name}/run`).then((r) => r.text());
       if (/python 'main\.py'/.test(kept) && /kept for later\\n/.test(kept)) break;
       if (Date.now() > until) throw new Error("the relay has no last run");
       await new Promise((r) => setTimeout(r, 300));
     }
+    is((await pad.page.evaluate(() => window.__pad.runtime().ready)), false, "the runtime is up");
+    pad.release();
     return [pad];
   },
 };

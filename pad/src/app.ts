@@ -4424,8 +4424,12 @@ export class App {
     if (refused.length) this.say("error", `could not keep what the program wrote: ${refused.join(", ")}`);
   }
 
-  /** What a `runFirst` left, saved: its files from the sandbox they are put into, when that is up, and then its output. */
+  /** What a `runFirst` left, saved: its files from the sandbox they are put into, when that is up, and its output. */
   private async saveFirst(session: TerminalSession, ran: string, command: string, finished: Finished, output: string): Promise<void> {
+    // Its output now, where there is a pad to keep it with: the page may be closed
+    // before the runtime has come, and the files are what waits for that.
+    const kept = this.storeSeq > 0;
+    if (kept) this.keepRun(ran, command, finished, output);
     for (let tries = 0; ; tries++) {
       try {
         const rt = await this.ensureRuntime();
@@ -4433,7 +4437,7 @@ export class App {
         if (!this.busy) await this.publish(rt);
         this.leftBefore = [];
         if (this.disposed) return;
-        this.keepRun(ran, command, finished, output);
+        if (!kept) this.keepRun(ran, command, finished, output);
         // The next line there wants a shell, which a Run used to leave behind it.
         void session.ensureShell().catch(() => {});
         return;
