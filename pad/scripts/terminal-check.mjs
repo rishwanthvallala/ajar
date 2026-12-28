@@ -188,6 +188,18 @@ try {
     await run("ls stopped-line.txt");
     expect("…and the line that was stopped never ran", !(await known("stopped-line.txt")) && (await rows()).some((l) => l.includes("No such file")), (await rows()).filter(Boolean).slice(-2).join(" | "));
 
+    // A line typed as the terminal passes from bash to a program and back: letters of
+    // its middle came at the end of the next one, in six of thirteen (28 December).
+    await early();
+    await type("echo warm"); await press("Enter");
+    release();
+    for (const n of [560, 561, 562]) {
+      await page.keyboard.type(`echo ${"0123456789".repeat(57).slice(0, n)} | wc -c`, { delay: 1 }); await press("Enter");
+      expect(`a line typed while the one before it runs is whole (${n})`, await shown(String(n + 1), 30_000), (await rows()).filter(Boolean).slice(-3).join(" | ").slice(0, 300));
+      await idle();
+      await type("true"); await press("Enter");
+    }
+
     await early();
     // Of threads, or it would be over before it is stopped (first-check.mjs).
     await page.evaluate(() => window.monaco.editor.getEditors()[0].setValue("import threading\nopen('run-was-stopped.txt', 'w').close()\n"));

@@ -235,6 +235,22 @@ export class Shell {
   private readonly done = new RegExp(`${MARK}${this.token}:(\\d+)${MARK}`);
   private readonly opening = `${MARK}${this.token}:`;
   private readonly asksForEnter = `${MARK}${this.token}?${MARK}`;
+  /** Printed as a person's line begins, by when the terminal is the program's. */
+  private readonly begins = `${MARK}${this.token}!${MARK}`;
+  /**
+   * Typed while the terminal is changing hands, and kept until it is known whose it is.
+   *
+   * Bash's line editor reads what is typed as it comes, and a program a line at a time,
+   * from another place: a letter typed as one gave way to the other was read out of its
+   * turn, or by nobody. Of a line typed as the runtime came up, a few letters from the
+   * middle came at the end of the next (28 December). So it is kept from when a line is
+   * sent until it has begun, and from when it has ended until `leftOver` has asked.
+   */
+  private kept = "";
+  /** The line sent has not said that it begins. */
+  private beginning = false;
+  /** `leftOver` is asking. */
+  private returning = false;
   private notices = new RuntimeNotices();
   private releasing: ReturnType<typeof setTimeout> | null = null;
   /** While a `query` runs, what the shell says is collected here, not shown. */
@@ -265,6 +281,8 @@ export class Shell {
   private sent: Promise<unknown> = Promise.resolve();
   /** Whether a whole line was typed while a command ran, for it or for bash after it. */
   private ahead = false;
+  /** When the last command's end was told. */
+  private endedAt = 0;
   /** Whether what was typed last had no Enter after it, and may be left over. */
   private loose = false;
   /** While bash runs what was typed ahead: `run`. */
@@ -534,6 +552,16 @@ export class Shell {
       this.buffer = this.buffer.replace(this.asksForEnter, "");
       void this.proc.stdin!.write("\n").catch(() => {});
     }
+    if (this.buffer.includes(this.begins)) {
+      this.buffer = this.buffer.replace(this.begins, "");
+      // One that is over in no time reads nothing, and it is then bash's turn again.
+      const run = this.runs;
+      setTimeout(() => {
+        if (!this.beginning || this.runs !== run || !this.waiting) return;
+        this.beginning = false;
+        void this.passOn();
+      }, 50);
+    }
     const told = this.telling.exec(this.buffer);
     if (told) {
       this.state = told[1]!.replace(/\r\n/g, "\n");
@@ -567,6 +595,8 @@ export class Shell {
       this.echoed = "";
       const done = this.waiting;
       this.waiting = null;
+      this.beginning = false;
+      this.endedAt = performance.now();
       // A program may take ctrl-c for something else and end as it likes later.
       const interrupted = (this.interrupted && this.stopping) || ((this.interrupted || this.abandoned) && exitCode === 130);
       this.abandoned = false;
@@ -596,7 +626,7 @@ export class Shell {
     // printed is its output, shown now rather than held to the command's end.
     const marker = this.buffer.lastIndexOf(MARK);
     const tail = marker === -1 ? "" : this.buffer.slice(marker);
-    const partial = tail !== "" && (this.opening.startsWith(tail) || new RegExp(`^${this.opening}\\d*$`).test(tail) || tail.startsWith(`${MARK}${this.token}=`) || this.asksForEnter.startsWith(tail));
+    const partial = tail !== "" && (this.opening.startsWith(tail) || new RegExp(`^${this.opening}\\d*$`).test(tail) || tail.startsWith(`${MARK}${this.token}=`) || this.asksForEnter.startsWith(tail) || this.begins.startsWith(tail));
     const flushable = partial ? this.buffer.slice(0, marker) : this.buffer;
     if (flushable) {
       this.emit(flushable);
@@ -737,7 +767,12 @@ export class Shell {
    */
   async run(command: string, typed = this.ready): Promise<Finished> {
     const finished = await this.send(command, typed);
-    if (!typed || !(this.ahead || this.loose) || !this.alive || this.lost) return finished;
+    if (!typed || !this.alive || this.lost) return finished;
+    if (!(this.ahead || this.loose)) {
+      const left = this.kept;
+      this.kept = "";
+      return left ? { ...finished, left } : finished;
+    }
     this.catchingUp = true;
     try {
       await this.caughtUp();
@@ -776,12 +811,15 @@ export class Shell {
     if (!this.alive || this.lost) return "";
     this.loose = false;
     this.captured = "";
+    this.returning = true;
     try {
       // Refused by a shell that has gone, a line typed ahead being `exit`.
       await this.send(null, false).catch(() => {});
-      return this.captured.replace(/^\r?\n/, "");
+      return this.captured.replace(/^\r?\n/, "") + this.kept;
     } finally {
       this.captured = null;
+      this.returning = false;
+      this.kept = "";
     }
   }
 
@@ -793,6 +831,8 @@ export class Shell {
    */
   private async caughtUp(): Promise<void> {
     while (this.alive && !this.lost && !(this.prompting && performance.now() - this.drewAt > 150)) {
+      // It had another line to run, whose program may want what was kept.
+      if (!this.prompting && this.drewAt > this.endedAt && performance.now() - this.drewAt > 50) await this.passOn();
       await new Promise((r) => setTimeout(r, 20));
     }
   }
@@ -804,6 +844,7 @@ export class Shell {
     return new Promise<Finished>((resolve, reject) => {
       this.waiting = resolve;
       this.typed = typed;
+      this.beginning = typed && this.ready;
       this.runs += 1;
       // One line, joined with `;` rather than a newline.
       //
@@ -857,7 +898,7 @@ export class Shell {
       const line = command === null
         ? `\x05\x15printf '\\001${this.token}?\\001'; IFS= read -r __pad_l; printf %s "$__pad_l"; ${after}`
         : typed && this.ready
-        ? `${set}; history -s "$__pad_c"; __pad_status ${this.status} ${this.status ? "||" : "&&"} eval "$__pad_c" 2>&1; ${after}`
+        ? `printf '\\001${this.token}!\\001'; ${set}; history -s "$__pad_c"; __pad_status ${this.status} ${this.status ? "||" : "&&"} eval "$__pad_c" 2>&1; ${after}`
         : `${set}; eval "$__pad_c" 2>&1; printf '\\001${this.token}:%s\\001%.0s' "$?" '#${this.runs}'`;
       // Without the newline. The terminal echoes CRLF where this writes LF, so
       // including it meant the two strings never matched and every command
@@ -865,6 +906,7 @@ export class Shell {
       this.echoed = line;
       const failed = (e: unknown) => {
         this.waiting = null;
+        this.beginning = false;
         reject(e);
       };
       this.sent = filed.then(() => void this.proc.stdin!.write(`${line}\n`).catch(failed), failed);
@@ -891,6 +933,7 @@ export class Shell {
     if (!this.alive || (!waiting && !this.catchingUp)) return;
     const at = performance.now();
     const over = (): boolean => !this.alive || this.waiting !== waiting || (!waiting && !(this.catchingUp && this.drewAt < at));
+    this.kept = "";
     if (waiting) {
       this.interrupted = true;
       this.stopping ||= insist;
@@ -930,6 +973,15 @@ export class Shell {
    * a *running* process, so it cannot wait for a prompt that will not come.
    */
   async type(data: string): Promise<void> {
+    this.kept += data;
+    if (!this.beginning && !this.catchingUp && !this.returning) await this.passOn();
+  }
+
+  /** What was `kept`, to whoever has the terminal. */
+  private async passOn(): Promise<void> {
+    const data = this.kept;
+    if (!data) return;
+    this.kept = "";
     if (data.includes("\n")) this.ahead = true;
     // Ctrl-z and ctrl-\\ leave nothing on the line, as ctrl-c does.
     this.loose = !/[\n\x03\x1a\x1c]$/.test(data);
@@ -939,6 +991,7 @@ export class Shell {
 
   /** Close the guest's stdin, which is EOF to whatever is reading it. */
   async closeStdin(): Promise<void> {
+    await this.passOn().catch(() => {});
     this.lost = true;
     await this.sent;
     await this.proc.stdin!.close();

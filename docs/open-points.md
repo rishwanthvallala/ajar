@@ -597,6 +597,16 @@ it was asked to every five minutes. Left, each the maintainer's:
 - **It mails; it does not phone.** A call wants a paid plan there, or another
   service.
 
+### Now and then a full-screen program does not hear its first keys
+
+`vim` started, or brought back by `fg`, and then sent keys: seven times in 402 on
+28 December it did not take them, for three seconds at least. Ctrl-z was missed, or
+`:q!`, and the next line typed went into the file. It is older than that day's change
+to what is typed (`Shell.kept`): the build before it did it 2 times in 201, and that one
+5, which is no difference that size can show. Nobody has looked for why. To see it: start
+vim, wait 0.9 s, `dd`, ctrl-z, `fg`, `:q!`, forty times over, with six browsers at it at once.
+`programs-check.mjs` meets it now and then as "and fg goes on with it".
+
 ### The engine has not been looked at for size
 
 On 26 December a first Run fetched 18.8 MB, from 16.0 before the engine and bash
