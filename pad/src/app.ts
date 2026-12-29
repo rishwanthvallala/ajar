@@ -316,6 +316,9 @@ interface PadEditorView {
   attached: string | null;
 }
 
+/** Typing kept in this browser that saving could not deliver, and the stored text it was typed over (`App.journal`). */
+type Kept = { base: string | null; text: string };
+
 export class App {
   private readonly events = new AbortController();
   /** This tab, among a browser's: whose journal is whose (`journalKey`). */
@@ -335,6 +338,8 @@ export class App {
   private search: ProjectSearch | null = null;
   private replacing = false;
   private restructuring = 0;
+  /** Files somebody has said to delete, and what was kept here of their typing: nothing is, until they are known to stay (`keepAgain`). */
+  private deleting = new Map<string, Kept | undefined>();
   private monaco: typeof Monaco | null = null;
   /** The pad's text files: a model for those the editor has needed, text for the rest (`Texts`). */
   private texts = new Texts<Monaco.editor.ITextModel>((path, text) => this.makeModel(path, text));
@@ -2268,6 +2273,12 @@ export class App {
     this.say("saving", `deleting ${what}…`);
     this.restructuring++;
     const stayed: string[] = [];
+    // What was kept here of typing not saved goes now, and comes back if they do
+    // not go. Let go of once the pad had answered, it was there for the next visit
+    // when the page was left before that, and the file with it (CI, 29 December).
+    const kept = this.readJournal();
+    for (const p of paths) if (!this.deleting.has(p)) this.deleting.set(p, kept[p]);
+    this.unjournal(paths);
     try {
       await this.queueWrite(async () => {
         const going = new Set(paths);
@@ -2301,7 +2312,25 @@ export class App {
       else this.say("", `deleted ${what}`);
     } catch (e) {
       this.say("error", (e as Error).message);
-    } finally { this.restructuring--; }
+    } finally {
+      this.restructuring--;
+      if (this.deleting.size) this.keepAgain();
+    }
+  }
+
+  /**
+   * Files that were to go and have not: their typing is kept here as before. In
+   * a second, for a page being left hears of a request cut off as of one that
+   * failed, and kept what it had just let go of on its way out.
+   */
+  private keepAgain(): void {
+    setTimeout(() => {
+      if (this.disposed) return;
+      if (this.restructuring) return this.keepAgain();
+      const stay = [...this.deleting].filter((it): it is [string, Kept] => it[1] !== undefined && this.dirty.has(it[0]));
+      this.deleting.clear();
+      this.journal(stay.map(([path]) => path), Object.fromEntries(stay));
+    }, 1000);
   }
 
   /** Off a file that is about to go, before its model is disposed of under the editor. */
@@ -2323,6 +2352,7 @@ export class App {
     this.orphaned.delete(path);
     this.orphanedKept.delete(path);
     this.local.delete(path);
+    this.deleting.delete(path);
     this.closeDoc(path);
     this.texts.delete(path);
     this.unjournal([path]);
@@ -2676,9 +2706,9 @@ export class App {
     return `pad.tab.${this.name}.${tab}`;
   }
 
-  private readJournal(key = this.journalKey): Record<string, { base: string | null; text: string }> {
+  private readJournal(key = this.journalKey): Record<string, Kept> {
     try {
-      return JSON.parse(localStorage.getItem(key) ?? "{}") as Record<string, { base: string | null; text: string }>;
+      return JSON.parse(localStorage.getItem(key) ?? "{}") as Record<string, Kept>;
     } catch {
       return {};
     }
@@ -2688,14 +2718,17 @@ export class App {
    * Unsaved typing kept in this browser while saving fails — the text, and
    * the stored text it was typed over — so a closed tab or a crash does not
    * take the only copy (audit DC-05). Cleared as each file saves; brought
-   * back at the next visit (`recoverJournal`).
+   * back at the next visit (`recoverJournal`). `before`: entries taken out a
+   * moment ago, for what each was typed over.
    */
-  private journal(paths: Iterable<string>): void {
+  private journal(paths: Iterable<string>, before: Record<string, Kept> = {}): void {
+    const wanted = [...paths].filter((path) => !this.deleting.has(path));
+    if (!wanted.length) return;
     const kept = this.readJournal();
-    for (const path of paths) {
+    for (const path of wanted) {
       const text = this.current(path);
       if (text === undefined || text.length > JOURNAL_MAX) continue;
-      kept[path] = { base: kept[path]?.base ?? this.known.get(path) ?? null, text };
+      kept[path] = { base: kept[path]?.base ?? before[path]?.base ?? this.known.get(path) ?? null, text };
     }
     try {
       localStorage.setItem(this.journalKey, JSON.stringify(kept));

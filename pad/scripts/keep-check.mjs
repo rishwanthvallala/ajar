@@ -351,6 +351,41 @@ const parts = {
     await a.waitForFunction(() => window.__pad && window.monaco, null, { timeout: 60_000 });
     await wait(2500);
     expect("deleted, it stays deleted: what was kept of it here goes too", !(await tree(a)).includes("big.txt") && !("big.txt" in (await stored(name))), JSON.stringify(await tree(a)));
+    // And with the page left before it has heard that the file is gone.
+    const other = await pad({ "main.py": "one\n", "big.txt": "x\n" });
+    const b = await open(other);
+    await b.locator('#files .row.file[data-path="big.txt"]').click();
+    await b.waitForFunction(() => window.__pad.active() === "big.txt");
+    await wait(500);
+    await b.evaluate(() => window.monaco.editor.getEditors()[0].setValue("0123456789\n".repeat(30_000)));
+    const full = await until(async () => /not being saved/.test(await status(b)), 8000);
+    between = async (req) => { if (req.method === "PUT") await wait(1500); return null; };
+    await press(b, "Delete big.txt");
+    await answer(b, "Delete");
+    await wait(300);
+    await b.goto("about:blank");
+    const went = await until(async () => !("big.txt" in (await stored(other))));
+    between = null;
+    await b.goto(`${ORIGIN}/${other}`);
+    await b.waitForFunction(() => window.__pad && window.monaco, null, { timeout: 60_000 });
+    await wait(2500);
+    expect("…and with the page left before the pad had answered", full && went && !(await tree(b)).includes("big.txt"), JSON.stringify([full, went, await tree(b)]));
+    // One that could not be deleted keeps what was typed in it.
+    await put(other, [{ path: "big.txt", content: "x\n" }]);
+    await until(async () => (await tree(b)).includes("big.txt"));
+    await b.locator('#files .row.file[data-path="big.txt"]').click();
+    await b.waitForFunction(() => window.__pad.active() === "big.txt");
+    await wait(500);
+    await b.evaluate(() => window.monaco.editor.getEditors()[0].setValue("0123456789\n".repeat(30_000)));
+    await until(async () => /not being saved/.test(await status(b)), 8000);
+    between = (req) => (req.method === "PUT" ? 503 : null);
+    await press(b, "Delete big.txt");
+    await answer(b, "Delete");
+    await wait(3000);
+    const kept = await b.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("pad.unsaved")).map((k) => JSON.parse(localStorage.getItem(k))["big.txt"]?.text.length));
+    between = null;
+    expect("one whose deletion the pad refused keeps what was typed in it", kept.some((n) => n === 330_000) && (await tree(b)).includes("big.txt"), JSON.stringify([kept, await tree(b), await status(b)]));
+    await close(b);
     // A name the pad would not keep, refused where it is typed.
     await newFile(a, ".git/config");
     const why = await a.evaluate(() => document.querySelector("#name-problem")?.textContent ?? "");
