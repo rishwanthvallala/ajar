@@ -167,6 +167,12 @@ const caretOf = (tab) => tab.evaluate(() => {
   return `${at.lineNumber}:${at.column}`;
 });
 
+/** What a tab knew when something did not come: its room, its runtime, and the time, to hold against what else went on then. */
+const knew = async (who, tab) => results.push(`note: ${new Date().toTimeString().slice(0, 8)} the ${who} tab ${await tab.evaluate(() => {
+  const p = window.__pad;
+  return JSON.stringify({ status: document.getElementById("status")?.textContent, presence: document.getElementById("presence")?.textContent, room: p?.room(), counts: p?.counts(), runtime: p?.runtime(), terminals: p?.terminals(), known: p?.known() });
+}).catch((e) => `said nothing: ${e.message.split("\n")[0]}`)}`);
+
 // Marked as a check's, so that on the live site none of this is counted as
 // use (check-mark.mjs).
 const browser = await marked(await chromium.launch({
@@ -256,7 +262,7 @@ try {
   await page.waitForFunction(
     () => [...document.querySelectorAll("#files .file")].some((b) => b.textContent === "out.csv"),
     null, { timeout: 180_000 },
-  );
+  ).catch(async (e) => { await knew("first", page); throw e; });
   results.push(`note: saved ${((Date.now() - ran) / 1000).toFixed(1)} s after the output`);
   ok("a file the script wrote appears in the folder");
 
@@ -619,6 +625,7 @@ try {
   await page.click('#files .file-row:has(> .row.file > .name:text-is("out.csv")) .delete');
   await page.locator("dialog.modal-confirm").getByRole("button", { name: "Delete", exact: true }).click();
   const [goneThere, goneWhileLoading] = await Promise.all([gone(third, 20_000), gone(loading, 15_000)]);
+  if (!goneThere) await knew("other", third);
   is(goneThere, true, "a file deleted in one browser leaves the other's tree");
   is(goneWhileLoading, true, "and the tree of one whose runtime is still downloading");
   // Its sandbox was seeded before the delete. When the runtime arrives, the
@@ -635,6 +642,7 @@ try {
       return text.slice(Math.max(0, text.lastIndexOf("LS-$((1+1))-END")), text.lastIndexOf("LS-2-END"));
     }), () => null);
   if (listed === null || !listed.includes("main.py") || listed.includes("out.csv") || !listed.includes("pic.bin")) results.push(`note: its terminal ${JSON.stringify(listed?.slice(-300) ?? "never listed")}`);
+  if (listed === null) await knew("slow", loading);
   is(listed !== null && listed.includes("main.py") && !listed.includes("out.csv"), true, "and its sandbox, once that runtime arrives");
   is(listed?.includes("pic.bin") ?? false, true, "a binary file made before it arrived is in its sandbox too");
   const afterDelete = await fetch(`${ORIGIN}/api/pad/${name}`).then((r) => r.json());

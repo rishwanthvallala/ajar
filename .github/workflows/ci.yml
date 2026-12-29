@@ -92,6 +92,10 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: scripts/ci-annotate.sh "rust on ${{ matrix.os }}" ./scripts/check.sh rust
+        env:
+          # A minute and a half as a rule. On 29 December it never ended, and the job's
+          # own limit left no word of which test had stopped (scripts/ci-annotate.sh).
+          CI_LIMIT: 20m
 
   # The agent, the relay and the guest's page: every smoke suite and their UI
   # checks, on both, since the agent is what runs on people's machines.
