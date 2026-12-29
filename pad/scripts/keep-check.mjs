@@ -57,7 +57,7 @@ const server = createServer(async (req, res) => {
     if (typeof say === "number") return res.writeHead(say, { "content-type": "text/plain" }).end("made to fail");
     // A connection each: one kept from the last request may be closing as this one is sent on it.
     const up = httpRequest({ agent: false, host: "127.0.0.1", port: RELAY_PORT, path: req.url, method: req.method, headers: req.headers }, (r) => { res.writeHead(r.statusCode ?? 502, r.headers); r.pipe(res); });
-    up.on("error", () => res.writeHead(502).end());
+    up.on("error", (e) => (res.headersSent ? res.destroy() : res.writeHead(502, { "x-why": `, ${e.code ?? e.message}` }).end()));
     return up.end(Buffer.concat(chunks));
   }
   const rel = urlPath.split("/").filter((p) => p && p !== "." && p !== "..").join("/");
@@ -103,7 +103,12 @@ async function pad(files) {
 }
 /** Somebody else's write, or a program's: past what a part has put between. */
 const put = (name, changes) => fetch(`${ORIGIN}/api/pad/${name}`, { method: "PUT", headers: { "content-type": "application/json", "x-check": "1", "x-pad-notify": "1" }, body: JSON.stringify({ writes: changes }) }).then((r) => { if (!r.ok) throw new Error(`the relay answered ${r.status} to the check's own write`); });
-const stored = async (name) => Object.fromEntries(Object.entries((await (await fetch(`${ORIGIN}/api/pad/${name}`, { headers: { "x-check": "1" } })).json()).files).map(([path, f]) => [path, f.content]));
+const stored = async (name) => {
+  const r = await fetch(`${ORIGIN}/api/pad/${name}`, { headers: { "x-check": "1" } });
+  const body = await r.text();
+  if (!r.ok || !body) throw new Error(`the pad could not be read: ${r.status}, ${JSON.stringify(body.slice(0, 80))}${r.headers.get("x-why") ?? ""}`);
+  return Object.fromEntries(Object.entries(JSON.parse(body).files).map(([path, f]) => [path, f.content]));
+};
 
 async function open(name, context) {
   const page = await (context ?? (await browser.newContext())).newPage();

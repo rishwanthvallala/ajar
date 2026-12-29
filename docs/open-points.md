@@ -597,15 +597,16 @@ it was asked to every five minutes. Left, each the maintainer's:
 - **It mails; it does not phone.** A call wants a paid plan there, or another
   service.
 
-### Now and then a full-screen program does not hear its first keys
+### Python's own waits of under a second are over at once
 
-`vim` started, or brought back by `fg`, and then sent keys: seven times in 402 on
-28 December it did not take them, for three seconds at least. Ctrl-z was missed, or
-`:q!`, and the next line typed went into the file. It is older than that day's change
-to what is typed (`Shell.kept`): the build before it did it 2 times in 201, and that one
-5, which is no difference that size can show. Nobody has looked for why. To see it: start
-vim, wait 0.9 s, `dd`, ctrl-z, `fg`, `:q!`, forty times over, with six browsers at it at once.
-`programs-check.mjs` meets it now and then as "and fg goes on with it".
+`select.select([0], [], [], 0.1)` in a pad's Python returns straight away, so a
+program that looks for a key ten times a second takes a whole core to do it. The C
+library Python was built with takes any wait with no whole seconds in it for none
+(`timespec_to_timestamp_clamp`). Ours did too until 29 December, and `perl`, `vim`,
+`top` and the rest built here wait now; Python is Wasmer's build, as are the other
+languages from the registry. The engine cannot tell the two apart: what reaches it
+is "do not wait". `time.sleep` and a whole second or more are right. Mending it is
+building Python here, or a word to Wasmer.
 
 ### The engine has not been looked at for size
 

@@ -220,8 +220,26 @@ try {
   await keys("fg", ":q!", "Enter"); await idle(10_000);
   await prints("and fg goes on with it", "jobs; tail -1 a.py", "print(f(3))");
 
+  // Any wait of under a second was over at once, so what looks for a key ten times
+  // a second never slept.
+  await prints("a wait for a key of a third of a second is that long", "perl -MTime::HiRes=time -e 'my $t = time; my $in = \"\"; vec($in, 0, 1) = 1; select($in, undef, undef, 0.3); my $s = time - $t; print $s > 0.25 && $s < 2 ? \"waited\" : $s'", "waited");
+  // A key that comes after a program last looked and before it waits, and went unheard
+  // until the wait was over. Here it is pressed while a loop asks the engine nothing.
+  await run([
+    "cat > heard.pl <<'E'", "use strict; use Time::HiRes qw(time); $| = 1;", "my $begun;",
+    "$SIG{TSTP} = sub { print time - $begun < 5 ? 'heard' : 'late', \"\\n\"; exit };",
+    "my $t = time; for (1 .. 1000000) {} my $n = int(1500000 / (time - $t));",
+    "$begun = time; print \"counting\\n\"; for (1 .. $n) {}",
+    "my $in = ''; vec($in, 0, 1) = 1; select($in, undef, undef, 10); print \"never\\n\";", "E",
+  ].join("\n"));
+  await paste("perl heard.pl"); await press("Enter");
+  await page.waitForFunction(() => /\ncounting/.test(document.querySelector("#terminal .xterm-rows")?.innerText ?? ""), null, { timeout: 60_000 }).catch(() => {});
+  await settle(200); await press("Control+z"); await idle(20_000);
+  expect("a key pressed just before a program waits ends the wait", /heard(\n|$)/.test(await output()), await output());
+
   // ---- perl ----
   await prints("perl's one line", "printf 'a b\\nc d\\n' | perl -lane 'print $F[1]'; perl -pi -e 's/x/y/g' a.py; head -1 a.py", "b\nd\ndef f(y):", 120_000);
+  await prints("its select waits for the files it is given, and says which are ready", "(sleep 0.3; echo hi; sleep 1) | perl -MIO::Select -e '$| = 1; my $s = IO::Select->new(\\*STDIN); print scalar(my @a = $s->can_read(0.05)); print scalar(@a = $s->can_read(5)); print <STDIN>; my ($r, $w) = (q(), q()); vec($w, 1, 1) = 1; print scalar(select($r, $w, undef, 5)), vec($w, 1, 1)'", "01hi\n11", 60_000);
   await run([
     "cat > t.pl <<'E'", "#!/usr/bin/perl", "use strict; use warnings;", "use Data::Dumper; use List::Util qw(sum); use JSON::PP; use POSIX qw(floor); use Digest::MD5 qw(md5_hex); use Storable qw(dclone); use Encode;",
     "$Data::Dumper::Indent = 0;", "print Dumper(dclone({ a => [1, 2**40] })), ' ', sum(1 .. 10), ' ', encode_json([1, 'x']), ' ', md5_hex('a'), \"\\n\";",

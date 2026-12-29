@@ -1,8 +1,8 @@
 {
  "bash": {
-  "file": "ajar-bash-6cb75bb24f60c94d.webc",
-  "sha256": "6cb75bb24f60c94d2574294262ebab38359860b93fa1ee17527b55ca01ca5721",
-  "size": 1970459,
+  "file": "ajar-bash-1607119c17ae324c.webc",
+  "sha256": "1607119c17ae324c120731ff32f27a14415751082a3ad3f8edb6469b576da59a",
+  "size": 1970468,
   "version": "5.1.16",
   "manifest": {
    "package": {
@@ -17,7 +17,7 @@
    "atoms": {
     "bash": {
      "kind": "https://webc.org/kind/wasm",
-     "signature": "sha256:87C9yhLm3uupIQK0gBmJxTf9IS7fMVpqWUzFGmu4Njs="
+     "signature": "sha256:UhEJ9HtE9sqdz4Fe80KqqKTSRkhaUtWVFZKWV+SBYBs="
     }
    },
    "commands": {
@@ -51,9 +51,9 @@
   }
  },
  "engine": {
-  "file": "ajar-engine-17ec054ea1772f14.tgz",
-  "sha256": "17ec054ea1772f144637f8f62c1b60676a609852db8cddad9dbdb2b17fc3b9fa",
-  "size": 1917128
+  "file": "ajar-engine-567a42209d8d8ed1.tgz",
+  "sha256": "567a42209d8d8ed1600a5e105d4d267b829351382783ec3ec2e93510467522f0",
+  "size": 1919821
  },
  "first": {
   "file": "ajar-first-f5a6d7450d2a9b45.tgz",
@@ -139,9 +139,9 @@
   }
  },
  "less": {
-  "file": "ajar-less-8c829f6e38e0d36b.webc",
-  "sha256": "8c829f6e38e0d36b5913bd29ee30d74e1b48d10f5d7ba6573933e988ae1718fb",
-  "size": 387349,
+  "file": "ajar-less-ba4c739be0841585.webc",
+  "sha256": "ba4c739be084158533cedc4db0a9f72c3cf1c3b0232caa76f2ab125579bc05e7",
+  "size": 387358,
   "version": "668.0.0",
   "manifest": {
    "package": {
@@ -156,7 +156,7 @@
    "atoms": {
     "less": {
      "kind": "https://webc.org/kind/wasm",
-     "signature": "sha256:P73pSKwEOinhUto0zpAVldc30GSVls/9KitkpjXGqEo="
+     "signature": "sha256:rW0NKe4D8Z566F+sDBQmzN77AkC2lrvZZQhpgZn42a4="
     }
    },
    "commands": {
@@ -239,9 +239,9 @@
   }
  },
  "make": {
-  "file": "ajar-make-e322e9db1786bbc3.webc",
-  "sha256": "e322e9db1786bbc3dc29f2b9fc30088ea7350be3d8303f7e33b96c19b5e73539",
-  "size": 256600,
+  "file": "ajar-make-22eeeca4a4e3994d.webc",
+  "sha256": "22eeeca4a4e3994dfdcfeff72937c4956ca975cd74bdfc98dc087a52bf8ad809",
+  "size": 256609,
   "version": "4.4.1",
   "manifest": {
    "package": {
@@ -256,7 +256,7 @@
    "atoms": {
     "make": {
      "kind": "https://webc.org/kind/wasm",
-     "signature": "sha256:MkKcEbzf8Wti0hTQaQZ0zsZlXLU219t+z8oSQ58CT/c="
+     "signature": "sha256:wVRQrmHSwp+dc5dkE9Gn++vdOlNa0cLzCQK8UOMMmIg="
     }
    },
    "commands": {
@@ -364,9 +364,9 @@
   }
  },
  "perl": {
-  "file": "ajar-perl-f73f03d553be1cc8.webc",
-  "sha256": "f73f03d553be1cc877640db5d85f8403d270af35d61504b2a8318c31661d0344",
-  "size": 35384213,
+  "file": "ajar-perl-f32842fe2df053c2.webc",
+  "sha256": "f32842fe2df053c2ec8917140b0fca99c0fe4e6f5bae682e10b0a7bc1b4ee5e6",
+  "size": 35385286,
   "version": "5.42.0",
   "manifest": {
    "package": {
@@ -388,7 +388,7 @@
    "atoms": {
     "perl": {
      "kind": "https://webc.org/kind/wasm",
-     "signature": "sha256:0mCLqakcYo8GSjWAHNyMdoDqGAMkc0NhxGPp01KYSaQ="
+     "signature": "sha256:v8R0NWLC23jkQJE6fDBxxQzAYUvLPj4Pw3w88iBNxu4="
     }
    },
    "commands": {
@@ -408,9 +408,9 @@
   }
  },
  "procps": {
-  "file": "ajar-procps-9e77a6e0c10b5461.webc",
-  "sha256": "9e77a6e0c10b546142f5f3e7cb49c9da299e616b09b1316a31f5347459ebb118",
-  "size": 1349918,
+  "file": "ajar-procps-b4504294cdc17057.webc",
+  "sha256": "b4504294cdc170578b135c757edee4d6939ad5e1b09e3b98e35073d34727ea7f",
+  "size": 1349927,
   "version": "4.0.5",
   "manifest": {
    "package": {
@@ -429,7 +429,7 @@
     },
     "top": {
      "kind": "https://webc.org/kind/wasm",
-     "signature": "sha256:Fg2GqBXtGqdM/38z/gGCUE+lZDB0c/SrpK0M+ICIYwU="
+     "signature": "sha256:3cAd8wIlJ+QhZsMEjRVyyEIBoutk03MHaeKZK+0gL+A="
     },
     "free": {
      "kind": "https://webc.org/kind/wasm",
@@ -546,9 +546,9 @@
   }
  },
  "vim": {
-  "file": "ajar-vim-6f2d7b18cf660f62.webc",
-  "sha256": "6f2d7b18cf660f62a8ab92a65d1fa3157e1dae378292984b2ea89ce1b00955dd",
-  "size": 28922853,
+  "file": "ajar-vim-f42ed9856057705a.webc",
+  "sha256": "f42ed9856057705aed812d642ecd8caeeee94ffd65acb5164289bf88413df7d9",
+  "size": 28922893,
   "version": "9.1.1900",
   "manifest": {
    "package": {
@@ -570,7 +570,7 @@
    "atoms": {
     "vim": {
      "kind": "https://webc.org/kind/wasm",
-     "signature": "sha256:ghRIHZMnLjw+RiR+T6GuVBLX9Z9qu/nWO8bJ4RQevYs="
+     "signature": "sha256:7xOqdxnYWZOjLTyLmSGhZZsplPlUXVCeY8kW6aOJP14="
     }
    },
    "commands": {
@@ -634,9 +634,9 @@
   }
  },
  "zsh": {
-  "file": "ajar-zsh-3d7e04adbd5ffb5d.webc",
-  "sha256": "3d7e04adbd5ffb5d4e4bfa020c8cf52d5d09c3e3be1a0b121962b59bb640bd39",
-  "size": 7156749,
+  "file": "ajar-zsh-36cb8ffcbda29e9a.webc",
+  "sha256": "36cb8ffcbda29e9a8f1d4376ecaaca197bf291ebec1e0f082ad4ae2a3a95c7ee",
+  "size": 7156758,
   "version": "5.9.0",
   "manifest": {
    "package": {
@@ -658,7 +658,7 @@
    "atoms": {
     "zsh": {
      "kind": "https://webc.org/kind/wasm",
-     "signature": "sha256:w3PDePEr7qFi+H145bKHeCfZNMPEGm5pAQJ+GEOYfB8="
+     "signature": "sha256:bEDE+7GV7tO3x1cjM6+J83Ljw+PcCgHyp49SrB0oynk="
     }
    },
    "commands": {

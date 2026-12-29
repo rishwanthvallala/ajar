@@ -3472,10 +3472,48 @@ index 83844c4..96ca01f 100644
          return Ok(Errno::Access);
      }
 diff --git a/lib/wasix/src/syscalls/wasi/poll_oneoff.rs b/lib/wasix/src/syscalls/wasi/poll_oneoff.rs
-index 73a96d6..219bd1a 100644
+index 73a96d6..18d9c1b 100644
 --- a/lib/wasix/src/syscalls/wasi/poll_oneoff.rs
 +++ b/lib/wasix/src/syscalls/wasi/poll_oneoff.rs
-@@ -255,6 +255,7 @@ where
+@@ -78,6 +78,11 @@ pub fn poll_oneoff<M: MemorySize + 'static>(
+     nsubscriptions: M::Offset,
+     nevents: WasmPtr<M::Offset, M>,
+ ) -> Result<Errno, WasiError> {
++    // One that came since the program last looked, and before it waits: the handler
++    // has run, and the program is to look again. Slept on, it went unheard until
++    // the wait was over.
++    let interrupted = ctx.data().thread.has_signal(&WasiThread::INTERRUPTS);
++    let interrupted = wasi_try_ok!(WasiEnv::process_signals_and_exit(&mut ctx)?) && interrupted;
+     WasiEnv::do_pending_operations(&mut ctx)?;
+ 
+     let Ok::<usize, _>(nsubscriptions_usize) = nsubscriptions.try_into() else {
+@@ -112,6 +117,12 @@ pub fn poll_oneoff<M: MemorySize + 'static>(
+     // We clear the number of events
+     wasi_try_mem_ok!(nevents.write(&memory, M::ZERO));
+ 
++    // Only a wait for more than the time: the older C library has no word for
++    // EINTR from a sleep.
++    if interrupted && subscriptions.iter().any(|(_, _, s)| s.type_ != Eventtype::Clock) {
++        return Ok(Errno::Intr);
++    }
++
+     // Function to invoke once the poll is finished
+     let process_events = |ctx: &FunctionEnvMut<'_, WasiEnv>, triggered_events: Vec<Event>| {
+         let mut env = ctx.data();
+@@ -237,7 +248,11 @@ pub(crate) fn poll_oneoff_internal<'a, M: MemorySize, After>(
+ where
+     After: FnOnce(&FunctionEnvMut<'a, WasiEnv>, Vec<Event>) -> Errno,
+ {
+-    wasi_try_ok!(WasiEnv::process_signals_and_exit(&mut ctx)?);
++    let interrupted = ctx.data().thread.has_signal(&WasiThread::INTERRUPTS);
++    let interrupted = wasi_try_ok!(WasiEnv::process_signals_and_exit(&mut ctx)?) && interrupted;
++    if interrupted && subs.iter().any(|(_, _, s)| s.type_ != Eventtype::Clock) {
++        return Ok(Errno::Intr);
++    }
+     let subs_len = subs.len();
+     wasi_try_ok!(validate_poll_subscriptions_count(ctx.data(), subs_len));
+ 
+@@ -255,6 +270,7 @@ where
          .iter()
          .filter(|a| a.2.type_ == Eventtype::Clock)
          .count();
@@ -3483,7 +3521,7 @@ index 73a96d6..219bd1a 100644
      let mut clock_subs: Vec<(SubscriptionClock, u64)> = Vec::with_capacity(subs.len());
      let mut time_to_sleep = Duration::MAX;
  
-@@ -434,12 +435,15 @@ where
+@@ -434,12 +450,15 @@ where
          }
      };
  
@@ -3500,7 +3538,7 @@ index 73a96d6..219bd1a 100644
          }
      };
  
-@@ -462,6 +466,10 @@ where
+@@ -462,6 +481,10 @@ where
                      process_events(ctx, evts)
                  }
                  Err(Errno::Timedout) => process_events(ctx, process_timeout(ctx)),
@@ -3511,7 +3549,7 @@ index 73a96d6..219bd1a 100644
                  // If nonblocking the Errno::Again needs to be turned into an empty list
                  Err(Errno::Again) => process_events(ctx, Default::default()),
                  // Otherwise process the error
-@@ -476,8 +484,7 @@ where
+@@ -476,8 +499,7 @@ where
      // If we are rewound then its time to process them
      if let Some(events) = unsafe { handle_rewind::<M, Result<Vec<EventResult>, Errno>>(&mut ctx) } {
          let events = events.map(|events| events.into_iter().map(EventResult::into_event).collect());
@@ -3521,7 +3559,7 @@ index 73a96d6..219bd1a 100644
      }
  
      // We use asyncify with a deep sleep to wait on new IO events
-@@ -487,7 +494,7 @@ where
+@@ -487,7 +509,7 @@ where
      )?;
      if let AsyncifyAction::Finish(mut ctx, events) = res {
          let events = events.map(|events| events.into_iter().map(EventResult::into_event).collect());

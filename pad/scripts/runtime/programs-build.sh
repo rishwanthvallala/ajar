@@ -135,6 +135,10 @@ build_vim() {
   terminal
   unpack vim
   cd /work/vim/src
+  # Asked not to wait, it takes the time gone by from 0, and -1 is for ever: with a
+  # millisecond gone it sat there until the next key, on its way out or stopped by ctrl-z.
+  sed -i 's/^\t    wait_time -= elapsed_time;$/&\n\t    if (wait_time < 0) wait_time = 0;/' ui.c
+  grep -q 'if (wait_time < 0) wait_time = 0;' ui.c
   # What its configure would run a program to find out.
   export ac_cv_type_rlim_t=yes ac_cv_type_stack_t=yes ac_cv_small_wchar_t=no vim_cv_toupper_broken=no vim_cv_terminfo=yes \
     vim_cv_tgetent=zero vim_cv_getcwd_broken=no vim_cv_stat_ignores_slash=no vim_cv_memmove_handles_overlap=yes \
@@ -254,6 +258,8 @@ build_perl() {
   unpack perl-cross
   cd /work/perl
   cp -r ../perl-cross/. .
+  sed -i '/^PP_wrapped(pp_sselect/e cat /recipe/programs/perl-select.c' pp_sys.c
+  grep -q '^select_bits' pp_sys.c
   # Its configure takes a compiler of one word, tries it without the linker's
   # options, and reads a type's size out of a Linux object file.
   cat > /work/cc <<C

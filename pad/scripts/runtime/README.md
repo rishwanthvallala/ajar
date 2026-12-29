@@ -144,6 +144,20 @@ Against wasmer `5bd2b7d3`, MIT:
   page goes round until the lock is free (`page_wait.rs`). Cargo does not rebuild
   that library because it changed, so `engine.sh` makes it, and `waits.mjs` looks
   in what was built.
+- **A signal that came just before a wait for a key ends it.** Its handler ran as the
+  wait began, and the program then slept on what the handler had wanted it to see,
+  until the next key. `read` had this right and `select` and `poll` not. A plain
+  sleep still goes on: the older C library has no word for being woken.
+- **A `select` of under a second waits.** The C library made any with no whole
+  seconds into "do not wait", and what looked for a key ten times a second spun.
+- **`perl`'s `select` waits for the files it is given.** Its sets are rows of bits and
+  this C library's a list of numbers, so it waited for none: `IO::Select` never saw
+  anything to read (`programs/perl-select.c`).
+- **`vim` does not stop for a key nobody owes it.** Asked not to wait, it takes the
+  time gone by from 0 and hands on what is left, where -1 is for ever: with one
+  millisecond gone, ctrl-z or `:q!` stood until the next key, one time in some sixty.
+  It is vim's own, still in its newest source on 29 December, and mended as it is
+  built (`programs-build.sh`).
 - **A tab does not run out of room for programs.** Chrome sets aside ten gigabytes
   of addresses for each program's memory and has them for 124 in a tab, and one
   that is over counts until every worker has collected its garbage, which idle ones

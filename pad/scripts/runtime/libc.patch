@@ -1,3 +1,22 @@
+diff --git a/libc-bottom-half/cloudlibc/src/common/time.h b/libc-bottom-half/cloudlibc/src/common/time.h
+index 0fa56a3..1d620ef 100644
+--- a/libc-bottom-half/cloudlibc/src/common/time.h
++++ b/libc-bottom-half/cloudlibc/src/common/time.h
+@@ -36,9 +36,11 @@ static inline bool timespec_to_timestamp_clamp(
+   if (timespec->tv_nsec < 0 || timespec->tv_nsec >= NSEC_PER_SEC)
+     return false;
+ 
+-  if (timespec->tv_sec <= 0) {
+-    // Timestamps before the Epoch are not supported.
+-    *timestamp = 1; // means immediate
++  if (timespec->tv_sec < 0 || (timespec->tv_sec == 0 && timespec->tv_nsec == 0)) {
++    // Timestamps before the Epoch are not supported. And 0 is no time limit,
++    // where 1 is not to wait. It was this for any wait of under a second,
++    // so a program that looks for a key ten times a second never slept.
++    *timestamp = 1;
+   } else if (__builtin_mul_overflow(timespec->tv_sec, NSEC_PER_SEC, timestamp) ||
+              __builtin_add_overflow(*timestamp, timespec->tv_nsec, timestamp)) {
+     // Make sure our timestamp does not overflow.
 diff --git a/libc-bottom-half/cloudlibc/src/libc/sys/select/pselect.c b/libc-bottom-half/cloudlibc/src/libc/sys/select/pselect.c
 index d555040..1b2c405 100644
 --- a/libc-bottom-half/cloudlibc/src/libc/sys/select/pselect.c
