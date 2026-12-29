@@ -268,10 +268,24 @@ h=$(headers ajar.rishwanth.dev "$model" --interface 127.0.0.9)
 echo "$h" | grep -q '^HTTP/1.1 429' && echo "$h" | grep -qi '^retry-after' && echo "$h" | grep -qi "^content-security-policy: default-src 'self'" &&
     ok "and an address the pad's site has refused the model is refused it there too" || bad "the model on ajar's site, its budget spent: $(echo "$h" | head -1)"
 
+# lookups <n> <from> [<claimed address>]: that many on one connection, echo how
+# many were refused; `%d` in the claim is each one's number. Two a second come
+# back, and with a curl for each the last of 130 found some that had (CI, on 14
+# November and 29 December).
+lookups() {
+    local i
+    for i in $(seq "$1"); do
+        [ "$i" = 1 ] || echo next
+        printf 'url = "http://code.rishwanth.dev:%s/dns-query"\noutput = /dev/null\nwrite-out = "%%{http_code}\\n"\n' "$PORT"
+        printf 'interface = "%s"\nresolve = "code.rishwanth.dev:%s:127.0.0.1"\n' "$2" "$PORT"
+        [ -z "${3:-}" ] || echo "header = \"CF-Connecting-IP: ${3/\%d/$i}\""
+    done > "$tmp/lookups"
+    curl -s -K "$tmp/lookups" | grep -c '^429$' || true
+}
 echo "pad_dns: $DNS at once per address, then a trickle"
-r=$(spend "$DNS" 127.0.0.1 /dns-query)
+r=$(lookups "$DNS" 127.0.0.1)
 [ "$r" = 0 ] && ok "the first $DNS lookups pass" || bad "$r of the first $DNS were refused"
-r=$(spend 10 127.0.0.1 /dns-query)
+r=$(lookups 10 127.0.0.1)
 [ "$r" -ge 5 ] && ok "past them, lookups are refused ($r of the next 10)" || bad "past them, only $r of the next 10 were refused"
 [ "$(status 127.0.0.2 /dns-query)" != 429 ] && ok "another address still resolves" || bad "another address was refused"
 h=$(headers code.rishwanth.dev /dns-query --interface 127.0.0.2 -X PUT)
@@ -285,34 +299,23 @@ echo "$h" | grep -q '^HTTP/1.1 405' && echo "$h" | grep -qi '^content-type: text
 echo "the visitor behind the tunnel"
 s=$(status 127.0.0.1 /dns-query -H "CF-Connecting-IP: 203.0.113.7")
 [ "$s" != 429 ] && ok "through the tunnel a visitor has a budget of their own, not loopback's ($s)" || bad "a visitor through the tunnel was given loopback's spent budget"
-refused=0
-for _ in $(seq $((DNS + 10))); do
-    [ "$(status 127.0.0.1 /dns-query -H "CF-Connecting-IP: 203.0.113.7")" = 429 ] && refused=$((refused + 1))
-done
+refused=$(lookups $((DNS + 10)) 127.0.0.1 203.0.113.7)
 [ "$refused" -ge 1 ] && ok "and spends it" || bad "a visitor through the tunnel was never limited"
 s=$(status 127.0.0.1 /dns-query -H "CF-Connecting-IP: 203.0.113.8")
 [ "$s" != 429 ] && ok "another visitor through the tunnel is not ($s)" || bad "another visitor through the tunnel shared the first one's budget"
 # Spent past the allowance, then asked from the same /64 and the next. Not
 # the 121st alone refused: the bucket refills two a second, and on CI's
 # container 120 lookups took long enough for one to come back (14 November).
-refused=0
-for _ in $(seq $((DNS + 10))); do
-    [ "$(status 127.0.0.1 /dns-query -H "CF-Connecting-IP: 2001:db8:1:2::1")" = 429 ] && refused=$((refused + 1))
-done
-neighbour=0
-for _ in 1 2 3 4 5; do
-    [ "$(status 127.0.0.1 /dns-query -H "CF-Connecting-IP: 2001:db8:1:2::2")" = 429 ] && neighbour=$((neighbour + 1))
-done
+refused=$(lookups $((DNS + 10)) 127.0.0.1 2001:db8:1:2::1)
+neighbour=$(lookups 5 127.0.0.1 2001:db8:1:2::2)
 s2=$(status 127.0.0.1 /dns-query -H "CF-Connecting-IP: 2001:db8:1:3::1")
 [ "$refused" -ge 1 ] && [ "$neighbour" -ge 3 ] && [ "$s2" != 429 ] &&
     ok "an IPv6 visitor is counted by their /64 ($neighbour of 5 refused to a neighbour)" ||
     bad "an IPv6 visitor through the tunnel: $refused of their own refused, $neighbour of 5 in the same /64, then $s2 in the next"
-spend $((DNS + 10)) 127.0.0.2 /dns-query >/dev/null
-[ "$(status 127.0.0.2 /dns-query)" = 429 ] || bad "127.0.0.2 still had lookups left; the claims below prove nothing"
-refused=0
-for i in $(seq 20); do
-    [ "$(status 127.0.0.2 /dns-query -H "CF-Connecting-IP: 198.51.100.$i")" = 429 ] && refused=$((refused + 1))
-done
+lookups $((DNS + 10)) 127.0.0.2 >/dev/null
+r=$(lookups 10 127.0.0.2)
+[ "$r" -ge 5 ] || bad "127.0.0.2 still had lookups left ($r of 10 refused); the claims below prove nothing"
+refused=$(lookups 20 127.0.0.2 198.51.100.%d)
 # Most, not all: a lookup or two comes back as the bucket refills while the
 # twenty are asked. Believed, the header would have bought every one.
 [ "$refused" -ge 15 ] && ok "from anywhere else the header is ignored: a new claimed address each time is no new budget ($refused of 20 refused)" || bad "a claimed CF-Connecting-IP from outside bought $((20 - refused)) of 20 lookups"
