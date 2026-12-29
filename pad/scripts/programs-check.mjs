@@ -253,7 +253,9 @@ try {
   await prints("lua, its libraries and a program's output", "echo 'for w in (\"a b\"):gmatch(\"%a\") do io.write(w, \"-\") end print(#arg, io.popen(\"echo hi\"):read())' > t.lua; lua t.lua x; echo 'print(2^3)' | lua -", "a-b-1\thi\n8.0", 120_000);
 
   // ---- processes ----
-  await prints("ps has what runs, and by whom it was started", "sleep 50 & ps -o pid,ppid,comm | tail -n +2 | sed 's/  */ /g; s/^ //'; pgrep -x sleep | wc -l; pkill sleep; wait $! 2>/dev/null; echo $?", /^\[1\] \d+\n1 0 bash\n(.*\n)*(\d+) 1 sleep\n(.*\n)*1\n(\[1\].*\n)?143$/, 60_000);
+  // Asked once it is there: a command begins as a copy of the bash that starts it, and a
+  // busy machine showed it as that (CI, 29 December).
+  await prints("ps has what runs, and by whom it was started", "sleep 50 & until pgrep -x sleep > /dev/null; do sleep 0.1; done; ps -o pid,ppid,comm | tail -n +2 | sed 's/  */ /g; s/^ //'; pgrep -x sleep | wc -l; pkill sleep; wait $! 2>/dev/null; echo $?", /^\[1\] \d+\n1 0 bash\n(.*\n)*(\d+) 1 sleep\n(.*\n)*1\n(\[1\].*\n)?143$/, 60_000);
   await prints("ps aux has the command's line", "sleep 41 & sleep 1; ps aux | grep '[s]leep 41' | wc -l; kill %1; wait $! 2>/dev/null; true", /(^|\n)1(\n|$)/);
   await prints("free, uptime and df answer", "free -m | awk 'NR==2 {print ($2 > 100)}'; uptime | grep -c 'load average'; df -h . | wc -l", "1\n1\n2");
   await prints("top, once and to a pipe", "top -b -n 1 | grep -c -e '^Tasks:' -e ' bash$'", /^[2-9]$/);
