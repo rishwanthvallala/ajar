@@ -241,7 +241,7 @@ try {
   is(starter, true, "it opens with something runnable in it");
   is(await page.locator("#files .file").count(), 1, "the folder lists its one file");
 
-  // Run. Everything after this is the runtime arriving for the first time.
+  // Run, whose output does not wait for the runtime, which is arriving for the first time.
   await page.click("#run");
   await page.waitForFunction(
     () => document.getElementById("terminal")?.textContent?.includes("wrote 10 rows"),
@@ -249,11 +249,15 @@ try {
   );
   ok("pressing Run prints the script's output");
 
-  // The file the script made joins the folder, on screen and on the server.
+  // The file the script made joins the folder, on screen and on the server. A first
+  // Run waits for none of the runtime (first-result.md) and this does, so the time the
+  // runtime is given is here: with 30 s, one slow download failed it on the live site.
+  const ran = Date.now();
   await page.waitForFunction(
     () => [...document.querySelectorAll("#files .file")].some((b) => b.textContent === "out.csv"),
-    null, { timeout: 30_000 },
+    null, { timeout: 180_000 },
   );
+  results.push(`note: saved ${((Date.now() - ran) / 1000).toFixed(1)} s after the output`);
   ok("a file the script wrote appears in the folder");
 
   await page.waitForFunction(
