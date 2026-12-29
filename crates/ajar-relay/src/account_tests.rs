@@ -382,8 +382,11 @@ async fn a_link_revoked_on_somebody_s_way_in_leaves_them_out() {
     let mut theirs = open(addr, &[]).await;
     say(&mut theirs, &encoded(&hello)).await;
     // Nothing shows that they have been let in and are waiting, so long
-    // enough for it on a busy machine.
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // enough for it on a busy machine. On this thread's own clock: the
+    // runtime's is kept by whichever worker is free to, and theirs may be the
+    // one waiting for the room, which is let go only after this. One run in
+    // five never ended on two busy processors, and two of CI's (29 December).
+    std::thread::sleep(Duration::from_secs(1));
     // Revoked now: whoever is in the room is closed, and they are not in it.
     relay
         .state
