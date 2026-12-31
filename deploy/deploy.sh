@@ -591,6 +591,11 @@ fi
 push_caddyfile
 fi
 
+# ------------------------------------------------------------- the network
+
+# How it recovers from packets lost on the way to a visitor.
+ssh "$HOST" "$SUDO bash -s" < deploy/network.sh
+
 # --------------------------------------------------------------- the watch
 
 # What tells the maintainer when something is wrong here, or when the box has

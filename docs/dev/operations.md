@@ -1215,6 +1215,39 @@ reaches the log. A `.mjs` sent as `application/octet-stream`, which Ubuntu's ngi
 does unless told — and which kept the SDK from loading — was found by the
 fresh-browser check run through this config before it served anyone.
 
+### Lost packets
+
+Until 31 December a large file from here now and then took ten times as long as
+usual, or more, and the live check failed three times in a day for a runtime
+still on its way. The box was idle. That day one place on a home line took the
+same 9.7 MB in turns from three servers, 55 times each:
+
+| | Median | Over 4 s | Longest |
+|---|---|---|---|
+| this box, in Mumbai | 2.5 s | 11 | 58 s |
+| Amazon's S3, in Mumbai | 2.5 s | 7 | 70 s |
+| Cloudflare | 2.4 s | 2 | 7.9 s |
+
+So it was the way there and not the box, and it can be answered from here: what
+decides how a sender takes a lost packet is the sender. Linux's default, CUBIC,
+takes one for a full line and slows down; BBR goes by the speed the line has
+shown. nginx sending the same file over a made line of 31 Mbit/s and 22 ms
+(`scripts/perf/loss.sh`), four times each:
+
+| Packets lost | CUBIC | BBR |
+|---|---|---|
+| none | 2.7 s | 2.7 s |
+| 1% | 14–15 s | 2.8 s |
+| 3% | 29–31 s | 2.8–2.9 s |
+| 6% | 44–48 s | 2.9–3.2 s |
+
+`deploy/network.sh`, run by every deploy, turns BBR on and keeps it on over a
+restart: `/etc/modules-load.d/ajar-network.conf` and
+`/etc/sysctl.d/90-ajar-network.conf`. It is for connections made after it, and
+nothing is restarted. Its head says how to undo it; `--back` does not. How many
+packets that home line loses was not measured, only that its slow downloads look
+like the made line's.
+
 ## Caddy, built with the rate-limit plugin
 
 (The front until 14 November, and kept for going back: [the front](#the-front).)
