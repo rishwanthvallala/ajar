@@ -138,12 +138,13 @@ What the pad and ajar need, and what Cloudflare does in its path:
 
 ## The cutover
 
-The maintainer's accounts throughout: Cloudflare's, the registrar's, NS1's
+The maintainer's accounts throughout: Cloudflare's, Namecheap's (the registrar),
+Netlify's (the DNS today, on NS1's nameservers, and the apex site's host)
 and the AWS security group. An agent can prepare files, and cannot make any
 of these changes.
 
 1. **Cloudflare, free plan**: add the zone `rishwanth.dev`.
-   - Compare the records it imports against an export from NS1, every one:
+   - Compare the records it imports against the ones in Netlify DNS, every one:
      MX and the mail's TXT (SPF, DKIM) if the domain has mail, Google's site
      verification TXT (the OAuth consent screen depends on it), the apex and
      any other subdomains.
@@ -151,7 +152,7 @@ of these changes.
      nameservers changes nothing but who answers.
 2. **The registrar**: turn DNSSEC off if it is on (the old keys would make
    the new answers look forged), then set Cloudflare's two nameservers. Wait
-   until Cloudflare says the zone is active. Lowering NS1's TTLs a day ahead
+   until Cloudflare says the zone is active. Lowering the TTLs in Netlify a day ahead
    makes this quicker.
 3. **Settings that must be off.** Each edits pages or turns away programs:
    - Email Obfuscation: it rewrites the `mailto:` on `/privacy` and `/terms`

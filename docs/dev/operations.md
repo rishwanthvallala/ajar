@@ -262,7 +262,7 @@ everything else. Nothing is stored there and
 nothing is proxied.
 
 **`preview.rishwanth.dev` needs an A record to `13.207.222.42`.** DNS for the
-zone is on NS1, not Route 53, so it is added by hand. It exists, and the
+zone is on Netlify DNS (NS1's nameservers), not Route 53, so it is added by hand. It exists, and the
 default build has previews on. On a new domain, until the record exists, deploy
 with `AJAR_PREVIEW_ORIGIN=` empty:
 
