@@ -15,8 +15,8 @@ export function x87(views) {
   const load80 = (dv, a) => {
     const m = dv.getBigUint64(a, true), e = dv.getUint16(a + 8, true), s = e >> 15 ? -1 : 1, x = e & 0x7fff;
     if (x === 0x7fff) return push(m << 1n & 0xffffffffffffffffn ? NaN : s * Infinity);
-    const v = Number(m), k = x - 16446; // 63 for the point, and v in two steps lest it be too small
-    push(m === 0n ? s * 0 : k > 1000 ? s * Infinity : s * v * 2 ** Math.max(k + 63, -1000) * 2 ** (-63 + Math.min(k + 63 + 1000, 0)));
+    const v = Number(m) * 2 ** -63, k = x - 16383; // in two steps, lest it be too small for one
+    push(m === 0n ? s * 0 : k > 1024 ? s * Infinity : s * v * 2 ** Math.max(k - 1, -1000) * 2 ** (1 + Math.min(k + 999, 0)));
   };
   const store80 = (dv, a, v) => {
     const b = new DataView(new ArrayBuffer(8)); b.setFloat64(0, v);

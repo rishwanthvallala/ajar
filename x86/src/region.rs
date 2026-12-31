@@ -1,6 +1,6 @@
 //! One function's code, found by following its jumps, as blocks.
 
-use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
+use iced_x86::{ConditionCode, Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Where the program's bytes come from.
@@ -17,7 +17,8 @@ pub enum End {
     If(usize, usize),
     Call { to: u32, back: usize, ret: u64 },
     CallAt { back: usize, ret: u64 },
-    JumpAt,
+    /// Whether the flags may be asked for where it goes: compilers do, past a table of their own.
+    JumpAt(bool),
     /// A jump table: the register that is its index, and a block for each entry.
     Table { index: Register, at: usize, to: Vec<usize> },
     Syscall { back: usize, next: u64 },
@@ -63,57 +64,68 @@ fn decode(mem: &mut dyn Bytes, at: u32) -> Option<Instruction> {
     (!i.is_invalid()).then_some(i)
 }
 
+/// The code before a jump, the nearest first, as far as it is known.
+fn back<'a>(before: &'a [Instruction], above: &'a [&'a Vec<Instruction>]) -> impl Iterator<Item = &'a Instruction> {
+    before.iter().rev().chain(above.iter().flat_map(|c| c.iter().rev()))
+}
+fn writes(i: &Instruction, r: Register) -> bool {
+    i.op_count() > 0 && i.op0_kind() == OpKind::Register && i.op0_register().full_register() == r && !matches!(i.mnemonic(), Mnemonic::Cmp | Mnemonic::Test | Mnemonic::Push | Mnemonic::Bt)
+}
+/// What `lea` put in a register: an address of the program's own.
+fn address(before: &[Instruction], above: &[&Vec<Instruction>], r: Register) -> Option<u64> {
+    back(before, above).find(|i| writes(i, r)).filter(|i| i.mnemonic() == Mnemonic::Lea && i.is_ip_rel_memory_operand()).map(|i| i.ip_rel_memory_address())
+}
+/// How many values a register can have, by the compare or the `and` that came last.
+fn bound(before: &[Instruction], above: &[&Vec<Instruction>], r: Register) -> Option<u64> {
+    let mut r = r.full_register();
+    let mut then = None;
+    for i in back(before, above) {
+        if i.flow_control() == FlowControl::ConditionalBranch { then = Some(i.condition_code()); continue }
+        let first = i.op_count() == 2 && i.op0_kind() == OpKind::Register && i.op0_register().full_register() == r;
+        let number = i.op_count() == 2 && !matches!(i.op1_kind(), OpKind::Register | OpKind::Memory);
+        if first && number && i.mnemonic() == Mnemonic::Cmp && then.is_some() {
+            return match then? { ConditionCode::a | ConditionCode::be => Some(i.immediate(1) + 1), ConditionCode::ae | ConditionCode::b => Some(i.immediate(1)), _ => None };
+        }
+        if first && number && i.mnemonic() == Mnemonic::And { return Some(i.immediate(1) + 1) }
+        if !writes(i, r) { continue }
+        // The same number, from another register
+        if !matches!(i.mnemonic(), Mnemonic::Mov | Mnemonic::Movzx | Mnemonic::Movsxd) || i.op1_kind() != OpKind::Register || !i.op1_register().is_gpr() { return None }
+        r = i.op1_register().full_register();
+    }
+    None
+}
 /// `jmp [table + reg*8]`, or gcc's and clang's `lea b,[table]; movsxd r,[b+i*4]; add r,b; jmp r`,
 /// after a compare that says how many there are. The index register, where in the
-/// block it is read, and the addresses.
+/// block it is read, and the addresses. Beyond those, the jump goes by its address.
 fn table(mem: &mut dyn Bytes, before: &[Instruction], jmp: &Instruction, above: &[&Vec<Instruction>]) -> Option<(Register, usize, Vec<u32>)> {
-    let (index, at, base, wide) = if jmp.op0_kind() == OpKind::Memory {
+    let (index, at, from, plus, wide) = if jmp.op0_kind() == OpKind::Memory {
         if jmp.memory_index() == Register::None || jmp.memory_index_scale() != 8 || jmp.memory_base() != Register::None {
             return None;
         }
-        (jmp.memory_index(), before.len(), jmp.memory_displacement64(), true)
+        (jmp.memory_index(), before.len(), jmp.memory_displacement64(), 0, true)
     } else {
         let to = jmp.op0_register().full_register();
-        let add = before.iter().rposition(|i| i.mnemonic() == Mnemonic::Add && i.op0_kind() == OpKind::Register && i.op1_kind() == OpKind::Register && i.op0_register() == to)?;
-        let one = before[add].op1_register();
-        // Either of the two may be the table
-        let load = before[..add].iter().rposition(|i| i.mnemonic() == Mnemonic::Movsxd && i.op1_kind() == OpKind::Memory && i.memory_index_scale() == 4 && (i.op0_register() == to || i.op0_register() == one))?;
+        let add = before.iter().rposition(|i| writes(i, to))?;
+        let a = &before[add];
+        if a.mnemonic() != Mnemonic::Add || a.op1_kind() != OpKind::Register { return None }
+        let one = a.op1_register();
+        // Either of the two is the entry, and the other what it counts from
+        let is = |r: Register| before[..add].iter().rposition(|i| writes(i, r)).filter(|&n| before[n].mnemonic() == Mnemonic::Movsxd && before[n].op1_kind() == OpKind::Memory && before[n].memory_index_scale() == 4);
+        let (load, other) = is(to).map(|n| (n, one)).or_else(|| is(one).map(|n| (n, to)))?;
         let l = &before[load];
-        let b = l.memory_base();
-        let lea = |code: &[Instruction]| code.iter().rev().find(|i| i.mnemonic() == Mnemonic::Lea && i.op0_register() == b).filter(|i| i.is_ip_rel_memory_operand()).map(|i| i.ip_rel_memory_address());
-        let base = lea(&before[..load]).or_else(|| above.iter().find_map(|c| lea(c)))?;
-        (l.memory_index(), load, base.wrapping_add(if l.is_ip_rel_memory_operand() { 0 } else { l.memory_displacement64() }), false)
+        let from = address(&before[..load], above, l.memory_base())?.wrapping_add(l.memory_displacement64());
+        (l.memory_index(), load, from, address(&before[..add], above, other)?, false)
     };
-    if index == Register::None {
-        return None;
-    }
-    // The nearest compare of that register with a number
-    let same = |r: Register| r.is_gpr() && r.full_register() == index.full_register();
-    let bound = |code: &[Instruction]| {
-        code.iter().rev().find_map(|i| {
-            let k = (1..i.op_count()).find(|&k| !matches!(i.op_kind(k), OpKind::Register | OpKind::Memory | OpKind::NearBranch64))?;
-            match i.mnemonic() {
-                Mnemonic::Cmp if i.op0_kind() == OpKind::Register && same(i.op0_register()) => Some(i.immediate(k) + 1),
-                Mnemonic::And if i.op0_kind() == OpKind::Register && same(i.op0_register()) => Some(i.immediate(k) + 1),
-                _ => None,
-            }
-        })
-    };
-    let most = bound(&before[..at.min(before.len())]).or_else(|| above.iter().find_map(|c| bound(c))).filter(|&n| n <= 2048)?;
+    if index == Register::None { return None }
+    let most = bound(&before[..at], above, index).filter(|&n| n <= 2048)?;
     let mut to = Vec::new();
     for k in 0..most {
-        let target = if wide {
-            let mut b = [0u8; 8];
-            if mem.read((base + k * 8) as u32, &mut b) < 8 { break }
-            u64::from_le_bytes(b)
-        } else {
-            let mut b = [0u8; 4];
-            if mem.read((base + k * 4) as u32, &mut b) < 4 { break }
-            base.wrapping_add(i32::from_le_bytes(b) as i64 as u64)
-        };
-        to.push(target as u32);
+        let mut b = [0u8; 8];
+        let n = if wide { 8 } else { 4 };
+        if mem.read((from + k * n as u64) as u32, &mut b[..n]) < n { return None }
+        to.push(if wide { u64::from_le_bytes(b) } else { plus.wrapping_add(i32::from_le_bytes(b[..4].try_into().unwrap()) as i64 as u64) } as u32);
     }
-    (to.len() as u64 == most).then_some((index, at, to))
+    (!to.is_empty()).then_some((index, at, to))
 }
 
 pub fn find(mem: &mut dyn Bytes, entry: u32) -> Region {
@@ -204,12 +216,16 @@ pub fn find(mem: &mut dyn Bytes, entry: u32) -> Region {
                         if let Some(at) = list.iter().position(|x: &Instruction| x.ip32() == *k).or((*k == i.ip32()).then_some(list.len())) {
                             if targets.iter().all(|t| number.contains_key(t)) {
                                 let to = targets.iter().map(|t| number[t]).collect();
+                                list.push(i);
                                 break End::Table { index: *index, at, to };
                             }
                         }
                     }
+                    // A table that is not on the stack or an object's, but the program's: a switch
+                    let switch = |i: &Instruction| i.memory_index() != Register::None && i.memory_base() == Register::None;
+                    let flags = if i.op0_kind() == OpKind::Memory { switch(&i) } else { list.iter().rev().find(|x| writes(x, i.op0_register().full_register())).is_some_and(|x| x.op_count() > 1 && x.op1_kind() == OpKind::Memory && switch(x)) };
                     list.push(i);
-                    break End::JumpAt;
+                    break End::JumpAt(flags);
                 }
                 FlowControl::Return => { list.push(i); break End::Return }
                 _ => break End::Stop(at),

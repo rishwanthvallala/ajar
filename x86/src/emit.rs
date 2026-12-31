@@ -446,7 +446,6 @@ impl<'a> Emit<'a> {
             }
             self.end_instruction();
         }
-        if let Some((index, at)) = table { if at == b.code.len() { self.table_index(index) } }
         match end {
             End::Call { ret, .. } | End::CallAt { ret, .. } => { self.push_value(|e| { e.c.i64(ret as i64); }); }
             End::Syscall { next, .. } => { let l = self.w(RCX); self.c.i64(next as i64).set(l); let l = self.w(11); self.c.i64(0x202).set(l); }
@@ -481,7 +480,7 @@ impl<'a> Emit<'a> {
                 self.c.set(l);
                 true
             }
-            End::CallAt { .. } | End::JumpAt => {
+            End::CallAt { .. } | End::JumpAt(_) | End::Table { .. } => {
                 self.read(i, 0, 8);
                 let l = self.to;
                 self.c.op(0xa7).set(l);
@@ -1110,12 +1109,20 @@ impl<'a> Emit<'a> {
                 self.c.get(c);
                 if w == 8 { self.c.op(0xad); }
                 if m == Rcr { self.k(w, w as i64 * 8 - 1); self.o(w, 0x74, 0x86); }
-                self.o(w, 0x72, 0x84);
+                let r = self.tmp(ty);
+                self.o(w, 0x72, 0x84).tee(r);
                 self.store(p, w);
                 self.c.get(a);
                 if m == Rcr { if w == 8 { self.c.op(0xa7); } self.c.i32(1).op(0x71); } else { self.top(w) }
                 self.set_flag(CF);
-                if need >> OF & 1 == 1 { return false }
+                if need >> OF & 1 == 1 {
+                    // The top bit as it became, against the one that was next to it
+                    self.c.get(r);
+                    self.top(w);
+                    if m == Rcr { self.c.get(r); self.k(w, 1); self.o(w, 0x74, 0x86); self.top(w) } else { let c = self.r(32 + CF); self.c.get(c); }
+                    self.c.op(0x73);
+                    self.set_flag(OF);
+                }
             }
             Mul | Imul => self.multiply(i, need),
             Div | Idiv => self.divide(i),
@@ -1206,6 +1213,7 @@ impl<'a> Emit<'a> {
                 self.c.get(a);
                 if m == Bsr { self.o(w, 0x67, 0x79); self.o(w, 0x6b, 0x7d); } else { self.o(w, 0x68, 0x7a); }
                 self.set_reg(r, w);
+                if w == 4 { self.c.else_(); self.get_reg(r, 4); self.set_reg(r, 4) }
                 self.c.end();
                 if need != 0 { self.flags = Flags::Logic { w, r: a } }
             }

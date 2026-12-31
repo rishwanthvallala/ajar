@@ -25,6 +25,7 @@ enum Around { If, Loop(usize), Block(usize) }
 
 struct Whole<'a, 'b> {
     e: Emit<'a>,
+    after: Vec<u8>,
     names: &'b mut dyn Names,
     blocks: &'b [Block],
     bodies: Vec<Body>,
@@ -52,7 +53,7 @@ fn flags_wanted(blocks: &[Block]) -> (Vec<Vec<u8>>, Vec<u8>) {
     };
     let mut start = vec![0u8; blocks.len()];
     let after = |b: &Block, start: &[u8]| match &b.end {
-        End::Leave(_, true) => 0x1f,
+        End::Leave(_, true) | End::JumpAt(true) => 0x1f,
         End::Jump(_) | End::If(..) | End::Table { .. } => b.end.next().iter().fold(0, |m, &t| m | start[t]),
         _ => 0,
     };
@@ -104,8 +105,9 @@ pub fn translate(mem: &mut dyn Bytes, r: &Region, names: &mut dyn Names) -> Func
             let next = blocks[b].end.next();
             let mut live = 0;
             if !calls(&blocks[b].end) { for &t in &next { live |= wanted[t] } }
-            if calls(&blocks[b].end) || next.is_empty() || next.iter().any(|&t| shape.place[t] <= shape.place[b]) { live |= (dirty[b] | bodies[b].set) & regs }
-            if let End::Leave(_, true) = blocks[b].end { live |= FLAGS }
+            if calls(&blocks[b].end) || next.is_empty() || matches!(blocks[b].end, End::Table { .. }) || next.iter().any(|&t| shape.place[t] <= shape.place[b]) { live |= (dirty[b] | bodies[b].set) & regs }
+            if let End::Leave(_, true) | End::JumpAt(true) = blocks[b].end { live |= FLAGS }
+            if let End::Table { .. } = blocks[b].end { live |= (after[b] as u64) << 32 }
             let new = bodies[b].used | live & !bodies[b].set;
             if new != wanted[b] { wanted[b] = new; changed = true }
         }
@@ -114,7 +116,7 @@ pub fn translate(mem: &mut dyn Bytes, r: &Region, names: &mut dyn Names) -> Func
 
     let turns = { e.types.push(I32); e.types.len() as u32 };
     let pc = if shape.tangled { e.types.push(I32); e.types.len() as u32 } else { 0 };
-    let mut w = Whole { e, names, blocks: &blocks, bodies, shape, wanted, dirty, out: Code::default(), around: vec![], turns, pc };
+    let mut w = Whole { e, after, names, blocks: &blocks, bodies, shape, wanted, dirty, out: Code::default(), around: vec![], turns, pc };
     if w.shape.looped.iter().any(|&l| l) { w.out.i32(TURNS).set(turns); }
     let first = w.wanted[0];
     w.bring(first);
@@ -238,7 +240,7 @@ impl Whole<'_, '_> {
                     uleb(&mut self.out.0, kinds.len() as u64);
                     for (n, t) in kinds.iter().enumerate() { self.out.end().i32(*t as i32).set(pc).opn(0x0c, d + (kinds.len() - n) as u32); }
                     self.out.end();
-                    self.stop(all, self.blocks[b].at);
+                    self.by_address(all | (self.after[b] as u64) << 32);
                     return;
                 }
                 let depths: Vec<u32> = to.iter().map(|&t| self.depth(t) + 1).collect();
@@ -246,7 +248,7 @@ impl Whole<'_, '_> {
                 uleb(&mut self.out.0, depths.len() as u64);
                 for d in depths.iter().chain([&0]) { uleb(&mut self.out.0, *d as u64) }
                 self.out.end();
-                self.stop(all, self.blocks[b].at);
+                self.by_address(all | (self.after[b] as u64) << 32);
             }
             End::Call { back, ret, .. } | End::CallAt { back, ret } => {
                 self.put(all);
@@ -276,16 +278,17 @@ impl Whole<'_, '_> {
                 self.bring(w);
                 self.go(b, back);
             }
-            End::JumpAt => {
-                self.put(all);
-                self.find();
-                let k = self.e.index;
-                self.out.set(k).get(S).get(k).op(0x13).op(0).op(0);
-            }
+            End::JumpAt(flags) => self.by_address(all | if flags { FLAGS } else { 0 }),
             End::Return => { self.put(all); let to = self.e.to; self.out.get(to).op(0x0f); }
             End::Leave(at, flags) => { self.put(all | if flags { FLAGS } else { 0 }); self.leave(at) }
             End::Stop(at) => self.stop(all, at),
         }
+    }
+    fn by_address(&mut self, all: u64) {
+        self.put(all);
+        self.find();
+        let k = self.e.index;
+        self.out.set(k).get(S).get(k).op(0x13).op(0).op(0);
     }
     fn stop(&mut self, all: u64, at: u32) { self.put(all); self.out.get(S).i32(at as i32).opn(0x10, STOP).op(0x0f); }
     /// A tangled one: a loop that goes to the block with the number in `pc`.

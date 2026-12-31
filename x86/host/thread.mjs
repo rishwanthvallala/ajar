@@ -1,0 +1,142 @@
+// A worker for one of the program's threads at a time.
+import { workerData, parentPort } from "node:worker_threads";
+import { over, ask, chan, stateOf, SYS, ASK, AT, SLOT, UPTO, GO, RIP, CTID, TID, SIGNAL, KERNEL, TRANSLATOR, DIR, FOUND } from "./shared.mjs";
+import { x87 } from "./x87.mjs";
+
+const { memory, ctl, code, n: me, trace } = workerData;
+const C = chan(me), S = stateOf(me), G = S / 8, views = over(memory);
+const table = new WebAssembly.Table({ initial: 4096, element: "anyfunc" });
+class Over extends Error {}
+const say = (s) => { ctl[C + SIGNAL + 1] = 0; parentPort.postMessage({ say: s }); };
+
+let have = 0, compiled = 0;
+const slots = new Map();
+/** Where the function at `at` is in the table. */
+function ensure(at) {
+  let slot = slots.get(at);
+  if (slot !== undefined) return slot;
+  ctl[C + AT] = at;
+  ask(ctl, TRANSLATOR, C + ASK);
+  slot = ctl[C + SLOT];
+  const upto = ctl[C + UPTO], t = performance.now();
+  // In the order they were made: a later one puts a function where an earlier one had a stand-in
+  while (have < upto) {
+    const m = new WebAssembly.Module(new Uint8Array(code, ctl[DIR + have * 2], ctl[DIR + have * 2 + 1]).slice());
+    for (;;) try { new WebAssembly.Instance(m, { e: env }); break; } catch (e) { if (!(e instanceof RangeError || e instanceof WebAssembly.RuntimeError) || table.length > 1e7) throw e; table.grow(table.length); }
+    have++;
+  }
+  compiled += performance.now() - t;
+  slots.set(at, slot);
+  return slot;
+}
+const fpu = x87(views), u64 = (x) => BigInt.asUintN(64, x), M = (1n << 64n) - 1n;
+const text = (s) => [0, 4, 8].map((k) => s.charCodeAt(k) | s.charCodeAt(k + 1) << 8 | s.charCodeAt(k + 2) << 16 | s.charCodeAt(k + 3) << 24);
+const [vb, vd, vc] = text("AuthenticAMD");
+function cpuid(leaf, sub) {
+  switch (leaf >>> 0) {
+    case 0: return [7, vb, vc, vd];
+    case 1: return [0x00000f12, 1 << 16 | 8 << 8, 1 << 13, 1 << 0 | 1 << 4 | 1 << 8 | 1 << 15 | 1 << 23 | 1 << 24 | 1 << 25 | 1 << 26];
+    case 7: return sub ? [0, 0, 0, 0] : [0, 1 << 9, 0, 0];
+    case 0x80000000: return [0x80000008, vb, vc, vd];
+    case 0x80000001: return [0x00000f12, 0, 1, 1 << 11 | 1 << 20 | 1 << 29];
+    case 0x80000005: return [0, 0, 32 << 24 | 8 << 16 | 1 << 8 | 64, 32 << 24 | 8 << 16 | 1 << 8 | 64];
+    case 0x80000006: return [0, 0, 512 << 16 | 6 << 12 | 1 << 8 | 64, 16 << 18 | 9 << 12 | 1 << 8 | 64];
+    case 0x80000008: return [48 << 8 | 48, 0, 0, 0];
+  }
+  return [0, 0, 0, 0];
+}
+function help(s, what, ea, x) {
+  const { r, dv, u8 } = views(), g = G; ea >>>= 0;
+  switch (what) {
+    case 0: { const [a, b, c, d] = cpuid(Number(r[g] & 0xffffffffn), Number(r[g + 1] & 0xffffffffn)); r[g] = BigInt(a >>> 0); r[g + 3] = BigInt(b >>> 0); r[g + 1] = BigInt(c >>> 0); r[g + 2] = BigInt(d >>> 0); return 0; }
+    case 1: { const t = process.hrtime.bigint(); r[g] = t & 0xffffffffn; r[g + 2] = t >> 32n; return 0; }
+    case 2: { const n = u64(r[g + 2]) << 64n | u64(r[g]), d = u64(r[g + 55]); const q = n / d; if (q > M) throw new Error("divide error"); r[g] = q; r[g + 2] = n % d; return 0; }
+    case 3: { const n = r[g + 2] << 64n | u64(r[g]), d = r[g + 55]; r[g] = n / d; r[g + 2] = n % d; return 0; }
+    case 4: {
+      // Two words at once is more than there is here: one thread at a time, by a lock of our own
+      const { i32 } = views(); while (Atomics.compareExchange(i32, 0x8000 >> 2, 0, 1)) Atomics.wait(i32, 0x8000 >> 2, 1, 1);
+      try { const lo = dv.getBigInt64(ea, true), hi = dv.getBigInt64(ea + 8, true); if (lo === r[g] && hi === r[g + 2]) { dv.setBigInt64(ea, r[g + 3], true); dv.setBigInt64(ea + 8, r[g + 1], true); return 1; } r[g] = lo; r[g + 2] = hi; return 0; }
+      finally { Atomics.store(i32, 0x8000 >> 2, 0); Atomics.notify(i32, 0x8000 >> 2, 1); }
+    }
+    case 5: return fpu.run(x, ea);
+    case 6: r[g] = 3n; r[g + 2] = 0n; return 0;
+    case 7: u8.fill(0, ea, ea + 160); dv.setUint16(ea, fpu.cw, true); dv.setUint32(ea + 24, dv.getUint32(S + 432, true), true); dv.setUint32(ea + 28, 0xffff, true); u8.copyWithin(ea + 160, S + 128, S + 384); return 0;
+    case 8: fpu.cw = dv.getUint16(ea, true); dv.setUint32(S + 432, dv.getUint32(ea + 24, true), true); u8.copyWithin(S + 128, ea + 160, ea + 416); return 0;
+  }
+  throw new Error(`help ${what}`);
+}
+
+let ctid = 0;
+const nap = new Int32Array(new SharedArrayBuffer(4));
+const time = (at) => { const { dv } = views(); return at ? Number(dv.getBigInt64(at, true)) * 1000 + Number(dv.getBigInt64(at + 8, true)) / 1e6 : Infinity; };
+const now = (id) => id === 0 || id === 5 ? BigInt(Date.now()) * 1000000n : process.hrtime.bigint();
+/** What needs nobody else. */
+const here = {
+  228: (id, at) => { const t = now(id), { dv } = views(); dv.setBigInt64(at, t / 1000000000n, true); dv.setBigInt64(at + 8, t % 1000000000n, true); return 0; },
+  96: (at) => { const t = Date.now(), { dv } = views(); if (at) { dv.setBigInt64(at, BigInt(Math.floor(t / 1000)), true); dv.setBigInt64(at + 8, BigInt((t % 1000) * 1000), true); } return 0; },
+  201: () => Math.floor(Date.now() / 1000),
+  186: () => ctl[C + TID], 24: () => 0,
+  218: (at) => { ctid = at; return ctl[C + TID]; },
+  35: (at) => { Atomics.wait(nap, 0, 0, time(at)); return 0; },
+  230: (id, flags, at) => { Atomics.wait(nap, 0, 0, Math.max(0, time(at) - (flags & 1 ? Number(now(id)) / 1e6 : 0))); return 0; },
+  202: (at, op, val, t, at2, val3) => {
+    const { i32 } = views(), k = op & 127;
+    switch (k) {
+      case 0: case 9: {
+        let ms = time(t);
+        if (k === 9 && t) ms = Math.max(0, ms - Number(now(op & 256 ? 0 : 1)) / 1e6);
+        const r = Atomics.wait(i32, at >>> 2, val | 0, ms);
+        return r === "ok" ? 0 : r === "timed-out" ? -110 : -11;
+      }
+      case 1: case 10: return Atomics.notify(i32, at >>> 2, val);
+      case 4: if (Atomics.load(i32, at >>> 2) !== (val3 | 0)) return -11; // falls through
+      case 3: return Atomics.notify(i32, at >>> 2); // all of them, who will look again
+      case 5: {
+        const o = val3 >> 28 & 7, cmp = val3 >> 24 & 15, x = val3 << 8 >> 20, y = val3 << 20 >> 20, a = at2 >>> 2;
+        const was = [Atomics.exchange, Atomics.add, Atomics.or, (m, j, z) => Atomics.and(m, j, ~z), Atomics.xor][o](i32, a, val3 < 0 ? 1 << x : x);
+        let w = Atomics.notify(i32, at >>> 2, val);
+        if ([was === y, was !== y, was < y, was <= y, was > y, was >= y][cmp]) w += Atomics.notify(i32, a, t);
+        return w;
+      }
+    }
+    return -38;
+  },
+  60: () => { throw new Over(); },
+};
+function syscall(s, next) {
+  const { r } = views(), nr = Number(r[G]), f = here[nr];
+  if (f) {
+    const a = (k) => Number(BigInt.asUintN(32, r[G + k]));
+    r[G] = BigInt(f(a(7), a(6), a(2), a(10), a(8), a(9)));
+    if (trace && nr !== 228) say(`${ctl[C + TID]}: ${nr}(${[7, 6, 2, 10, 8, 9].map((k) => a(k).toString(16)).join(", ")}) = ${r[G]}`);
+    return 0;
+  }
+  ctl[C + RIP] = next;
+  ask(ctl, KERNEL, C + SYS);
+  return 0;
+}
+const env = {
+  m: memory, t: table, miss: ensure, syscall, help,
+  find(s, at) { const slot = ensure(at), { i32 } = views(), k = (S + FOUND + ((at ^ (at >>> 11)) & 2047) * 8) >> 2; i32[k + 1] = slot; i32[k] = at; return slot; },
+  stop(s, at) { const { u8 } = views(); at >>>= 0; throw new Error(`stopped at ${at.toString(16)}: ${Buffer.from(u8.slice(at, at + 12)).toString("hex")}`); },
+};
+for (;;) {
+  Atomics.wait(ctl, C + GO, 0);
+  ctid = ctl[C + CTID];
+  try {
+    let rip = ctl[C + RIP];
+    for (;;) rip = table.get(ensure(rip))(S);
+  } catch (e) {
+    if (!(e instanceof Over)) {
+      const { r } = views();
+      say(`thread ${ctl[C + TID]}: ${e.stack}\n${["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"].map((x, k) => `${x}=${u64(r[G + k]).toString(16)}`).join(" ")}`);
+      r[G] = 231n; r[G + 7] = 139n;
+      ask(ctl, KERNEL, C + SYS);
+    }
+  }
+  if (ctid) { const { i32 } = views(); Atomics.store(i32, ctid >>> 2, 0); Atomics.notify(i32, ctid >>> 2); }
+  Atomics.store(ctl, C + GO, 0);
+  // It is free again
+  views().r[G] = 60n;
+  ask(ctl, KERNEL, C + SYS);
+}
