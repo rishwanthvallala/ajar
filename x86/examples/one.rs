@@ -20,7 +20,7 @@ fn main() {
     let entry = if a[2] == "entry" { q(24) as u32 } else { u32::from_str_radix(&a[2], 16).unwrap() };
     let t = std::time::Instant::now();
     let mut tr = x86::Translator::new();
-    let m = tr.module(&mut File(b.clone(), parts), entry, a[3].parse().unwrap());
+    let m = tr.module(&mut File(b.clone(), parts), entry, a[3].parse().unwrap(), false);
     eprintln!("{} instructions, {} functions, {} bytes, {:?}", tr.counts[0], tr.counts[1], tr.counts[2], t.elapsed());
     std::io::stdout().write_all(&m).unwrap();
 }

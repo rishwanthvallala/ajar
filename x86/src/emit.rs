@@ -28,10 +28,15 @@ pub const FIND: u32 = 1;
 pub const SYSCALL: u32 = 2;
 pub const STOP: u32 = 3;
 pub const HELP: u32 = 4;
+pub const WROTE: u32 = 5;
 /// And two of the module's own: the high half of a product.
-pub const MULHU: u32 = 5;
-pub const MULHS: u32 = 6;
-pub const FIRST: u32 = 7;
+pub const MULHU: u32 = 6;
+pub const MULHS: u32 = 7;
+pub const FIRST: u32 = 8;
+
+/// A byte for every 64 of the program's, above where it has any: whether code it
+/// wrote itself was translated there.
+pub const WRITTEN: u32 = 0xf400_0000;
 
 pub mod help {
     pub const CPUID: i32 = 0;
@@ -103,6 +108,8 @@ pub struct Emit<'a> {
     pub cond: u32,
     pub index: u32,
     mem: &'a mut dyn Bytes,
+    /// Code the program wrote as it ran, and may write again.
+    jit: bool,
 }
 
 pub fn flag_bits(iced: u32) -> u8 {
@@ -116,8 +123,8 @@ pub fn flag_bits(iced: u32) -> u8 {
 fn num(r: Register) -> usize { r.full_register().number() }
 
 impl<'a> Emit<'a> {
-    pub fn new(mem: &'a mut dyn Bytes) -> Self {
-        Emit { c: Code::default(), types: vec![I32, I32, I32], place: [None; 48], used: 0, set: 0, flags: Flags::Kept, free: vec![], held: vec![], to: 1, cond: 2, index: 3, mem }
+    pub fn new(mem: &'a mut dyn Bytes, jit: bool) -> Self {
+        Emit { c: Code::default(), types: vec![I32, I32, I32], place: [None; 48], used: 0, set: 0, flags: Flags::Kept, free: vec![], held: vec![], to: 1, cond: 2, index: 3, mem, jit }
     }
 
     // ---- locals ----
@@ -264,8 +271,16 @@ impl<'a> Emit<'a> {
     fn store(&mut self, p: Place, w: u32) {
         match p {
             Place::Reg(r) => self.set_reg(r, w),
-            Place::Mem(l, off) => { let v = self.tmp(Self::ty(w)); self.c.set(v).get(l).get(v); self.store_op(w, off) }
+            Place::Mem(l, off) => { let v = self.tmp(Self::ty(w)); self.c.set(v).get(l).get(v); self.store_op(w, off); if w >= 4 { let t = self.tmp(I32); self.c.get(l).set(t); self.wrote(t, off, w as i32) } }
         }
+    }
+    /// After 16 bytes went to an address: were they over code of the program's own making?
+    /// New code comes by memcpy, whose stores are these; its own code writes no code.
+    fn wrote(&mut self, at: u32, off: u32, len: i32) {
+        if self.jit { return }
+        self.c.get(at);
+        if off != 0 { self.c.i32(off as i32).op(0x6a).tee(at); }
+        self.c.i32(6).op(0x76).mem(0x2f, WRITTEN).if_(VOID).get(at).i32(len).opn(0x10, WROTE).end();
     }
     fn width(i: &Instruction, k: u32) -> u32 {
         match i.op_kind(k) { OpKind::Register => i.op_register(k).size() as u32, OpKind::Memory => i.memory_size().size() as u32, _ if k > 0 => Self::width(i, 0), _ => 8 }
@@ -944,6 +959,7 @@ impl<'a> Emit<'a> {
             self.c.end().end().else_();
             self.get_low(RDI, 4);
             if what == 0 { self.get_low(RSI, 4); self.c.get(n).op(0xa7).copy(); } else { self.get_low(RAX, 1); self.c.get(n).op(0xa7).fill(); }
+            if !self.jit { self.get_low(RDI, 4); self.c.get(n).op(0xa7).opn(0x10, WROTE); }
             for r in if what == 0 { &[RSI, RDI][..] } else { &[RDI][..] } { let l = self.w(*r); self.c.get(l).get(n).op(0x7c).set(l); }
             self.c.end();
             let cx = self.w(RCX);
@@ -1018,14 +1034,19 @@ impl<'a> Emit<'a> {
                 match (i.op0_kind(), i.op1_kind()) {
                     (OpKind::Register, _) => {
                         if !i.op0_register().is_gpr() || (i.op1_kind() == OpKind::Register && !i.op1_register().is_gpr()) { return false }
-                        self.read(i, 1, w);
+                        // An object's address in code: the collector may move the one and mend the other
+                        if self.jit && i.op1_kind() == OpKind::Immediate64 { self.c.i32(i.next_ip32().wrapping_sub(8) as i32).mem(0x29, 0); } else { self.read(i, 1, w) }
                         self.set_reg(i.op0_register(), w);
                     }
                     (_, k) => {
                         if k == OpKind::Register && !i.op1_register().is_gpr() { return false }
                         let off = self.address(i);
+                        let at = self.tmp(I32);
+                        let stack = i.memory_base() == Register::RSP || i.memory_base() == Register::RBP;
+                        if w >= 4 && !stack { self.c.tee(at); }
                         self.read(i, 1, w);
                         self.store_op(w, off);
+                        if w >= 4 && !stack { self.wrote(at, off, w as i32) }
                     }
                 }
             }
@@ -1404,7 +1425,14 @@ impl<'a> Emit<'a> {
         }
         match m {
             Movaps | Movapd | Movups | Movupd | Movdqa | Movdqu | Lddqu | Movntdq | Movntps | Movntpd | Movntdqa => {
-                if i.op0_kind() == OpKind::Memory { let off = self.address(i); self.whole(i, 1); self.c.simd_mem(0x0b, off); } else { self.whole(i, 1); self.set_x(r0) }
+                if i.op0_kind() == OpKind::Memory {
+                    let off = self.address(i);
+                    let at = self.tmp(I32);
+                    self.c.tee(at);
+                    self.whole(i, 1);
+                    self.c.simd_mem(0x0b, off);
+                    self.wrote(at, off, 16);
+                } else { self.whole(i, 1); self.set_x(r0) }
             }
             Movss | Movsd => {
                 let w = if m == Movsd { 8 } else { 4 };

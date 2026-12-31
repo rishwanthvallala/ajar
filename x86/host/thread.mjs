@@ -1,6 +1,6 @@
 // A worker for one of the program's threads at a time.
 import { workerData, parentPort } from "node:worker_threads";
-import { over, ask, chan, stateOf, SYS, ASK, AT, SLOT, UPTO, GO, RIP, CTID, TID, SIGNAL, KERNEL, TRANSLATOR, DIR, FOUND } from "./shared.mjs";
+import { DEAD, over, ask, chan, stateOf, SYS, ASK, AT, SLOT, UPTO, GO, RIP, CTID, TID, SIGNAL, KERNEL, TRANSLATOR, DIR, FOUND, WRITTEN } from "./shared.mjs";
 import { x87 } from "./x87.mjs";
 
 const { memory, ctl, code, n: me, trace } = workerData;
@@ -9,25 +9,37 @@ const table = new WebAssembly.Table({ initial: 4096, element: "anyfunc" });
 class Over extends Error {}
 const say = (s) => { ctl[C + SIGNAL + 1] = 0; parentPort.postMessage({ say: s }); };
 
-let have = 0, compiled = 0;
-const slots = new Map();
-/** Where the function at `at` is in the table. */
-function ensure(at) {
-  let slot = slots.get(at);
-  if (slot !== undefined) return slot;
-  ctl[C + AT] = at;
-  ask(ctl, TRANSLATOR, C + ASK);
-  slot = ctl[C + SLOT];
-  const upto = ctl[C + UPTO], t = performance.now();
-  // In the order they were made: a later one puts a function where an earlier one had a stand-in
+let have = 0;
+/** Every module so far, in the order they were made: a later one puts a function where an
+ *  earlier one had a stand-in, or a stand-in where the code is no more. */
+function load(upto) {
   while (have < upto) {
     const m = new WebAssembly.Module(new Uint8Array(code, ctl[DIR + have * 2], ctl[DIR + have * 2 + 1]).slice());
     for (;;) try { new WebAssembly.Instance(m, { e: env }); break; } catch (e) { if (!(e instanceof RangeError || e instanceof WebAssembly.RuntimeError) || table.length > 1e7) throw e; table.grow(table.length); }
     have++;
   }
-  compiled += performance.now() - t;
+}
+const slots = new Map();
+/** The function at `at`, made if it is not there; its place in the table, which stays its own. */
+function miss(at) {
+  ctl[C + AT] = at;
+  ask(ctl, TRANSLATOR, C + ASK);
+  const slot = ctl[C + SLOT];
+  load(ctl[C + UPTO]);
   slots.set(at, slot);
   return slot;
+}
+/** Has another thread written over code? */
+const hear = () => { if (have < ctl[DEAD]) load(ctl[DEAD]); };
+const ensure = (at) => slots.get(at) ?? miss(at);
+/** The program wrote over code it had written before, or so much at once that it may have. */
+function wrote(at, len) {
+  at >>>= 0; len >>>= 0;
+  if (!len) return;
+  if (len > 16) { const { u8 } = views(), a = WRITTEN + (at >>> 6), b = WRITTEN + ((at + len - 1) >>> 6) + 1; let k = a; while (k < b && !u8[k]) k++; if (k === b) return; }
+  ctl[C + AT] = at; ctl[C + SLOT] = len;
+  ask(ctl, TRANSLATOR, C + ASK, 2);
+  load(ctl[C + UPTO]);
 }
 const fpu = x87(views), u64 = (x) => BigInt.asUintN(64, x), M = (1n << 64n) - 1n;
 const text = (s) => [0, 4, 8].map((k) => s.charCodeAt(k) | s.charCodeAt(k + 1) << 8 | s.charCodeAt(k + 2) << 16 | s.charCodeAt(k + 3) << 24);
@@ -103,7 +115,8 @@ const here = {
   },
   60: () => { throw new Over(); },
 };
-function syscall(s, next) {
+function syscall(s, next) { const r = call(s, next); hear(); return r; }
+function call(s, next) {
   const { r } = views(), nr = Number(r[G]), f = here[nr];
   if (f) {
     const a = (k) => Number(BigInt.asUintN(32, r[G + k]));
@@ -116,8 +129,8 @@ function syscall(s, next) {
   return 0;
 }
 const env = {
-  m: memory, t: table, miss: ensure, syscall, help,
-  find(s, at) { const slot = ensure(at), { i32 } = views(), k = (S + FOUND + ((at ^ (at >>> 11)) & 2047) * 8) >> 2; i32[k + 1] = slot; i32[k] = at; return slot; },
+  m: memory, t: table, miss, syscall, help, wrote,
+  find(s, at) { hear(); const slot = ensure(at), { i32 } = views(), k = (S + FOUND + ((at ^ (at >>> 11)) & 2047) * 8) >> 2; i32[k + 1] = slot; i32[k] = at; return slot; },
   stop(s, at) { const { u8 } = views(); at >>>= 0; throw new Error(`stopped at ${at.toString(16)}: ${Buffer.from(u8.slice(at, at + 12)).toString("hex")}`); },
 };
 for (;;) {
@@ -130,6 +143,7 @@ for (;;) {
     if (!(e instanceof Over)) {
       const { r } = views();
       say(`thread ${ctl[C + TID]}: ${e.stack}\n${["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"].map((x, k) => `${x}=${u64(r[G + k]).toString(16)}`).join(" ")}`);
+      if (process.env.CHECK) ask(ctl, TRANSLATOR, C + ASK, 3);
       r[G] = 231n; r[G + 7] = 139n;
       ask(ctl, KERNEL, C + SYS);
     }

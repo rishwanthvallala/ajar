@@ -18,6 +18,13 @@ enum Is { Named, Asked, Made }
 pub struct Translator {
     slots: HashMap<u32, (u32, Is)>,
     next: u32,
+    /// Of code the program wrote: where each function's is, and how many are in each 64 bytes.
+    own: HashMap<u32, Vec<(u32, u32)>>,
+    within: HashMap<u32, Vec<u32>>,
+    /// 64 bytes that came to have some, or have none now.
+    pub changed: Vec<(u32, bool)>,
+    /// Functions that are no more, since this was last asked for.
+    pub dead: Vec<u32>,
     /// Instructions read, functions made and bytes written.
     pub counts: [u32; 3],
 }
@@ -49,7 +56,9 @@ impl Translator {
     pub fn size(&self) -> u32 { self.next }
 
     /// A module with the function at `entry` and up to `more` of those it calls.
-    pub fn module(&mut self, mem: &mut dyn Bytes, entry: u32, more: usize) -> Vec<u8> {
+    pub fn module(&mut self, mem: &mut dyn Bytes, entry: u32, more: usize, jit: bool) -> Vec<u8> {
+        // Alone, so that it can be thrown away alone
+        let more = if jit { 0 } else { more };
         let mut regions = vec![region::find(mem, entry)];
         let mut here = HashMap::from([(entry, FIRST)]);
         let mut k = 0;
@@ -63,10 +72,11 @@ impl Translator {
             k += 1;
         }
         let mut new = Vec::new();
+        let none = HashMap::new();
         let mut code: Vec<Vec<u8>> = vec![high_unsigned(), high_signed()];
         let mut places: Vec<(u32, u32)> = Vec::new();
         for r in &regions {
-            let f = func::translate(mem, r, &mut Naming { t: self, here: &here, new: &mut new });
+            let f = func::translate(mem, jit, r, &mut Naming { t: self, here: if jit { &none } else { &here }, new: &mut new });
             code.push(f.body);
             self.counts[0] += r.instructions as u32;
         }
@@ -75,31 +85,75 @@ impl Translator {
             let slot = self.slot(r.entry).0;
             self.slots.insert(r.entry, (slot, Is::Made));
             places.push((slot, FIRST + n as u32));
+            if jit { self.keep(r) }
         }
         // What is named and not here yet: made when it is first called
         for (at, slot) in new {
             if self.slot(at).1 == Is::Made { continue }
             places.push((slot, FIRST + (code.len() - 2) as u32));
-            let mut c = Code::default();
-            c.i32(at as i32).opn(0x10, emit::MISS).get(0).i32(slot as i32).op(0x13).op(0).op(0).end();
-            let mut body = vec![0];
-            body.extend(c.0);
-            code.push(body);
+            code.push(stand_in(at, slot));
         }
         let m = write(&code, &places);
         self.counts[2] += m.len() as u32;
         m
     }
+
+    fn keep(&mut self, r: &region::Region) {
+        for &(a, b) in &r.spans {
+            for g in a >> 6..=(b - 1) >> 6 {
+                let v = self.within.entry(g).or_default();
+                if v.is_empty() { self.changed.push((g, true)) }
+                if !v.contains(&r.entry) { v.push(r.entry) }
+            }
+        }
+        self.own.insert(r.entry, r.spans.clone());
+    }
+    /// The program wrote here: a module that puts stand-ins where functions were made
+    /// of what is no more, or nothing if there were none.
+    pub fn wrote(&mut self, at: u32, len: u32) -> Option<Vec<u8>> {
+        let end = at + len;
+        let mut gone: Vec<u32> = (at >> 6..=(end - 1) >> 6).filter_map(|g| self.within.get(&g)).flatten().copied().collect();
+        gone.sort_unstable();
+        gone.dedup();
+        gone.retain(|e| self.own[e].iter().any(|&(a, b)| a < end && at < b));
+        if gone.is_empty() { return None }
+        let mut code = vec![high_unsigned(), high_signed()];
+        let mut places = Vec::new();
+        for e in gone {
+            for (a, b) in self.own.remove(&e).unwrap() {
+                for g in a >> 6..=(b - 1) >> 6 {
+                    let Some(v) = self.within.get_mut(&g) else { continue };
+                    v.retain(|x| *x != e);
+                    if v.is_empty() { self.within.remove(&g); self.changed.push((g, false)) }
+                }
+            }
+            let slot = self.slot(e).0;
+            self.slots.insert(e, (slot, Is::Asked));
+            self.dead.push(e);
+            places.push((slot, FIRST + (code.len() - 2) as u32));
+            code.push(stand_in(e, slot));
+        }
+        Some(write(&code, &places))
+    }
+}
+
+/// What is where a function is going to be: it asks for that, and goes on to it.
+fn stand_in(at: u32, slot: u32) -> Vec<u8> {
+    let mut c = Code::default();
+    c.i32(at as i32).opn(0x10, emit::MISS).get(0).i32(slot as i32).op(0x13).op(0).op(0).end();
+    let mut body = vec![0];
+    body.extend(c.0);
+    body
 }
 
 fn write(code: &[Vec<u8>], places: &[(u32, u32)]) -> Vec<u8> {
     let mut m = b"\0asm\x01\0\0\0".to_vec();
-    let types: [(&[u8], &[u8]); 5] = [(&[I32], &[I32]), (&[I32, I32], &[I32]), (&[I32, I32, I32, I32], &[I32]), (&[I64, I64], &[I64]), (&[I32], &[])];
+    let types: [(&[u8], &[u8]); 6] = [(&[I32], &[I32]), (&[I32, I32], &[I32]), (&[I32, I32, I32, I32], &[I32]), (&[I64, I64], &[I64]), (&[I32], &[]), (&[I32, I32], &[])];
     let mut s = vec![types.len() as u8];
     for (p, r) in types { s.push(0x60); s.push(p.len() as u8); s.extend(p); s.push(r.len() as u8); s.extend(r) }
     section(&mut m, 1, &s);
-    let mut s = vec![7u8];
-    for (n, k) in [("miss", 4u8), ("find", 1), ("syscall", 1), ("stop", 1), ("help", 2)] { name(&mut s, "e"); name(&mut s, n); s.extend([0, k]) }
+    let mut s = vec![8u8];
+    for (n, k) in [("miss", 4u8), ("find", 1), ("syscall", 1), ("stop", 1), ("help", 2), ("wrote", 5)] { name(&mut s, "e"); name(&mut s, n); s.extend([0, k]) }
     name(&mut s, "e"); name(&mut s, "m"); s.extend([2, 3, 0]); uleb(&mut s, 65536);
     name(&mut s, "e"); name(&mut s, "t"); s.extend([1, 0x70, 0, 0]);
     section(&mut m, 2, &s);
@@ -145,7 +199,11 @@ mod js {
     use std::cell::RefCell;
 
     #[link(wasm_import_module = "e")]
-    extern "C" { fn fetch(at: u32, to: *mut u8, len: u32) -> u32; }
+    extern "C" {
+        fn fetch(at: u32, to: *mut u8, len: u32) -> u32;
+        fn mark(granule: u32, on: u32);
+        fn dead(at: u32);
+    }
 
     /// The program's memory, a page at a time.
     struct Program { page: u32, have: usize, bytes: Box<[u8; 4096]> }
@@ -170,13 +228,26 @@ mod js {
     }
     /// Its length; `out` is where it is.
     #[no_mangle]
-    pub extern "C" fn translate(at: u32, more: u32) -> u32 {
+    pub extern "C" fn translate(at: u32, more: u32, jit: u32) -> u32 {
         let mut p = Program { page: u32::MAX, have: 0, bytes: Box::new([0; 4096]) };
-        let m = T.with_borrow_mut(|t| t.module(&mut p, at, more as usize));
+        let m = T.with_borrow_mut(|t| t.module(&mut p, at, more as usize, jit != 0));
+        done(m)
+    }
+    fn done(m: Vec<u8>) -> u32 {
+        for (g, on) in T.with_borrow_mut(|t| std::mem::take(&mut t.changed)) { unsafe { mark(g, on as u32) } }
+        for at in T.with_borrow_mut(|t| std::mem::take(&mut t.dead)) { unsafe { dead(at) } }
         let n = m.len() as u32;
         OUT.set(m);
         n
     }
+    /// The program wrote over what it had written: 0 if none of it was translated.
+    #[no_mangle]
+    pub extern "C" fn wrote(at: u32, len: u32) -> u32 { done(T.with_borrow_mut(|t| t.wrote(at, len)).unwrap_or_default()) }
+    /// For checking: whether a function is there, and whether a byte is of its instructions.
+    #[no_mangle]
+    pub extern "C" fn is(at: u32) -> u32 { T.with_borrow(|t| t.own.contains_key(&at) as u32) }
+    #[no_mangle]
+    pub extern "C" fn covers(at: u32, byte: u32) -> u32 { T.with_borrow(|t| t.own[&at].iter().any(|&(a, b)| a <= byte && byte < b) as u32) }
     #[no_mangle]
     pub extern "C" fn out() -> *const u8 { OUT.with_borrow(|o| o.as_ptr()) }
     /// Its place in the table, times two, and one if it is there.

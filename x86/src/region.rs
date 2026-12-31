@@ -38,6 +38,8 @@ pub struct Block {
 
 pub struct Region {
     pub entry: u32,
+    /// Where its instructions are: from, to.
+    pub spans: Vec<(u32, u32)>,
     pub blocks: Vec<Block>,
     pub instructions: usize,
 }
@@ -242,7 +244,10 @@ pub fn find(mem: &mut dyn Bytes, entry: u32) -> Region {
             _ => unreachable!(),
         }
     }
-    Region { entry, blocks, instructions: code.len() }
+    let mut spans: Vec<(u32, u32)> = code.values().map(|i| (i.ip32(), i.next_ip32())).collect();
+    spans.sort_unstable();
+    spans.dedup_by(|b, a| { let on = b.0 <= a.1; if on { a.1 = a.1.max(b.1) } on });
+    Region { entry, spans, blocks, instructions: code.len() }
 }
 
 /// The order the blocks are written in, and who is over whom.

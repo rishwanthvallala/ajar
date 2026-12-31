@@ -77,9 +77,9 @@ fn flags_wanted(blocks: &[Block]) -> (Vec<Vec<u8>>, Vec<u8>) {
     (each, ends)
 }
 
-pub fn translate(mem: &mut dyn Bytes, r: &Region, names: &mut dyn Names) -> Func {
+pub fn translate(mem: &mut dyn Bytes, jit: bool, r: &Region, names: &mut dyn Names) -> Func {
     let (need, after) = flags_wanted(&r.blocks);
-    let mut e = Emit::new(mem);
+    let mut e = Emit::new(mem, jit);
     let bodies: Vec<Body> = r.blocks.iter().enumerate().map(|(n, b)| e.block(b, &need[n], after[n])).collect();
     let blocks: Vec<Block> = r.blocks.iter().zip(&bodies).map(|(b, y)| Block { at: b.at, code: vec![], end: y.end.clone() }).collect();
     let shape = region::shape(&blocks);

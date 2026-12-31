@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { workerData, parentPort } from "node:worker_threads";
-import { over, chan, stateOf, SYS, GO, RIP, CTID, TID, KERNEL, THREADS, FS, GS, MXCSR } from "./shared.mjs";
+import { FILED, over, chan, stateOf, SYS, GO, RIP, CTID, TID, KERNEL, THREADS, FS, GS, MXCSR } from "./shared.mjs";
 
 const { memory, ctl, argv, env, root, cwd: begin, trace } = workerData;
 const views = over(memory);
@@ -24,6 +24,9 @@ const clear = (at, len) => { const { u8 } = views(), end = at + len; for (let k 
 const drop = (at, len) => { for (let k = mapped.length - 1; k >= 0; k--) { const [a, b] = mapped[k]; if (b <= at) break; if (a >= at + len) continue; const keep = []; if (a < at) keep.push([a, at]); if (b > at + len) keep.push([at + len, b]); mapped.splice(k, 1, ...keep); } };
 const take = (at, len) => { drop(at, len); let k = mapped.length; while (k > 0 && mapped[k - 1][0] > at) k--; if (k && mapped[k - 1][1] === at) mapped[k - 1][1] = at + len; else mapped.splice(k, 0, [at, at + len]); };
 const room = (len) => { let at = low; for (const [a, b] of mapped) { if (a - at >= len) break; at = Math.max(at, b); } if (at + len > TOP) throw new Fail("ENOMEM"); return at; };
+
+/** Code from a file is one thing in a 64 KB, or the program's own code is; never both. */
+const filed = (at, len, on) => { const { u8 } = views(); if (on) u8.fill(1, FILED + (at >>> 16), FILED + Math.ceil((at + len) / 65536)); else u8.fill(0, FILED + Math.ceil(at / 65536), FILED + ((at + len) >>> 16)); };
 
 // ---- names ----
 
@@ -188,6 +191,7 @@ const calls = {
     len = up(len); if (!len) throw new Fail("EINVAL");
     if (!(flags & 0x10)) at = room(len); else if (at < 0x400000 || at + len > TOP + STACK_SIZE) throw new Fail("ENOMEM");
     take(at, len); clear(at, len);
+    filed(at, len, !(flags & 0x20) && prot & 4 ? 1 : 0);
     if (!(flags & 0x20)) { const f = fd(n); touch(at, len); const { u8 } = views(); if (f.kind === "file") f.read(u8.subarray(at, at + len), off); }
     else if (prot & 2) touch(at, len);
     return at;
@@ -298,7 +302,7 @@ function place(file, base) {
     if (type === 3) interp = b.subarray(q(p + 8), q(p + 8) + q(p + 32) - 1).toString();
     if (type !== 1) continue;
     const off = q(p + 8), to = base + q(p + 16), len = q(p + 32), size = q(p + 40);
-    u8.set(b.subarray(off, off + len), to); touch(to, size);
+    u8.set(b.subarray(off, off + len), to); touch(to, size); if (d.getUint32(p + 4, true) & 1) filed(to, size, 1);
     if (at >= off && at < off + len) phdr = to + at - off;
     end = Math.max(end, to + size);
   }
