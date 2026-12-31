@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { workerData, parentPort } from "node:worker_threads";
-import { FILED, over, chan, stateOf, SYS, GO, RIP, CTID, TID, KERNEL, THREADS, FS, GS, MXCSR } from "./shared.mjs";
+import { AGAIN, ASK, TRANSLATOR, ask, FILED, over, chan, stateOf, SYS, GO, RIP, CTID, TID, KERNEL, THREADS, FS, GS, MXCSR } from "./shared.mjs";
 
 const { memory, ctl, argv, env, root, cwd: begin, trace } = workerData;
 const views = over(memory);
@@ -32,6 +32,8 @@ const filed = (at, len, on) => { const { u8 } = views(); if (on) u8.fill(1, FILE
 
 let cwd = begin;
 const text = (at) => { const { u8 } = views(); const e = u8.indexOf(0, at); return Buffer.from(u8.slice(at, e)).toString(); };
+/** Folders known to be no links: every part of every path is asked about otherwise. */
+const plain = new Set(), moved = () => plain.clear();
 /** A path as the program says it to where it is here; the last link followed or not. */
 function real(p, follow = true, depth = 0) {
   if (depth > 40) throw new Fail("ELOOP");
@@ -42,9 +44,10 @@ function real(p, follow = true, depth = 0) {
   for (let k = 0; k < parts.length; k++) {
     if (parts[k] === "..") { at = path.posix.dirname(at || "/"); if (at === "/") at = ""; continue; }
     const next = `${at}/${parts[k]}`;
-    if (k < parts.length - 1 || follow) {
+    if ((k < parts.length - 1 || follow) && !plain.has(next)) {
       let to = null;
       try { to = fs.readlinkSync(root + next); } catch (e) { if (e.code === "ENOTDIR") throw e; }
+      if (to === null && k < parts.length - 1) plain.add(next);
       if (to !== null) return real(path.posix.join(to.startsWith("/") ? to : `${at}/${to}`, ...parts.slice(k + 1)), follow, depth + 1);
     }
     at = next;
@@ -171,7 +174,8 @@ function proc(name) {
   }
   return null;
 }
-const CPUS = 4;
+const CPUS = +(process.env.CPUS ?? 4);
+let runs = workerData.runs, ending = false;
 let exe = "", threads = 0, tid = 100, handlers = new Map();
 
 /** The numbers of the call, and of what asked. `c` is its own: a deadline is kept there. */
@@ -227,7 +231,7 @@ const calls = {
     return id;
   },
   60: (_1, _2, _3, _4, _5, _6, c) => { ctl[c.k + TID] = 0; return 0; },
-  231: (code) => { parentPort.postMessage({ exit: code & 255 }); return WAIT; },
+  231: (code, _2, _3, _4, _5, _6, c) => { cost(); parentPort.postMessage({ exit: code & 255 }); if (runs > 1 && c.k === chan(0)) { runs--; ending = true; return 0; } return WAIT; },
   62: (pid, sig) => sig ? calls[231](128 + sig) : 0, 234: (g, t, sig) => calls[62](g, sig), 200: (t, sig) => calls[62](t, sig),
   63: (at) => { const { u8 } = views(); u8.fill(0, at, at + 390); ["Linux", "pad", "6.1.0", "#1 SMP", "x86_64"].forEach((s, k) => u8.set(Buffer.from(s), at + k * 65)); return 0; },
   72: (n, what, arg) => { const f = fd(n); switch (what) { case 0: case 1030: f.users++; return add(f, arg, what === 1030); case 1: return shut.has(n) ? 1 : 0; case 2: if (arg & 1) shut.add(n); else shut.delete(n); return 0; case 3: return f.flags & ~0x80000 | (f.kind === "file" ? 0x8000 : 0); case 4: f.flags = f.flags & 3 | arg & ~3; return 0; case 5: case 6: case 7: return 0; } throw new Fail("EINVAL"); },
@@ -241,9 +245,9 @@ const calls = {
   },
   79: (at, n) => { if (cwd.length + 1 > n) throw new Fail("ERANGE"); put(at, n, cwd + "\0"); return cwd.length + 1; },
   80: (p) => { const h = find(-100, p); if (!fs.statSync(h).isDirectory()) throw new Fail("ENOTDIR"); cwd = h.slice(root.length) || "/"; return 0; },
-  82: (a, b) => calls[264](-100, a, -100, b), 264: (d, a, e, b) => { fs.renameSync(find(d, a, false), find(e, b, false)); return 0; }, 316: (d, a, e, b, f) => { if (f) throw new Fail("EINVAL"); return calls[264](d, a, e, b); },
+  82: (a, b) => calls[264](-100, a, -100, b), 264: (d, a, e, b) => { fs.renameSync(find(d, a, false), find(e, b, false)); moved(); return 0; }, 316: (d, a, e, b, f) => { if (f) throw new Fail("EINVAL"); return calls[264](d, a, e, b); },
   83: (p, m) => calls[258](-100, p, m), 258: (d, p, m) => { fs.mkdirSync(find(d, p), m & 0o777); return 0; },
-  84: (p) => calls[263](-100, p, 0x200), 87: (p) => calls[263](-100, p, 0), 263: (d, p, f) => { const h = find(d, p, false); if (f & 0x200) fs.rmdirSync(h); else fs.unlinkSync(h); return 0; },
+  84: (p) => calls[263](-100, p, 0x200), 87: (p) => calls[263](-100, p, 0), 263: (d, p, f) => { const h = find(d, p, false); if (f & 0x200) { fs.rmdirSync(h); moved(); } else { if (fs.lstatSync(h).isDirectory()) throw new Fail("EISDIR"); fs.unlinkSync(h); } return 0; },
   86: (a, b) => calls[265](-100, a, -100, b, 0), 265: (d, a, e, b) => { fs.linkSync(find(d, a, false), find(e, b, false)); return 0; },
   88: (a, b) => calls[266](a, -100, b), 266: (a, d, b) => { fs.symlinkSync(text(a), find(d, b, false)); return 0; },
   89: (p, at, n) => calls[267](-100, p, at, n), 267: (d, p, at, n) => { const s = text(p); if (s === "/proc/self/exe") return put(at, n, exe); if (s.startsWith("/proc/self/fd/")) return put(at, n, fd(+s.slice(14)).name ?? "pipe:[1]"); return put(at, n, fs.readlinkSync(real(full(d | 0, s), false))); },
@@ -274,14 +278,16 @@ const calls = {
 /** Not yet: asked again when something changes, and by `ms` it is `over`. */
 function until(c, ms, end) { if (ms === 0) return end; if (ms > 0) { c.by ??= performance.now() + ms; if (performance.now() >= c.by) return end; } return WAIT; }
 
-const waiting = new Map();
+const waiting = new Map(), spent = {};
+const cost = () => { if (process.env.COST) { const l = Object.entries(spent).sort((a, b) => b[1][0] - a[1][0]).slice(0, 12); parentPort.postMessage({ say: `-- kernel ${l.reduce((s, [, x]) => s + x[0], 0).toFixed(0)} ms: ${l.map(([k, [ms, n]]) => `${k}:${ms.toFixed(0)}/${n}`).join(" ")}` }); } for (const k in spent) delete spent[k]; };
 function answer(n, first) {
   const k = chan(n), s = stateOf(n), { r } = views(), g = s / 8;
   const c = first ? { k, s, nr: Number(r[g]), q: (i) => r[g + i], a: [7, 6, 2, 10, 8, 9].map((i) => Number(BigInt.asUintN(32, r[g + i]))) } : waiting.get(n);
-  let out;
+  let out; const t0 = performance.now();
   const f = calls[c.nr];
   if (!f) { console.error(`-- call ${c.nr} is not known`); out = -E.ENOSYS; }
   else try { out = f(...c.a, c); } catch (e) { if (!e.code) { parentPort.postMessage({ say: `call ${c.nr}: ${e.stack}` }); parentPort.postMessage({ exit: 139 }); } out = -(E[e.code] ?? E.EINVAL); }
+  const sp = spent[c.nr] ??= [0, 0]; sp[0] += performance.now() - t0; sp[1]++;
   if (out === WAIT) { waiting.set(n, c); return; }
   waiting.delete(n);
   if (trace) { let p = ""; if ([2, 4, 6, 21, 80, 87, 89].includes(c.nr)) p = text(c.a[0]); if ([257, 262, 267, 332, 269, 439].includes(c.nr)) p = text(c.a[1]); parentPort.postMessage({ say: `${ctl[k + TID]}: ${c.nr}(${c.a.map((x) => x.toString(16)).join(", ")}) ${p} = ${out < 0 ? out : out.toString(16)}` }); }
@@ -308,6 +314,20 @@ function place(file, base) {
   }
   return { phdr, n, end: up(end), interp, base, entry: base + q(24) };
 }
+/** The same program again, as in a page where it ran before: its files' code is there, in one
+ *  module, and workers wait for its threads. The main thread sees to those, between the two. */
+function again() {
+  Atomics.wait(ctl, AGAIN, 0);
+  for (let n = 0; n < THREADS - 1; n++) ctl.fill(0, chan(n), chan(n) + 32);
+  ask(ctl, TRANSLATOR, chan(THREADS - 1) + ASK, 4);
+  clear(0x400000, TOP + STACK_SIZE - 0x400000); views().u8.fill(0, 0x10000, 0x10000 + THREADS * 0x8000);
+  mapped.length = 0; waiting.clear(); handlers.clear(); shut.clear(); tid = 100; cwd = begin;
+  for (let n = 3; n < fds.length; n++) if (fds[n]) close(n);
+  ctl[AGAIN] = 0; parentPort.postMessage({ packed: true });
+  Atomics.wait(ctl, AGAIN, 0); again.threads = ctl[AGAIN]; ctl[AGAIN] = 0;
+  parentPort.postMessage({ start: true });
+  start();
+}
 function start() {
   const { u8, dv, r } = views();
   let name = argv[0];
@@ -326,12 +346,13 @@ function start() {
   words.forEach((w, k) => dv.setBigUint64(sp + k * 8, BigInt(w), true));
   const s = stateOf(0), k = chan(0);
   r[s / 8 + 4] = BigInt(sp); dv.setUint32(s + MXCSR, 0x1f80, true);
-  ctl[k + RIP] = from.entry; ctl[k + TID] = 100; threads = workerData.threads;
+  ctl[k + RIP] = from.entry; ctl[k + TID] = 100; threads = again.threads ?? workerData.threads;
   Atomics.store(ctl, k + GO, 1); Atomics.notify(ctl, k + GO);
 }
 for (const n of [0, 1, 2]) fds[n] = new File(n, ["/dev/stdin", "/dev/stdout", "/dev/stderr"][n], n ? 1 : 0);
 try { start(); } catch (e) { parentPort.postMessage({ say: e.message }); parentPort.postMessage({ exit: 127 }); }
 for (;;) {
+  if (ending) { ending = false; again(); }
   const bell = Atomics.load(ctl, KERNEL);
   for (let n = 0; n < THREADS; n++) if (Atomics.load(ctl, chan(n) + SYS) === 1 && !waiting.has(n)) { answer(n, true); }
   let by = Infinity;
@@ -343,6 +364,6 @@ for (;;) {
   for (const c of waiting.values()) if (c.by < by) by = c.by;
   for (const f of fds) if (f instanceof Timer && f.at < by) { by = f.at; }
   if (waiting.size && fds.some((f) => f instanceof Timer && f.due)) changed = true;
-  if (changed) continue;
+  if (changed || ending) continue;
   Atomics.wait(ctl, KERNEL, bell, by === Infinity ? Infinity : Math.max(0, by - performance.now()));
 }

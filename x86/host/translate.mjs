@@ -9,8 +9,10 @@ const views = over(memory), store = new Uint8Array(code);
 const tr = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync(new URL("../target/wasm32-unknown-unknown/release/x86.wasm", import.meta.url))), {
   e: { fetch(at, to, len) { new Uint8Array(tr.memory.buffer).set(views().u8.subarray(at >>>= 0, at + len), to); return len; }, mark(g, on) { views().u8[WRITTEN + g] = on; }, dead(at) { gone.push(at); } },
 }).exports;
+if (process.env.PROF) tr.names();
 let used = 0, spent = 0;
 const gone = [];
+let packs = 0;
 function add(len, at, kind) {
   const k = ctl[MODULES];
   store.set(new Uint8Array(tr.memory.buffer, tr.out(), len), used);
@@ -37,6 +39,10 @@ for (;;) {
     const c = chan(n);
     const what = Atomics.load(ctl, c + ASK), at = ctl[c + AT];
     if (!what) continue;
+    if (what === 4) {
+      // What two runs have asked for is taken to be all: from then on it is the same module, and what is compiled of it stays
+      ctl[MODULES] = ctl[DEAD] = 0; used = 0;
+      if (packs++ < 2) add(tr.pack(), 0, "pack"); else { tr.unpack(); used = ctl[DIR + 1]; ctl[MODULES] = 1; } gone.length = 0; spent = 0; reply(c); continue; }
     if (what === 3) { stale(at >>> 0); reply(c); continue; }
     if (what === 2) { if (check && what === 2) for (const k of seen.keys()) if (!tr.is(k)) seen.delete(k);
   const len = tr.wrote(at, ctl[c + SLOT]);

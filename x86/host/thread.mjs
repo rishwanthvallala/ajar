@@ -1,29 +1,36 @@
 // A worker for one of the program's threads at a time.
 import { workerData, parentPort } from "node:worker_threads";
 import { DEAD, over, ask, chan, stateOf, SYS, ASK, AT, SLOT, UPTO, GO, RIP, CTID, TID, SIGNAL, KERNEL, TRANSLATOR, DIR, FOUND, WRITTEN } from "./shared.mjs";
+import inspector from "node:inspector";
+import fs from "node:fs";
 import { x87 } from "./x87.mjs";
 
-const { memory, ctl, code, n: me, trace } = workerData;
+const { memory, ctl, code, n: me, trace, loud } = workerData;
 const C = chan(me), S = stateOf(me), G = S / 8, views = over(memory);
 const table = new WebAssembly.Table({ initial: 4096, element: "anyfunc" });
 class Over extends Error {}
 const say = (s) => { ctl[C + SIGNAL + 1] = 0; parentPort.postMessage({ say: s }); };
 
 let have = 0;
+const T = { ask: 0, make: 0, put: 0, sys: 0, wrote: 0, wrotes: 0, misses: 0, finds: 0, calls: 0 }, tick = () => performance.now();
 /** Every module so far, in the order they were made: a later one puts a function where an
  *  earlier one had a stand-in, or a stand-in where the code is no more. */
 function load(upto) {
   while (have < upto) {
-    const m = new WebAssembly.Module(new Uint8Array(code, ctl[DIR + have * 2], ctl[DIR + have * 2 + 1]).slice());
+    const t = tick();
+    const m = have === 0 && workerData.pack ? workerData.pack : new WebAssembly.Module(new Uint8Array(code, ctl[DIR + have * 2], ctl[DIR + have * 2 + 1]).slice());
+    const t1 = tick(); T.make += t1 - t;
     for (;;) try { new WebAssembly.Instance(m, { e: env }); break; } catch (e) { if (!(e instanceof RangeError || e instanceof WebAssembly.RuntimeError) || table.length > 1e7) throw e; table.grow(table.length); }
-    have++;
+    have++; T.put += tick() - t1;
   }
 }
 const slots = new Map();
 /** The function at `at`, made if it is not there; its place in the table, which stays its own. */
 function miss(at) {
+  const t = tick(); T.misses++;
   ctl[C + AT] = at;
   ask(ctl, TRANSLATOR, C + ASK);
+  T.ask += tick() - t;
   const slot = ctl[C + SLOT];
   load(ctl[C + UPTO]);
   slots.set(at, slot);
@@ -38,7 +45,9 @@ function wrote(at, len) {
   if (!len) return;
   if (len > 16) { const { u8 } = views(), a = WRITTEN + (at >>> 6), b = WRITTEN + ((at + len - 1) >>> 6) + 1; let k = a; while (k < b && !u8[k]) k++; if (k === b) return; }
   ctl[C + AT] = at; ctl[C + SLOT] = len;
+  const t = tick(); T.wrotes++;
   ask(ctl, TRANSLATOR, C + ASK, 2);
+  T.wrote += tick() - t;
   load(ctl[C + UPTO]);
 }
 const fpu = x87(views), u64 = (x) => BigInt.asUintN(64, x), M = (1n << 64n) - 1n;
@@ -79,6 +88,7 @@ function help(s, what, ea, x) {
 }
 
 let ctid = 0;
+const futs = {};
 const nap = new Int32Array(new SharedArrayBuffer(4));
 const time = (at) => { const { dv } = views(); return at ? Number(dv.getBigInt64(at, true)) * 1000 + Number(dv.getBigInt64(at + 8, true)) / 1e6 : Infinity; };
 const now = (id) => id === 0 || id === 5 ? BigInt(Date.now()) * 1000000n : process.hrtime.bigint();
@@ -97,7 +107,8 @@ const here = {
       case 0: case 9: {
         let ms = time(t);
         if (k === 9 && t) ms = Math.max(0, ms - Number(now(op & 256 ? 0 : 1)) / 1e6);
-        const r = Atomics.wait(i32, at >>> 2, val | 0, ms);
+        const w0 = tick(), r = Atomics.wait(i32, at >>> 2, val | 0, ms), w = tick() - w0;
+        if (process.env.FUT) { const { u32 } = views(); let sp = Number(views().r[G + 4]), out = []; for (let k = 0; k < 400 && out.length < 14; k++) { const x = u32[(sp >>> 2) + k * 2], y = u32[(sp >>> 2) + k * 2 + 1]; if (!y && x > 0x1100000 && x < 0x3700000) out.push(x.toString(16)); } const key = `${at.toString(16)}:${out.join(",")}`; const f = futs[key] ??= [0, 0, 0]; f[0] += w; f[1]++; f[2] = Math.max(f[2], w); }
         return r === "ok" ? 0 : r === "timed-out" ? -110 : -11;
       }
       case 1: case 10: return Atomics.notify(i32, at >>> 2, val);
@@ -125,16 +136,28 @@ function call(s, next) {
     return 0;
   }
   ctl[C + RIP] = next;
+  if (nr === 231 && loud) say(`-- thread ${ctl[C + TID]}: ${JSON.stringify(T, (k, v) => typeof v === "number" ? Math.round(v) : v)}`);
+  const t = tick(); T.calls++;
   ask(ctl, KERNEL, C + SYS);
+  T.sys += tick() - t;
+  if (nr === 231 && process.env.FUT) { say(`-- futex ${JSON.stringify(Object.entries(futs).sort((a, b) => b[1][0] - a[1][0]).slice(0, 7))}`); for (const k in futs) delete futs[k]; }
+  if (nr === 231) { session?.post("Profiler.stop", (e, { profile }) => fs.writeFileSync(process.env.PROF, JSON.stringify(profile))); throw new Over(); }
   return 0;
 }
 const env = {
   m: memory, t: table, miss, syscall, help, wrote,
-  find(s, at) { hear(); const slot = ensure(at), { i32 } = views(), k = (S + FOUND + ((at ^ (at >>> 11)) & 2047) * 8) >> 2; i32[k + 1] = slot; i32[k] = at; return slot; },
+  find(s, at) { T.finds++; hear(); const slot = ensure(at), { i32 } = views(), k = (S + FOUND + ((at ^ (at >>> 11)) & 2047) * 8) >> 2; i32[k + 1] = slot; i32[k] = at; return slot; },
   stop(s, at) { const { u8 } = views(); at >>>= 0; throw new Error(`stopped at ${at.toString(16)}: ${Buffer.from(u8.slice(at, at + 12)).toString("hex")}`); },
 };
+// PROF=<file>: what the first thread did, from its second run on
+if (workerData.pack) { load(1); parentPort.postMessage({ up: me }); }
+let run = workerData.run, session = null;
+function profile() {
+  if (!process.env.PROF || me) return;
+  if (run === 2) { session = new inspector.Session(); session.connect(); session.post("Profiler.enable"); session.post("Profiler.setSamplingInterval", { interval: 500 }); session.post("Profiler.start"); }
+}
 for (;;) {
-  Atomics.wait(ctl, C + GO, 0);
+  Atomics.wait(ctl, C + GO, 0); profile();
   ctid = ctl[C + CTID];
   try {
     let rip = ctl[C + RIP];
@@ -149,7 +172,8 @@ for (;;) {
     }
   }
   if (ctid) { const { i32 } = views(); Atomics.store(i32, ctid >>> 2, 0); Atomics.notify(i32, ctid >>> 2); }
-  Atomics.store(ctl, C + GO, 0);
+  Atomics.store(ctl, C + GO, 0); Atomics.notify(ctl, C + GO);
+  if (me === 0) continue;
   // It is free again
   views().r[G] = 60n;
   ask(ctl, KERNEL, C + SYS);

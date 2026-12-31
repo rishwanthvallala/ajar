@@ -8,7 +8,7 @@ export const FILED = 0x3e0000, WRITTEN = 0xf4000000;
 export const FS = 416, GS = 424, MXCSR = 432, FOUND = 1024;
 
 // ctl, in i32: two bells, how many modules there are, and 32 numbers a thread
-export const KERNEL = 0, TRANSLATOR = 1, MODULES = 2, DEAD = 3, STATS = 8;
+export const KERNEL = 0, TRANSLATOR = 1, MODULES = 2, DEAD = 3, AGAIN = 4, STATS = 8;
 export const chan = (n) => 64 + n * 32;
 export const SYS = 0, ASK = 8, AT = 9, SLOT = 10, UPTO = 11, GO = 16, RIP = 17, CTID = 18, TID = 19, SIGNAL = 20;
 export const DIR = chan(THREADS); // [offset, length] of each module in `code`
