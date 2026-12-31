@@ -20,10 +20,66 @@ So the gate wants 1.2× on `deltablue` and 1.4× on `richards`, and 3× over all
 1.9× ahead of installed Python. `pathlib` asks the file system for everything it does, so
 a compiler would not mend it; why it is 7× has not been looked into.
 
-**Part of the difference may be only how it was built.** Asked for its own settings
-(`sysconfig`), the pad's Python says `-O3` and neither `--enable-optimizations` nor
-`--with-lto`, both of which installed Python has. Building ours with them comes before any
-compiler: it is a build and not a new part, and what it gives is not known yet.
+## What a better build gives: 13 to 15%, and no more
+
+Asked for its own settings (`sysconfig`), the pad's Python says `-O3` and neither
+`--enable-optimizations` nor `--with-lto`, both of which installed Python has. So the same
+source, CPython 3.13.15, was built for WebAssembly here in three ways by the same compiler,
+clang 21.1.8, and timed in Node on 24 of the timings:
+
+| | Time, today's Python being 1 |
+|---|---:|
+| plain, as today's | 0.99 |
+| with a profile (`-fprofile-instr-use`) | 0.96 |
+| with a profile and link-time optimisation | **0.87–0.89**, timed twice |
+| today's file put through `wasm-opt -O3`, 134a | no difference beyond noise, on 5 of them |
+| CPython 3.14, its profile and link-time optimisation | 0.89 |
+| the same with 3.14's `--with-tail-call-interp` | **1.38** |
+
+`richards` came to 0.86 and `deltablue` to 0.93, which leaves them about 1.2× and 1.1× as
+long as installed Python: nearer the gate and not through it. The plain build being today's
+speed is what makes the others worth believing: it has no numpy, no threads and is not a
+module others load into, and none of that costs anything here.
+
+The profile was made by running CPython's own training list natively and used for
+WebAssembly, which works because it is kept by the shape of the source. Nothing of this is
+in the pad. The recipe of the registry's Python names a repository that is not public
+(`wasix-org/wasinix`), so ours would start from their older public one, and would have to
+load the same numpy, pandas and pip wheels.
+
+**Tail calls are slower here**, by half: 3.14's other main loop, a function for each
+instruction that ends by calling the next, wants a calling convention WebAssembly has not
+got (`preserve_none`, taken out to build it), and V8 made 1.55× the time of the ordinary
+loop of it.
+
+## What a compiler could take away
+
+Where today's Python spends its time, by V8's profile, in per cent:
+
+| | The interpreter's loop | Attributes and names | Making and freeing objects | Numbers | The rest |
+|---|---:|---:|---:|---:|---:|
+| `richards` | 64 | 17 | 2 | 1 | 16 |
+| `deltablue` | 55 | 5 | 7 | 1 | 31 |
+| `go` | 66 | 8 | 5 | 4 | 16 |
+| `nbody` | 66 | 0 | 11 | 14 | 8 |
+| `chaos` | 51 | 2 | 10 | 12 | 25 |
+| `raytrace` | 50 | 1 | 12 | 7 | 29 |
+| `pyflate` | 49 | 0 | 16 | 8 | 27 |
+| `hexiom` | 55 | 2 | 5 | 4 | 33 |
+| `nqueens` | 40 | 3 | 15 | 2 | 40 |
+| `float` | 35 | 0 | 16 | 10 | 38 |
+
+The loop is 53% on average, and these ten are Python through and through. So a compiler
+that made the loop cost nothing at all would make them 2.1× as fast, and only one that also
+does away with objects, their counts and the frames of calls goes past that.
+
+- **The gate can be met.** `richards` with the better build is at about 1.2× installed
+  Python, and taking away half its loop would put it ahead.
+- **3× over the whole suite looks out of reach.** `regex_*`, `pickle`, `json`, `decimal`,
+  `sqlite`, `xml_etree` and their like, about a third of the timings, are C already and a
+  compiler of Python leaves them where they are; the others would have to be nearly 5×
+  as fast to carry them. This is arithmetic from the table and not a measurement of a
+  compiler, of which there is none.
 
 ## How it was measured
 
