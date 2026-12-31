@@ -907,14 +907,31 @@ impl<'a> Emit<'a> {
     /// movs, stos, lods, cmps, scas, with and without rep.
     fn string(&mut self, i: &Instruction, need: u8) -> bool {
         use Mnemonic::*;
-        let (what, w) = match i.mnemonic() {
+        let (what, w): (u8, u32) = match i.mnemonic() {
             Movsb => (0, 1), Movsw => (0, 2), Movsd => (0, 4), Movsq => (0, 8), Stosb => (1, 1), Stosw => (1, 2), Stosd => (1, 4), Stosq => (1, 8),
             Lodsb => (2, 1), Lodsw => (2, 2), Lodsd => (2, 4), Lodsq => (2, 8), Cmpsb => (3, 1), Cmpsw => (3, 2), Cmpsd => (3, 4), Cmpsq => (3, 8),
             Scasb => (4, 1), Scasw => (4, 2), Scasd => (4, 4), Scasq => (4, 8), _ => return false,
         };
         let rep = i.has_rep_prefix() || i.has_repe_prefix() || i.has_repne_prefix();
-        // Backwards is for what nobody compiles any more
-        self.c.get(S).mem(0x28, state::DF).if_(VOID).op(0x00).end();
+        // Backwards is for what nobody compiles any more, but for a copy up over itself
+        if rep && what == 0 {
+            let (n, back) = (self.tmp(I64), self.tmp(I64));
+            let cx = self.r(RCX);
+            self.r(RDI);
+            self.r(RSI);
+            self.c.get(cx).i64(w.trailing_zeros() as i64).op(0x86).set(n).get(n).i64(w as i64).op(0x7d).set(back);
+            self.c.get(S).mem(0x28, state::DF).if_(VOID);
+            self.get_low(RDI, 4);
+            self.c.get(back).op(0xa7).op(0x6b);
+            self.get_low(RSI, 4);
+            self.c.get(back).op(0xa7).op(0x6b).get(n).op(0xa7).copy();
+            if !self.jit { self.get_low(RDI, 4); self.c.get(back).op(0xa7).op(0x6b).get(n).op(0xa7).opn(0x10, WROTE); }
+            for r in [RSI, RDI] { let l = self.w(r); self.c.get(l).get(n).op(0x7d).set(l); }
+            let cx = self.w(RCX);
+            self.c.i64(0).set(cx).end();
+        } else {
+            self.c.get(S).mem(0x28, state::DF).if_(VOID).op(0x00).end();
+        }
         let step = |e: &mut Self, n: usize| { let l = e.r(n); e.c.get(l).i64(w as i64).op(0x7c); let l = e.w(n); e.c.set(l); };
         let ty = Self::ty(w);
         if !rep {

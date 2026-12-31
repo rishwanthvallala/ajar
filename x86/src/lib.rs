@@ -18,8 +18,6 @@ enum Is { Named, Asked, Made }
 pub struct Translator {
     slots: HashMap<u32, (u32, Is)>,
     next: u32,
-    /// As it was when the one module was made, which knows no more.
-    then: Option<(HashMap<u32, (u32, Is)>, u32)>,
     /// Of code the program wrote: where each function's is, and how many are in each 64 bytes.
     own: HashMap<u32, Vec<(u32, u32)>>,
     within: HashMap<u32, Vec<u32>>,
@@ -105,12 +103,18 @@ impl Translator {
         m
     }
 
+    /// What an earlier translator's `pack` had, and where.
+    pub fn learn(&mut self, at: u32, slot: u32, made: bool) {
+        self.slots.insert(at, (slot, if made { Is::Made } else { Is::Asked }));
+        self.next = self.next.max(slot + 1);
+    }
+    /// To be in `pack` too, though nobody asked for it here.
+    pub fn want(&mut self, at: u32) { let slot = self.slot(at).0; self.slots.insert(at, (slot, Is::Made)); }
+    /// These 64 KB are not what they were: what is there now has other places.
+    pub fn forget(&mut self, high: u32) { self.slots.retain(|a, _| a >> 16 != high) }
+
     /// Everything that came from files, as one module: what a page would be sent. Those
     /// that are only named have their stand-ins in it.
-    pub fn unpack(&mut self) {
-        self.drop(|_| true, None);
-        if let Some((s, n)) = &self.then { (self.slots, self.next) = (s.clone(), *n) }
-    }
     pub fn pack(&mut self, mem: &mut dyn Bytes) -> Vec<u8> {
         self.drop(|_| true, None);
         let mut made: Vec<u32> = self.slots.iter().filter(|(_, s)| s.1 == Is::Made).map(|(a, _)| *a).collect();
@@ -130,7 +134,6 @@ impl Translator {
         }
         let mut m = write(&code, &places);
         if self.names { named(&mut m, &made, false) }
-        self.then = Some((self.slots.clone(), self.next));
         m
     }
     fn keep(&mut self, r: &region::Region) {
@@ -276,7 +279,7 @@ mod js {
         fn fetch(at: u32, to: *mut u8, len: u32) -> u32;
         fn mark(granule: u32, on: u32);
         fn dead(at: u32);
-        fn known(at: u32, slot: u32);
+        fn known(at: u32, slot: u32, made: u32);
     }
 
     /// The program's memory, a page at a time.
@@ -318,7 +321,11 @@ mod js {
     #[no_mangle]
     pub extern "C" fn wrote(at: u32, len: u32) -> u32 { done(T.with_borrow_mut(|t| t.wrote(at, len)).unwrap_or_default()) }
     #[no_mangle]
-    pub extern "C" fn unpack() { done(T.with_borrow_mut(|t| { t.unpack(); Vec::new() })); }
+    pub extern "C" fn learn(at: u32, slot: u32, made: u32) { T.with_borrow_mut(|t| t.learn(at, slot, made != 0)) }
+    #[no_mangle]
+    pub extern "C" fn want(at: u32) { T.with_borrow_mut(|t| t.want(at)) }
+    #[no_mangle]
+    pub extern "C" fn forget(high: u32) { T.with_borrow_mut(|t| t.forget(high)) }
     #[no_mangle]
     pub extern "C" fn pack() -> u32 {
         let mut p = Program { page: u32::MAX, have: 0, bytes: Box::new([0; 4096]) };
@@ -338,7 +345,7 @@ mod js {
     pub extern "C" fn place(at: u32) -> u32 { let (s, made) = T.with_borrow_mut(|t| t.place(at)); s * 2 + made as u32 }
     /// Tells `known` of every function that has a place.
     #[no_mangle]
-    pub extern "C" fn list() { T.with_borrow(|t| for (at, s) in &t.slots { unsafe { known(*at, s.0) } }) }
+    pub extern "C" fn list() { T.with_borrow(|t| for (at, s) in &t.slots { unsafe { known(*at, s.0, (s.1 == Is::Made) as u32) } }) }
     #[no_mangle]
     pub extern "C" fn size() -> u32 { T.with_borrow(|t| t.size()) }
     #[no_mangle]
