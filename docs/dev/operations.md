@@ -1248,6 +1248,15 @@ nothing is restarted. Its head says how to undo it; `--back` does not. How many
 packets that home line loses was not measured, only that its slow downloads look
 like the made line's.
 
+Live the same afternoon, and asked again from the same place, 53 times each in the
+same ten minutes. S3 has not changed, so the line was no better than before:
+
+| | Median | Over 4 s | Longest |
+|---|---|---|---|
+| this box, with BBR | 2.4 s | 0 | 2.7 s |
+| Amazon's S3, in Mumbai | 2.5 s | 10 | 16 s |
+| Cloudflare | 2.4 s | 0 | 3.2 s |
+
 ## Caddy, built with the rate-limit plugin
 
 (The front until 14 November, and kept for going back: [the front](#the-front).)
