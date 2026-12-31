@@ -48,13 +48,12 @@ export const SITE = `${LIB}/site`;
 export const DEPS = "/workspace/.deps";
 /**
  * `~`: where `aws configure` and its like keep what they are told. In the
- * folder, since nothing else is shared — in /tmp it was gone with the shell,
- * and never there in a second terminal — and under `.ajar`, which is never
+ * folder, since a reload ends the rest — and under `.ajar`, which is never
  * saved with the pad (sync.ts), listed, or put in a tar or a zip.
  */
 export const HOME = "/workspace/.ajar/home";
-/** Scratch of the shell's own (shell.ts, FUNCTIONS). */
-export const KEPT = "/tmp/.pad";
+/** Scratch of the shell's own (shell.ts, FUNCTIONS): not in /tmp, which all of them share. */
+export const KEPT = "/ajar/kept";
 
 /**
  * Run by python, through tools/run.py, which goes by the name it was called
@@ -252,8 +251,8 @@ const LANGUAGES: readonly (readonly [string, string])[] = [
 
 /**
  * Put the commands where `run`'s shell finds them. For each shell afresh:
- * only /workspace is one filesystem for all of them, and every bash the page
- * starts has an /ajar and a /tmp of its own, empty.
+ * only /workspace and /tmp are one filesystem for all of them, and every bash
+ * the page starts has an /ajar of its own, empty.
  */
 export async function installCommands(rt: Runtime, run: (command: string) => Promise<unknown>): Promise<void> {
   // A page that cannot fetch awk still gets a terminal; `awk` then says it is not there.

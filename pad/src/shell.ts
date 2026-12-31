@@ -423,9 +423,8 @@ export class Shell {
    * It says what the shell then is — variables, functions, aliases, the
    * directory — which the page keeps (`state`), so that a ctrl-c the shell
    * does not survive (`interrupt`), or a ctrl-d, does not cost it all: AWS
-   * keys exported by hand among them. Said rather than written to a file, as
-   * the next shell has a /tmp of its own, and in the folder those keys would
-   * be one `zip -r` from being shared. 2 ms, all of it bash's own builtins.
+   * keys exported by hand among them. Said rather than written to a file: in
+   * the folder those keys would be one `zip -r` from being shared. 2 ms, all of it bash's own builtins.
    *
    * And of the jobs that have ended or stopped since it last did, as bash does
    * before its own prompt, which is not shown here.

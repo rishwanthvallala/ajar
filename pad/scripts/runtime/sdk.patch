@@ -208,6 +208,26 @@ index f568ac1..3678cec 100644
  impl Drop for WorkerHandle {
      fn drop(&mut self) {
          tracing::debug!(id = self.id(), "Terminating worker");
+diff --git a/rust/src/command.rs b/rust/src/command.rs
+index cef0ff8..9690ddb 100644
+--- a/rust/src/command.rs
++++ b/rust/src/command.rs
+@@ -331,7 +331,14 @@ impl Command {
+             .with_stdin(guest_stdin)
+             .with_stdout(guest_stdout)
+             .with_stderr(guest_stderr);
+-        for mount in &self.sandbox.inner.mounts {
++        let mounts = &self.sandbox.inner.mounts;
++        if !mounts
++            .iter()
++            .any(|mount| mount.guest_path == std::path::Path::new("/tmp"))
++        {
++            runner.with_mount("/tmp".to_owned(), Arc::clone(&self.sandbox.inner.tmp));
++        }
++        for mount in mounts {
+             #[cfg(feature = "sys")]
+             let provider_runtime = self.sandbox.inner.client.inner.tasks.runtime_handle();
+             #[cfg(not(feature = "sys"))]
 diff --git a/rust/src/process.rs b/rust/src/process.rs
 index ad7b2b7..1eca8d1 100644
 --- a/rust/src/process.rs
@@ -288,3 +308,25 @@ index ad7b2b7..1eca8d1 100644
          self.process.signal_process(Signal::Sigkill);
          // A wasm worker can be suspended inside an atomic wait while servicing
          // a WASIX syscall. SIGKILL disables and wakes those atomics, but there
+diff --git a/rust/src/sandbox.rs b/rust/src/sandbox.rs
+index 5d257ae..d3736fd 100644
+--- a/rust/src/sandbox.rs
++++ b/rust/src/sandbox.rs
+@@ -255,6 +255,7 @@ impl SandboxBuilder {
+                 client: self.client,
+                 packages: RwLock::new(packages),
+                 workspace,
++                tmp: Arc::new(virtual_fs::mem_fs::FileSystem::default()),
+                 fs,
+                 env: self.env,
+                 mounts,
+@@ -287,6 +288,9 @@ pub(crate) struct SandboxInner {
+     pub(crate) client: Wasmer,
+     pub(crate) packages: RwLock<Vec<Package>>,
+     pub(crate) workspace: Arc<dyn virtual_fs::FileSystem + Send + Sync>,
++    /// `/tmp`, one for all that runs here. A command had one of its own, and
++    /// what one shell put there was not there in the next.
++    pub(crate) tmp: Arc<dyn virtual_fs::FileSystem + Send + Sync>,
+     pub(crate) fs: SandboxFileSystem,
+     pub(crate) env: BTreeMap<String, String>,
+     pub(crate) mounts: Vec<MountSpec>,

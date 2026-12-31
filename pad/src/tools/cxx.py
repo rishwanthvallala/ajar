@@ -122,7 +122,7 @@ extern "C" int __wrap___main_void(void) {
   }
 }
 """
-UNCAUGHT_O = "/tmp/.cxx/uncaught.o"
+UNCAUGHT_O = "/ajar/cxx/uncaught.o"    # a shell's own: two that made it at once would have half of it each
 # Lines that make something with no main of the usual kind.
 NO_MAIN = {"-nostdlib", "-nostartfiles", "-shared", "-Wl,--no-entry", "-mexec-model=reactor"}
 

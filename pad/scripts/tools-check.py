@@ -294,7 +294,7 @@ class Bench:
             path = os.path.join(self.lib, name)
             with open(path, encoding="utf-8") as f:
                 text = f.read()
-            self.write(path, text.replace("/tmp/.pad", f"{self.top}/pad").replace("/ajar/lib", self.lib).replace("/tmp/.cxx", f"{self.top}/cxx").replace("/usr/bin/rm", "/bin/rm"))
+            self.write(path, text.replace("/ajar/kept", f"{self.top}/pad").replace("/ajar/lib", self.lib).replace("/ajar/cxx", f"{self.top}/cxx").replace("/usr/bin/rm", "/bin/rm"))
         os.mkdir(os.path.join(self.top, "pad"))
         self.write(f"{self.top}/cxx/uncaught.o", "")    # or it would be made first
         self.write(f"{self.lib}/functions.sh", shell.functions())

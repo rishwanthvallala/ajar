@@ -144,6 +144,16 @@ Against wasmer `5bd2b7d3`, MIT:
   page goes round until the lock is free (`page_wait.rs`). Cargo does not rebuild
   that library because it changed, so `engine.sh` makes it, and `waits.mjs` looks
   in what was built.
+- **A folder is listed once for each reading of it.** It comes in parts of about a
+  hundred names, and was listed and sorted again for every part: 2,000 names took 36
+  ms and take 1. A program that deleted what it was given moved the rest along, and
+  as many were never seen: 451 of 1,000 files left by a loop over `os.scandir`. And
+  each name comes with its inode number, which was 0, so that the C library asked for
+  the `stat` of every one.
+- **A read copies what it read.** The program's whole buffer was copied to the engine
+  and back for each: `cp`, which asks for a megabyte at a time, took a millisecond
+  for a file of one byte. A pipe gives 64 KB at most to one read, as on Linux.
+- **`/tmp` is one for all shells** (`sdk.patch`), and lasts as long as the page.
 - **A signal that came just before a wait for a key ends it.** Its handler ran as the
   wait began, and the program then slept on what the handler had wanted it to see,
   until the next key. `read` had this right and `select` and `poll` not. A plain

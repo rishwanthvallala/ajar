@@ -119,8 +119,8 @@ export function interpreterFor(path: string): string | null {
 }
 
 /**
- * For a shell, as it opens: what `Runtime.leftBy` could not put in its place. A shell
- * has a /tmp of its own, so nobody else can.
+ * For a shell, as it opens: what `Runtime.leftBy` could not put in its place:
+ * the page reaches only /workspace.
  */
 export const TAKE_LEFT = "cp -r /workspace/.ajar/left/tmp/. /tmp; rm -rf /workspace/.ajar/left";
 

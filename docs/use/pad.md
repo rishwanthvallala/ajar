@@ -696,9 +696,9 @@ backslash in it (what a script written for Windows makes) or a tab — is named
 in the status line and above the prompt, and left out; everything else the
 command made is saved as usual. Links made with `ln` are not kept, and nor is
 what tools leave behind: `__pycache__` and `.pyc` files, `node_modules`, a
-`.git` folder, and `.deps`, where pip installs. `~` is `$HOME`, a folder all
-your terminals share, and `/tmp` is each terminal's own; both are the sandbox's
-and gone after a reload.
+`.git` folder, and `.deps`, where pip installs. `~` is `$HOME`; it and
+`/tmp` are folders all your terminals share, the sandbox's own, and gone after a
+reload.
 
 **No `ssh`.** Nothing here can open such a connection.
 

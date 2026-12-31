@@ -626,8 +626,53 @@ index ecc5f31..b108df2 100644
 +    #[wasm_bindgen(js_namespace = console, js_name = error)]
 +    fn js_console_error(text: &str);
 +}
+diff --git a/lib/wasix/src/fs/fd.rs b/lib/wasix/src/fs/fd.rs
+index ee9e945..f964637 100644
+--- a/lib/wasix/src/fs/fd.rs
++++ b/lib/wasix/src/fs/fd.rs
+@@ -6,7 +6,7 @@ use std::{
+ };
+ 
+ use virtual_fs::{Pipe, PipeRx, PipeTx, VirtualFile};
+-use wasmer_wasix_types::wasi::{Fdflags, Fdflagsext, Filestat, Rights};
++use wasmer_wasix_types::wasi::{Fdflags, Fdflagsext, Filestat, Filetype, Rights};
+ 
+ use crate::net::socket::InodeSocket;
+ use crate::os::epoll::EpollState;
+@@ -28,6 +28,9 @@ pub struct Fd {
+     pub is_stdio: bool,
+ }
+ 
++/// Names, kinds and inode numbers, in the order they are given out.
++pub type Listing = Arc<std::sync::Mutex<Option<Arc<Vec<(String, Filetype, u64)>>>>>;
++
+ // This struct contains the bits of Fd that are safe to mutate, so that
+ // FdList::get_mut can safely return mutable references.
+ #[derive(Debug, Clone)]
+@@ -36,6 +39,9 @@ pub struct FdInner {
+     pub rights_inheriting: Rights,
+     pub flags: Fdflags,         // This is file table related flags, not fd flags
+     pub offset: Arc<AtomicU64>, // This also belongs in the file table
++    /// What a folder held when a read of it began: the later parts of that read
++    /// are of this, whatever is made or deleted between them.
++    pub listing: Listing,
+     pub fd_flags: Fdflagsext,   // This is the actual FD flags that belongs here
+ }
+ 
+diff --git a/lib/wasix/src/fs/fd_list.rs b/lib/wasix/src/fs/fd_list.rs
+index 70dcf93..fcf6a38 100644
+--- a/lib/wasix/src/fs/fd_list.rs
++++ b/lib/wasix/src/fs/fd_list.rs
+@@ -327,6 +327,7 @@ mod tests {
+             is_stdio: false,
+             inner: FdInner {
+                 offset: Arc::new(AtomicU64::new(0)),
++                listing: Default::default(),
+                 rights: Rights::empty(),
+                 rights_inheriting: Rights::empty(),
+                 flags: Fdflags::from_bits_preserve(n),
 diff --git a/lib/wasix/src/fs/mod.rs b/lib/wasix/src/fs/mod.rs
-index 7a1f788..1f2d602 100644
+index 7a1f788..c643059 100644
 --- a/lib/wasix/src/fs/mod.rs
 +++ b/lib/wasix/src/fs/mod.rs
 @@ -19,6 +19,8 @@ mod fd_list;
@@ -861,7 +906,31 @@ index 7a1f788..1f2d602 100644
          self.create_inode_with_stat(inodes, kind, is_preopened, name, stat)
      }
  
-@@ -2183,14 +2321,6 @@ impl WasiFs {
+@@ -2037,6 +2175,7 @@ impl WasiFs {
+                 rights_inheriting,
+                 flags: fs_flags,
+                 offset: Arc::new(AtomicU64::new(0)),
++                listing: Default::default(),
+                 fd_flags,
+             },
+             open_flags,
+@@ -2106,6 +2245,7 @@ impl WasiFs {
+                     rights_inheriting: fd.inner.rights_inheriting,
+                     flags: fd.inner.flags,
+                     offset: fd.inner.offset.clone(),
++                    listing: Default::default(),
+                     fd_flags: match cloexec {
+                         None => fd.inner.fd_flags,
+                         Some(cloexec) => {
+@@ -2143,6 +2283,7 @@ impl WasiFs {
+                 rights_inheriting: ALL_RIGHTS,
+                 flags: Fdflags::empty(),
+                 offset: Arc::new(AtomicU64::new(0)),
++                listing: Default::default(),
+                 fd_flags: Fdflagsext::empty(),
+             },
+             open_flags: 0,
+@@ -2183,17 +2324,10 @@ impl WasiFs {
                  return Ok(None);
              }
  
@@ -876,7 +945,11 @@ index 7a1f788..1f2d602 100644
              let new_fd_entry = Fd {
                  inner: FdInner {
                      offset: fd_entry.inner.offset.clone(),
-@@ -2392,7 +2522,7 @@ impl WasiFs {
++                    listing: Default::default(),
+                     // dup2 aliases an existing descriptor; it does not open a
+                     // child beneath it. Preserve the descriptor's active
+                     // rights just like clone_fd does. In particular, stdio's
+@@ -2392,7 +2526,7 @@ impl WasiFs {
                  self.root_inode.clone(),
              )
              .map_err(|e| format!("Could not create root fd: {e}"))?;
@@ -885,7 +958,7 @@ index 7a1f788..1f2d602 100644
          Ok(())
      }
  
-@@ -2447,7 +2577,7 @@ impl WasiFs {
+@@ -2447,7 +2581,7 @@ impl WasiFs {
                      }
                  }
              }
@@ -894,7 +967,7 @@ index 7a1f788..1f2d602 100644
          }
  
          for PreopenedDir {
-@@ -2570,7 +2700,7 @@ impl WasiFs {
+@@ -2570,7 +2704,7 @@ impl WasiFs {
                      }
                  }
              }
@@ -903,7 +976,15 @@ index 7a1f788..1f2d602 100644
          }
  
          Ok(())
-@@ -2774,7 +2904,17 @@ impl WasiFs {
+@@ -2614,6 +2748,7 @@ impl WasiFs {
+                     rights_inheriting: Rights::empty(),
+                     flags: fd_flags,
+                     offset: Arc::new(AtomicU64::new(0)),
++                    listing: Default::default(),
+                     fd_flags: Fdflagsext::empty(),
+                 },
+                 // since we're not calling open on this, we don't need open flags
+@@ -2774,7 +2909,17 @@ impl WasiFs {
      /// Lock order: `fd_map` write, then inode read (never the reverse).
      pub(crate) fn close_fd_and_capture_flush(&self, fd: WasiFd) -> CloseFdOutcome {
          let mut fd_map = self.fd_map.write().unwrap();
@@ -3178,7 +3259,7 @@ index 8406d24..d9e16f0 100644
  
  /// ### `fd_filestat_get_old()`
 diff --git a/lib/wasix/src/syscalls/wasi/fd_read.rs b/lib/wasix/src/syscalls/wasi/fd_read.rs
-index f5de216..7acf744 100644
+index f5de216..b966319 100644
 --- a/lib/wasix/src/syscalls/wasi/fd_read.rs
 +++ b/lib/wasix/src/syscalls/wasi/fd_read.rs
 @@ -49,8 +49,33 @@ pub fn fd_read<M: MemorySize>(
@@ -3217,7 +3298,37 @@ index f5de216..7acf744 100644
  }
  
  /// ### `fd_pread()`
-@@ -168,7 +193,7 @@ pub(crate) fn fd_read_internal<M: MemorySize>(
+@@ -131,6 +156,29 @@ pub(crate) fn fd_read_internal_handler<M: MemorySize>(
+     Ok(ret)
+ }
+ 
++/// The most one read takes from a pipe, which is what a pipe holds on Linux.
++const PIPE_ROOM: u64 = 64 << 10;
++
++/// Where a read puts what it brings: as much as was asked for, or as there can
++/// be. The program's own memory is not in reach in a browser. Its whole buffer
++/// was copied here and back for every read, and `cp`, which asks for a megabyte
++/// at a time, took a millisecond for a file of one byte.
++pub(crate) fn room(asked: u64, most: u64) -> Vec<u8> {
++    vec![0; asked.min(most) as usize]
++}
++
++/// Give the program what came, and touch nothing after it.
++pub(crate) fn give(into: WasmSlice<'_, u8>, came: &[u8]) -> Result<(), Errno> {
++    into.subslice(0..came.len() as u64)
++        .write_slice(came)
++        .map_err(mem_error_to_wasi)
++}
++
++pub(crate) fn as_uninit(buf: &mut [u8]) -> &mut [std::mem::MaybeUninit<u8>] {
++    // Bytes that are set are fit for a place that may hold bytes that are not
++    unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast(), buf.len()) }
++}
++
+ #[allow(clippy::await_holding_lock)]
+ pub(crate) fn fd_read_internal<M: MemorySize>(
+     ctx: &mut FunctionEnvMut<'_, WasiEnv>,
+@@ -168,7 +216,7 @@ pub(crate) fn fd_read_internal<M: MemorySize>(
  
                      drop(guard);
  
@@ -3226,7 +3337,72 @@ index f5de216..7acf744 100644
                          env,
                          if fd_flags.contains(Fdflags::NONBLOCK) {
                              Some(Duration::ZERO)
-@@ -299,7 +324,7 @@ pub(crate) fn fd_read_internal<M: MemorySize>(
+@@ -193,12 +241,20 @@ pub(crate) fn fd_read_internal<M: MemorySize>(
+                                 iovs.slice(&memory, iovs_len).map_err(mem_error_to_wasi)?;
+                             let iovs_arr = iovs_arr.access().map_err(mem_error_to_wasi)?;
+                             for iovs in iovs_arr.iter() {
+-                                let mut buf = WasmPtr::<u8, M>::new(iovs.buf)
++                                let into = WasmPtr::<u8, M>::new(iovs.buf)
+                                     .slice(&memory, iovs.buf_len)
+-                                    .map_err(mem_error_to_wasi)?
+-                                    .access()
+                                     .map_err(mem_error_to_wasi)?;
+-                                let r = handle.read(buf.as_mut()).await.map_err(|err| {
++                                let mut buf = room(
++                                    into.len(),
++                                    match handle.size() {
++                                        // A device, or what is made as it is read
++                                        0 => u64::MAX,
++                                        size => {
++                                            size.saturating_sub((offset + total_read) as u64) + 4096
++                                        }
++                                    },
++                                );
++                                let r = handle.read(&mut buf).await.map_err(|err| {
+                                     let err = From::<std::io::Error>::from(err);
+                                     match err {
+                                         Errno::Again => {
+@@ -216,8 +272,9 @@ pub(crate) fn fd_read_internal<M: MemorySize>(
+                                     Err(_) if total_read > 0 => break,
+                                     Err(err) => return Err(err),
+                                 };
++                                give(into, &buf[..local_read])?;
+                                 total_read += local_read;
+-                                if local_read != buf.len() {
++                                if local_read as u64 != into.len() {
+                                     break;
+                                 }
+                             }
+@@ -257,23 +314,23 @@ pub(crate) fn fd_read_internal<M: MemorySize>(
+                                 iovs.slice(&memory, iovs_len).map_err(mem_error_to_wasi)?;
+                             let iovs_arr = iovs_arr.access().map_err(mem_error_to_wasi)?;
+                             for iovs in iovs_arr.iter() {
+-                                let mut buf = WasmPtr::<u8, M>::new(iovs.buf)
++                                let into = WasmPtr::<u8, M>::new(iovs.buf)
+                                     .slice(&memory, iovs.buf_len)
+-                                    .map_err(mem_error_to_wasi)?
+-                                    .access()
+                                     .map_err(mem_error_to_wasi)?;
++                                let mut buf = room(into.len(), u64::MAX);
+ 
+                                 let local_read = socket
+                                     .recv(
+                                         tasks.deref(),
+-                                        buf.as_mut_uninit(),
++                                        as_uninit(&mut buf),
+                                         Some(timeout),
+                                         nonblocking,
+                                         false,
+                                     )
+                                     .await?;
++                                give(into, &buf[..local_read])?;
+                                 total_read += local_read;
+-                                if total_read != buf.len() {
++                                if total_read as u64 != into.len() {
+                                     break;
+                                 }
+                             }
+@@ -299,7 +356,7 @@ pub(crate) fn fd_read_internal<M: MemorySize>(
  
                      let nonblocking = fd_flags.contains(Fdflags::NONBLOCK);
  
@@ -3235,7 +3411,40 @@ index f5de216..7acf744 100644
                          env,
                          if fd_flags.contains(Fdflags::NONBLOCK) {
                              Some(Duration::ZERO)
-@@ -353,7 +378,7 @@ pub(crate) fn fd_read_internal<M: MemorySize>(
+@@ -313,26 +370,25 @@ pub(crate) fn fd_read_internal<M: MemorySize>(
+                                 iovs.slice(&memory, iovs_len).map_err(mem_error_to_wasi)?;
+                             let iovs_arr = iovs_arr.access().map_err(mem_error_to_wasi)?;
+                             for iovs in iovs_arr.iter() {
+-                                let mut buf = WasmPtr::<u8, M>::new(iovs.buf)
++                                let into = WasmPtr::<u8, M>::new(iovs.buf)
+                                     .slice(&memory, iovs.buf_len)
+-                                    .map_err(mem_error_to_wasi)?
+-                                    .access()
+                                     .map_err(mem_error_to_wasi)?;
++                                let mut buf = room(into.len(), PIPE_ROOM);
+ 
+                                 let local_read = match nonblocking {
+-                                    true => match rx.try_read(buf.as_mut()) {
++                                    true => match rx.try_read(&mut buf) {
+                                         Some(amt) => amt,
+                                         None => {
+                                             return Err(Errno::Again);
+                                         }
+                                     },
+                                     false => {
+-                                        virtual_fs::AsyncReadExt::read(&mut rx, buf.as_mut())
+-                                            .await?
++                                        virtual_fs::AsyncReadExt::read(&mut rx, &mut buf).await?
+                                     }
+                                 };
++                                give(into, &buf[..local_read])?;
+                                 total_read += local_read;
+-                                if local_read != buf.len() {
++                                if local_read as u64 != into.len() {
+                                     break;
+                                 }
+                             }
+@@ -353,7 +409,7 @@ pub(crate) fn fd_read_internal<M: MemorySize>(
  
                      let nonblocking = fd_flags.contains(Fdflags::NONBLOCK);
  
@@ -3244,22 +3453,215 @@ index f5de216..7acf744 100644
                          env,
                          if fd_flags.contains(Fdflags::NONBLOCK) {
                              Some(Duration::ZERO)
+@@ -367,26 +423,25 @@ pub(crate) fn fd_read_internal<M: MemorySize>(
+                                 iovs.slice(&memory, iovs_len).map_err(mem_error_to_wasi)?;
+                             let iovs_arr = iovs_arr.access().map_err(mem_error_to_wasi)?;
+                             for iovs in iovs_arr.iter() {
+-                                let mut buf = WasmPtr::<u8, M>::new(iovs.buf)
++                                let into = WasmPtr::<u8, M>::new(iovs.buf)
+                                     .slice(&memory, iovs.buf_len)
+-                                    .map_err(mem_error_to_wasi)?
+-                                    .access()
+                                     .map_err(mem_error_to_wasi)?;
++                                let mut buf = room(into.len(), PIPE_ROOM);
+ 
+                                 let local_read = match nonblocking {
+-                                    true => match pipe.try_read(buf.as_mut()) {
++                                    true => match pipe.try_read(&mut buf) {
+                                         Some(amt) => amt,
+                                         None => {
+                                             return Err(Errno::Again);
+                                         }
+                                     },
+                                     false => {
+-                                        virtual_fs::AsyncReadExt::read(&mut pipe, buf.as_mut())
+-                                            .await?
++                                        virtual_fs::AsyncReadExt::read(&mut pipe, &mut buf).await?
+                                     }
+                                 };
++                                give(into, &buf[..local_read])?;
+                                 total_read += local_read;
+-                                if local_read != buf.len() {
++                                if local_read as u64 != into.len() {
+                                     break;
+                                 }
+                             }
 diff --git a/lib/wasix/src/syscalls/wasi/fd_readdir.rs b/lib/wasix/src/syscalls/wasi/fd_readdir.rs
-index 7a351a1..3f1f48a 100644
+index 7a351a1..0a857f2 100644
 --- a/lib/wasix/src/syscalls/wasi/fd_readdir.rs
 +++ b/lib/wasix/src/syscalls/wasi/fd_readdir.rs
-@@ -71,7 +71,10 @@ pub fn fd_readdir<M: MemorySize>(
-                 entry_vec.extend(
-                     entries
-                         .iter()
+@@ -1,4 +1,5 @@
+ use super::*;
++use crate::fs::Inode;
+ use crate::syscalls::*;
+ 
+ /// ### `fd_readdir()`
+@@ -29,18 +30,26 @@ pub fn fd_readdir<M: MemorySize>(
+ 
+     let env = ctx.data();
+     let (memory, mut state) = unsafe { env.get_memory_and_wasi_state(&ctx, 0) };
+-    // TODO: figure out how this is supposed to work;
+-    // is it supposed to pack the buffer full every time until it can't? or do one at a time?
+-
+     let buf_arr = wasi_try_mem_ok!(buf.slice(&memory, buf_len));
+     let bufused_ref = bufused.deref(&memory);
+     let working_dir = wasi_try_ok!(state.fs.get_fd(fd));
+-    let mut buf_idx = 0usize;
+ 
+-    let entries: Vec<(String, Filetype, u64)> = {
++    // A folder is read in parts, and was listed again for each: slower by the
++    // square of what it holds, and a program that deleted what it was given
++    // was never given as many more.
++    let begun = (cookie != 0)
++        .then(|| working_dir.inner.listing.lock().unwrap().clone())
++        .flatten();
++    let entries: Arc<Vec<(String, Filetype, u64)>> = if let Some(begun) = begun {
++        begun
++    } else {
+         let guard = working_dir.inode.read();
+-        match guard.deref() {
+-            Kind::Dir { path, entries, .. } => {
++        let listed: Vec<(String, Filetype, u64)> = match guard.deref() {
++            Kind::Dir {
++                parent,
++                path,
++                entries,
++            } => {
+                 trace!("reading dir {:?}", path);
+                 // TODO: refactor this code
+                 // we need to support multiple calls,
+@@ -51,6 +60,23 @@ pub fn fd_readdir<M: MemorySize>(
+                         .collect::<Result<Vec<_>, _>>()
+                         .map_err(fs_error_into_wasi_err)
+                 );
++                // The number `stat` gives: without one the C library asks for
++                // the `stat` of every name.
++                let ino = |name: &str, filetype: Filetype| {
++                    entries.get(name).map_or_else(
++                        || {
++                            let full = path.join(name);
++                            let full = full.to_string_lossy();
++                            Inode::from_path(if filetype == Filetype::SymbolicLink {
++                                full.trim_start_matches('/')
++                            } else {
++                                &full
++                            })
++                            .as_u64()
++                        },
++                        |inode| inode.ino().as_u64(),
++                    )
++                };
+                 let mut entry_vec = wasi_try_ok!(
+                     fs_info
+                         .into_iter()
+@@ -60,27 +86,29 @@ pub fn fd_readdir<M: MemorySize>(
+                             let filetype = virtual_file_type_to_wasi_file_type(
+                                 entry.file_type().map_err(fs_error_into_wasi_err)?,
+                             );
+-                            Ok((
+-                                filename, filetype, 0, // TODO: inode
+-                            ))
++                            let ino = ino(&filename, filetype);
++                            Ok((filename, filetype, ino))
+                         })
+                         .collect::<Result<Vec<(String, Filetype, u64)>, _>>()
+                 );
+-                let entry_names: std::collections::HashSet<_> =
+-                    entry_vec.iter().map(|(name, _, _)| name.clone()).collect();
+-                entry_vec.extend(
+-                    entries
+-                        .iter()
 -                        .filter(|(name, _)| !entry_names.contains(*name))
-+                        // What was once looked up in /proc may have ended
-+                        .filter(|(name, _)| {
-+                            !entry_names.contains(*name) && !path.starts_with("/proc")
-+                        })
-                         .map(|(name, inode)| {
-                             let stat = inode.stat.read().unwrap();
-                             (name.clone(), stat.st_filetype, stat.st_ino)
+-                        .map(|(name, inode)| {
+-                            let stat = inode.stat.read().unwrap();
+-                            (name.clone(), stat.st_filetype, stat.st_ino)
+-                        }),
+-                );
++                let entry_names: std::collections::HashSet<&str> =
++                    entry_vec.iter().map(|(name, _, _)| name.as_str()).collect();
++                let more: Vec<_> = entries
++                    .iter()
++                    // What was once looked up in /proc may have ended
++                    .filter(|(name, _)| {
++                        !entry_names.contains(name.as_str()) && !path.starts_with("/proc")
++                    })
++                    .map(|(name, inode)| {
++                        let stat = inode.stat.read().unwrap();
++                        (name.clone(), stat.st_filetype, stat.st_ino)
++                    })
++                    .collect();
++                entry_vec.extend(more);
+                 // adding . and .. special folders
+-                // TODO: inode
+-                entry_vec.push((".".to_string(), Filetype::Directory, 0));
+-                entry_vec.push(("..".to_string(), Filetype::Directory, 0));
++                let itself = working_dir.inode.ino().as_u64();
++                entry_vec.push((".".to_string(), Filetype::Directory, itself));
++                entry_vec.push(("..".to_string(), Filetype::Directory, parent.ino().as_u64()));
+                 entry_vec.sort_by(|a, b| a.0.cmp(&b.0));
+                 entry_vec
+             }
+@@ -115,42 +143,34 @@ pub fn fd_readdir<M: MemorySize>(
+             | Kind::DuplexPipe { .. }
+             | Kind::EventNotifications { .. }
+             | Kind::Epoll { .. } => return Ok(Errno::Notdir),
+-        }
++        };
++        drop(guard);
++        let listed = Arc::new(listed);
++        *working_dir.inner.listing.lock().unwrap() = Some(listed.clone());
++        listed
+     };
+ 
+-    for (cur_cookie, (entry_path_str, wasi_file_type, ino)) in
++    let buf_len: u64 = buf_len.into();
++    let mut given: Vec<u8> = Vec::new();
++    for (cur_cookie, (name, wasi_file_type, ino)) in
+         (cookie + 1..).zip(entries.iter().skip(cookie as usize))
+     {
+-        let namlen = entry_path_str.len();
+-        trace!("returning dirent for {}", entry_path_str);
+-        let dirent = Dirent {
++        trace!("returning dirent for {}", name);
++        given.extend_from_slice(&dirent_to_le_bytes(&Dirent {
+             d_next: cur_cookie,
+             d_ino: *ino,
+-            d_namlen: namlen as u32,
++            d_namlen: name.len() as u32,
+             d_type: *wasi_file_type,
+-        };
+-        let dirent_bytes = dirent_to_le_bytes(&dirent);
+-        let buf_len: u64 = buf_len.into();
+-        let upper_limit = std::cmp::min(
+-            (buf_len - buf_idx as u64) as usize,
+-            std::mem::size_of::<Dirent>(),
+-        );
+-        for (i, b) in dirent_bytes.iter().enumerate().take(upper_limit) {
+-            wasi_try_mem_ok!(buf_arr.index((i + buf_idx) as u64).write(*b));
+-        }
+-        buf_idx += upper_limit;
+-        if upper_limit != std::mem::size_of::<Dirent>() {
+-            break;
+-        }
+-        let upper_limit = std::cmp::min((buf_len - buf_idx as u64) as usize, namlen);
+-        for (i, b) in entry_path_str.bytes().take(upper_limit).enumerate() {
+-            wasi_try_mem_ok!(buf_arr.index((i + buf_idx) as u64).write(b));
+-        }
+-        buf_idx += upper_limit;
+-        if upper_limit != namlen {
++        }));
++        given.extend_from_slice(name.as_bytes());
++        // The last one may be cut short: the reader asks for it again
++        if given.len() as u64 >= buf_len {
++            given.truncate(buf_len as usize);
+             break;
+         }
+     }
++    let buf_idx = given.len();
++    wasi_try_mem_ok!(buf_arr.subslice(0..buf_idx as u64).write_slice(&given));
+ 
+     let buf_idx: M::Offset = wasi_try_ok!(buf_idx.try_into().map_err(|_| Errno::Overflow));
+     wasi_try_mem_ok!(bufused_ref.write(buf_idx));
 diff --git a/lib/wasix/src/syscalls/wasi/fd_write.rs b/lib/wasix/src/syscalls/wasi/fd_write.rs
 index e23a1ef..0db18ce 100644
 --- a/lib/wasix/src/syscalls/wasi/fd_write.rs
@@ -4404,7 +4806,7 @@ index b851666..bb18607 100644
          sock,
          Rights::SOCK_ACCEPT,
 diff --git a/lib/wasix/src/syscalls/wasix/sock_recv.rs b/lib/wasix/src/syscalls/wasix/sock_recv.rs
-index 78bfc42..c430076 100644
+index 78bfc42..0929550 100644
 --- a/lib/wasix/src/syscalls/wasix/sock_recv.rs
 +++ b/lib/wasix/src/syscalls/wasix/sock_recv.rs
 @@ -40,15 +40,21 @@ pub fn sock_recv<M: MemorySize>(
@@ -4447,9 +4849,17 @@ index 78bfc42..c430076 100644
          env,
          sock,
          Rights::SOCK_RECV,
-@@ -134,7 +140,10 @@ pub(super) fn sock_recv_internal<M: MemorySize>(
-                     .access()
+@@ -128,13 +134,15 @@ pub(super) fn sock_recv_internal<M: MemorySize>(
+             let mut total_read = 0usize;
+             for iovs in iovs_arr.iter() {
+                 let iovs = iovs.read().map_err(mem_error_to_wasi)?;
+-                let mut buf = WasmPtr::<u8, M>::new(iovs.buf)
++                let into = WasmPtr::<u8, M>::new(iovs.buf)
+                     .slice(&memory, iovs.buf_len)
+-                    .map_err(mem_error_to_wasi)?
+-                    .access()
                      .map_err(mem_error_to_wasi)?;
++                let mut buf = room(into.len(), u64::MAX);
  
 -                let nonblocking = nonblocking_flag || fd.inner.flags.contains(Fdflags::NONBLOCK);
 +                // What has come is given at once: only the first buffer is waited for
@@ -4459,6 +4869,23 @@ index 78bfc42..c430076 100644
                  let timeout = socket
                      .opt_time(TimeType::ReadTimeout)
                      .ok()
+@@ -144,7 +152,7 @@ pub(super) fn sock_recv_internal<M: MemorySize>(
+                 let local_read = match socket
+                     .recv(
+                         env.tasks().deref(),
+-                        buf.as_mut_uninit(),
++                        as_uninit(&mut buf),
+                         Some(timeout),
+                         nonblocking,
+                         peek,
+@@ -155,6 +163,7 @@ pub(super) fn sock_recv_internal<M: MemorySize>(
+                     Err(_) if total_read > 0 => break,
+                     Err(err) => return Err(err),
+                 };
++                give(into, &buf[..local_read])?;
+                 total_read = total_read.checked_add(local_read).ok_or(Errno::Overflow)?;
+                 if local_read != buf.len() {
+                     break;
 diff --git a/lib/wasix/src/syscalls/wasix/sock_recv_from.rs b/lib/wasix/src/syscalls/wasix/sock_recv_from.rs
 index b5b4fb2..01a3685 100644
 --- a/lib/wasix/src/syscalls/wasix/sock_recv_from.rs

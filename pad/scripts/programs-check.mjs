@@ -156,6 +156,11 @@ try {
   }
   const shows = async (name, want) => { const got = await screen(); expect(name, want.test(got), JSON.stringify(got.slice(-500))); };
 
+  // A program fetched when first typed comes with a new shell. It had a /tmp of
+  // its own: `cd /tmp/x; git init` made a repository in the pad's folder.
+  await run("mkdir /tmp/kept; cd /tmp/kept; echo here > f");
+  await prints("what is in /tmp is there when a program arrives", "make --version | wc -c > n; pwd; cat f; test -s n && ls | wc -l; cd /workspace; rm -r /tmp/kept", "/tmp/kept\nhere\n2", 120_000);
+
   // ---- make ----
   await run("printf 'out: in\\n\\tsort $< > $@\\nall: a b\\na b:\\n\\t@sleep .2; echo made $@ $(shell echo x)\\nbad:\\n\\tfalse\\nsub:\\n\\t$(MAKE) out\\n' > Makefile; printf 'b\\na\\n' > in");
   await prints("make builds, and says when there is nothing to do", "make; make; cat out", "sort in > out\nmake: 'out' is up to date.\na\nb", 120_000);
@@ -288,6 +293,17 @@ try {
     "(b'hi\\n', None)\n20000 0\n(b'300000\\n', None)\n-9",
     60_000,
   );
+  // A folder comes in parts of about a hundred names. Listed again for each, what
+  // was deleted moved the rest along, and as many were never seen: 451 of 1,000 left.
+  await prints("a folder emptied while it is read is empty", `python -c '
+import os
+os.mkdir("full"); os.chdir("full")
+for i in range(600): open(f"file{i}", "w").close()
+os.symlink("file1", "link"); os.mkdir("sub")
+print(all(e.inode() == os.lstat(e.name).st_ino for e in os.scandir()))
+for e in os.scandir():
+    (os.rmdir if e.is_dir() else os.unlink)(e.name)
+print(os.listdir())'; rm -r full`, "True\n[]");
   await prints("an environment of its own", "python3 -m venv env && . env/bin/activate && python -c 'import sys; print(sys.prefix != sys.base_prefix)'; which python pip | sed \"s:$PWD/::\"; deactivate; python3 -c 'import sys; print(sys.prefix == sys.base_prefix)'; rm -r env", "True\nenv/bin/python\nenv/bin/pip\nTrue", 120_000);
 
   // ---- man ----

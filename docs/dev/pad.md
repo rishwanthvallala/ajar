@@ -88,8 +88,10 @@ ran the runtime's own broken `sort`. They were aliases because a script on
 `PATH` hung the bash of the time (`sharrattj/bash` 1.0.18); `wasmer/bash` 1.0.25
 runs one, `#!` line with arguments and all. Two things decide where they are:
 
-- **Only `/workspace` is one filesystem for every shell.** Each bash the page
-  starts has an `/ajar`, a `/tmp` and an `/etc` of its own, empty, so the
+- **Only `/workspace` and `/tmp` are one filesystem for every shell**, and `/tmp`
+  since 31 December: a program fetched when first typed comes with a new shell, and
+  `cd /tmp/x; git init` made its repository in `/workspace`, what was in `/tmp` gone.
+  Each bash the page starts has an `/ajar` and an `/etc` of its own, empty, so the
   commands are put there each time (`installCommands`). The page's filesystem
   calls reach only `/workspace`: it writes them to `.ajar/setup-N`, and the
   shell copies them out and removes it.
@@ -504,7 +506,7 @@ in the sandbox it cannot call deleted, and a file a program had put under
 `node_modules` went the first time anybody ran anything. Since 18
 October the shell exports a `HOME`, so what a tool keeps there is the sandbox's
 and never the pad's: `/tmp/home` at first, and `/workspace/.ajar/home` since 22
-December, because each shell has a `/tmp` of its own and what `aws configure`
+December, because each shell had a `/tmp` of its own then and what `aws configure`
 wrote in one terminal was not there in the next.
 
 **bash prints no prompt and echoes nothing of its own input**, even with a real
@@ -946,7 +948,7 @@ libraries use, so try and catch work.
 handling, as a trap: `std::terminate` is never called, and a program ended
 with status 11 and not a word. Every program is linked with a wrapper around
 wasi-libc's `__main_void` (`-Wl,--wrap=__main_void`, compiled once a session
-into `/tmp/.cxx`), which says `terminate called after throwing an instance of
+into `/ajar/cxx`), which says `terminate called after throwing an instance of
 'std::runtime_error'` and its `what()`, as a native program does, and exits 1.
 Not 134: this runtime reports a WASI program's status as 79 past a few dozen
 (100 and 134 both came out as 79; 3 as 3).

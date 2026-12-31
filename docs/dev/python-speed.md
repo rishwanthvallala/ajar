@@ -18,7 +18,7 @@ on another machine.
 
 So the gate wants 1.2× on `deltablue` and 1.4× on `richards`, and 3× over all would be
 1.9× ahead of installed Python. `pathlib` asks the file system for everything it does, so
-a compiler would not mend it; why it is 7× has not been looked into.
+a compiler would not mend it. [What did](#pathlib-was-a-folder-listed-over-and-over).
 
 ## What a better build gives: 13 to 15%, and no more
 
@@ -102,3 +102,25 @@ npx vite build && PYTHON=/path/to/python3.13 node pad/scripts/python-perf.mjs   
 - **27 of the suite's 73 benchmarks are left out**: most want a package from PyPI, and
   the rest start programs or listen on a socket. 3× "over the whole suite" needs those.
 - Programs people write in pads are not these.
+
+## `pathlib` was a folder listed over and over
+
+31 December. Timed one at a time, `open`, `stat`, `mkdir` and `rename` take the pad as
+long as they take this Mac, or less. Two things did not, and neither was Python's: the
+engine under every program did them (`pad/scripts/runtime/README.md`, "What they change").
+
+- **Listing a folder** of 2,000 names took 36 ms, against 0.7 on the Mac, and more by the
+  square of the names: 374 ms for 8,000. It takes 1 ms, and 5.
+- **Reading a small file by asking for a lot**, as `cp` and Python's `read(1 << 20)` do,
+  took 0.7 ms whatever was in it. It takes 0.008.
+
+| 3,000 small files | before | after |
+|---|---|---|
+| `ls` | 923 ms | 151 ms |
+| `cp -r` | 3,045 ms | 541 ms |
+| `grep -r` | 362 ms | 48 ms |
+| `glob("**/*.py")` | 528 ms | 112 ms |
+| Python, reading 64 MB from a pipe | 356 ms | 142 ms |
+
+The same Mac, Chromium, the best of three (`cp -r` once). `pathlib` takes 1.41× what
+installed Python takes, where it was 7.3; the table at the top is from before.
