@@ -23,8 +23,8 @@ pub struct Translator {
     /// Of code the program wrote: where each function's is, and how many are in each 64 bytes.
     own: HashMap<u32, Vec<(u32, u32)>>,
     within: HashMap<u32, Vec<u32>>,
-    /// 64 bytes that came to have some, or have none now.
-    pub changed: Vec<(u32, bool)>,
+    /// 64 bytes whose code is not what it was: a bit for each eight of them that has some.
+    pub changed: Vec<(u32, u8)>,
     /// Functions that are no more, since this was last asked for.
     pub dead: Vec<u32>,
     /// Say in each module where its functions come from: for a profile.
@@ -137,11 +137,25 @@ impl Translator {
         for &(a, b) in &r.spans {
             for g in a >> 6..=(b - 1) >> 6 {
                 let v = self.within.entry(g).or_default();
-                if v.is_empty() { self.changed.push((g, true)) }
                 if !v.contains(&r.entry) { v.push(r.entry) }
             }
         }
         self.own.insert(r.entry, r.spans.clone());
+        self.look(r.spans.iter().copied());
+    }
+    /// Which eights of these have code, now that it has changed.
+    fn look(&mut self, spans: impl Iterator<Item = (u32, u32)>) {
+        let mut all: Vec<u32> = spans.flat_map(|(a, b)| a >> 6..=(b - 1) >> 6).collect();
+        all.sort_unstable();
+        all.dedup();
+        for g in all {
+            let mut bits = 0;
+            for &(a, b) in self.within.get(&g).into_iter().flatten().flat_map(|e| &self.own[e]) {
+                let (a, b) = (a.max(g << 6), (b - 1).min((g << 6) + 63));
+                if a <= b { for k in (a & 63) >> 3..=(b & 63) >> 3 { bits |= 1 << k } }
+            }
+            self.changed.push((g, bits));
+        }
     }
     /// The program wrote here: a module that puts stand-ins where functions were made
     /// of what is no more, or nothing if there were none.
@@ -159,12 +173,14 @@ impl Translator {
         if gone.is_empty() { return None }
         let mut code = vec![high_unsigned(), high_signed()];
         let mut places = Vec::new();
+        let mut spans = Vec::new();
         for e in gone {
             for (a, b) in self.own.remove(&e).unwrap() {
+                spans.push((a, b));
                 for g in a >> 6..=(b - 1) >> 6 {
                     let Some(v) = self.within.get_mut(&g) else { continue };
                     v.retain(|x| *x != e);
-                    if v.is_empty() { self.within.remove(&g); self.changed.push((g, false)) }
+                    if v.is_empty() { self.within.remove(&g); }
                 }
             }
             let slot = self.slot(e).0;
@@ -173,6 +189,7 @@ impl Translator {
             places.push((slot, FIRST + (code.len() - 2) as u32));
             code.push(stand_in(e, slot));
         }
+        self.look(spans.into_iter());
         Some(write(&code, &places))
     }
 }
@@ -259,6 +276,7 @@ mod js {
         fn fetch(at: u32, to: *mut u8, len: u32) -> u32;
         fn mark(granule: u32, on: u32);
         fn dead(at: u32);
+        fn known(at: u32, slot: u32);
     }
 
     /// The program's memory, a page at a time.
@@ -318,6 +336,9 @@ mod js {
     /// Its place in the table, times two, and one if it is there.
     #[no_mangle]
     pub extern "C" fn place(at: u32) -> u32 { let (s, made) = T.with_borrow_mut(|t| t.place(at)); s * 2 + made as u32 }
+    /// Tells `known` of every function that has a place.
+    #[no_mangle]
+    pub extern "C" fn list() { T.with_borrow(|t| for (at, s) in &t.slots { unsafe { known(*at, s.0) } }) }
     #[no_mangle]
     pub extern "C" fn size() -> u32 { T.with_borrow(|t| t.size()) }
     #[no_mangle]

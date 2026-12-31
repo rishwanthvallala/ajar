@@ -1,11 +1,11 @@
 // A worker for one of the program's threads at a time.
 import { workerData, parentPort } from "node:worker_threads";
-import { DEAD, over, ask, chan, stateOf, SYS, ASK, AT, SLOT, UPTO, GO, RIP, CTID, TID, SIGNAL, KERNEL, TRANSLATOR, DIR, FOUND, WRITTEN } from "./shared.mjs";
+import { DEAD, over, ask, chan, stateOf, SYS, ASK, AT, SLOT, UPTO, GO, RIP, CTID, TID, SIGNAL, KERNEL, TRANSLATOR, DIR, FOUND, WRITTEN, KNOWN, home } from "./shared.mjs";
 import inspector from "node:inspector";
 import fs from "node:fs";
 import { x87 } from "./x87.mjs";
 
-const { memory, ctl, code, n: me, trace, loud } = workerData;
+const { memory, ctl, code, known, n: me, trace, loud } = workerData;
 const C = chan(me), S = stateOf(me), G = S / 8, views = over(memory);
 const table = new WebAssembly.Table({ initial: 4096, element: "anyfunc" });
 class Over extends Error {}
@@ -38,12 +38,22 @@ function miss(at) {
 }
 /** Has another thread written over code? */
 const hear = () => { if (have < ctl[DEAD]) load(ctl[DEAD]); };
-const ensure = (at) => slots.get(at) ?? miss(at);
+function ensure(at) {
+  const s = slots.get(at); if (s !== undefined) return s;
+  if (workerData.pack) for (let k = home(at); known[k * 2]; k = (k + 1) & (KNOWN - 1)) if (known[k * 2] === (at | 0)) { slots.set(at, known[k * 2 + 1]); return known[k * 2 + 1]; }
+  return miss(at);
+}
 /** The program wrote over code it had written before, or so much at once that it may have. */
 function wrote(at, len) {
   at >>>= 0; len >>>= 0;
   if (!len) return;
   if (len > 16) { const { u8 } = views(), a = WRITTEN + (at >>> 6), b = WRITTEN + ((at + len - 1) >>> 6) + 1; let k = a; while (k < b && !u8[k]) k++; if (k === b) return; }
+  else {
+    // Is it one of the eights that has code?
+    const { u8 } = views(), end = at + len - 1; let hit = 0;
+    for (let k = at >>> 3; k <= end >>> 3; k++) hit |= u8[WRITTEN + (k >>> 3)] >> (k & 7) & 1;
+    if (!hit) return;
+  }
   ctl[C + AT] = at; ctl[C + SLOT] = len;
   const t = tick(); T.wrotes++;
   ask(ctl, TRANSLATOR, C + ASK, 2);

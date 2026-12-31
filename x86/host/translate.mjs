@@ -2,12 +2,12 @@
 // the table, and how many of the modules have to be there first.
 import fs from "node:fs";
 import { workerData } from "node:worker_threads";
-import { DEAD, FOUND, stateOf, FILED, WRITTEN, chan, ASK, AT, SLOT, TID, UPTO, THREADS, TRANSLATOR, MODULES, STATS, DIR, over } from "./shared.mjs";
+import { DEAD, FOUND, stateOf, FILED, WRITTEN, chan, ASK, AT, SLOT, TID, UPTO, THREADS, TRANSLATOR, MODULES, STATS, DIR, KNOWN, home, over } from "./shared.mjs";
 
-const { memory, ctl, code, more, keep } = workerData;
+const { memory, ctl, code, known, more, keep } = workerData;
 const views = over(memory), store = new Uint8Array(code);
 const tr = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync(new URL("../target/wasm32-unknown-unknown/release/x86.wasm", import.meta.url))), {
-  e: { fetch(at, to, len) { new Uint8Array(tr.memory.buffer).set(views().u8.subarray(at >>>= 0, at + len), to); return len; }, mark(g, on) { views().u8[WRITTEN + g] = on; }, dead(at) { gone.push(at); } },
+  e: { fetch(at, to, len) { new Uint8Array(tr.memory.buffer).set(views().u8.subarray(at >>>= 0, at + len), to); return len; }, mark(g, on) { views().u8[WRITTEN + g] = on; }, dead(at) { gone.push(at); }, known(at, slot) { let k = home(at); while (known[k * 2]) k = (k + 1) & (KNOWN - 1); known[k * 2] = at; known[k * 2 + 1] = slot; } },
 }).exports;
 if (process.env.PROF) tr.names();
 let used = 0, spent = 0;
@@ -42,7 +42,7 @@ for (;;) {
     if (what === 4) {
       // What two runs have asked for is taken to be all: from then on it is the same module, and what is compiled of it stays
       ctl[MODULES] = ctl[DEAD] = 0; used = 0;
-      if (packs++ < 2) add(tr.pack(), 0, "pack"); else { tr.unpack(); used = ctl[DIR + 1]; ctl[MODULES] = 1; } gone.length = 0; spent = 0; reply(c); continue; }
+      if (packs++ < 2) { add(tr.pack(), 0, "pack"); known.fill(0); tr.list(); } else { tr.unpack(); used = ctl[DIR + 1]; ctl[MODULES] = 1; } gone.length = 0; spent = 0; reply(c); continue; }
     if (what === 3) { stale(at >>> 0); reply(c); continue; }
     if (what === 2) { if (check && what === 2) for (const k of seen.keys()) if (!tr.is(k)) seen.delete(k);
   const len = tr.wrote(at, ctl[c + SLOT]);

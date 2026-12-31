@@ -8,8 +8,8 @@ let loud = false, trace = false;
 for (; argv[0]?.startsWith("-"); argv.shift()) { if (argv[0] === "-v") loud = true; if (argv[0] === "-t") trace = true; }
 let start = performance.now(), runs = +(process.env.RUNS ?? 1), cpu = process.cpuUsage();
 const memory = new WebAssembly.Memory({ initial: 65536, maximum: 65536, shared: true });
-const { ctl, code } = make();
-const common = { memory, ctl, code, trace, loud };
+const { ctl, code, known } = make();
+const common = { memory, ctl, code, known, trace, loud };
 const env = ["PATH=/opt/node/bin:/usr/bin:/bin", "HOME=/root", "LANG=C.UTF-8", ...(process.env.GUEST ?? "").split("\n").filter(Boolean)];
 const here = (f) => new URL(f, import.meta.url);
 const over = (e) => { console.error(e); process.exit(139); };

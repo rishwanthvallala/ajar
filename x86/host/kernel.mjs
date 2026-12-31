@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { files } from "./files.mjs";
 import crypto from "node:crypto";
 import { workerData, parentPort } from "node:worker_threads";
-import { AGAIN, ASK, TRANSLATOR, ask, FILED, over, chan, stateOf, SYS, GO, RIP, CTID, TID, KERNEL, THREADS, FS, GS, MXCSR } from "./shared.mjs";
+import { AGAIN, ASK, TRANSLATOR, ask, FILED, over, chan, stateOf, SYS, GO, RIP, CTID, TID, KERNEL, THREADS, FS, GS, MXCSR, zero } from "./shared.mjs";
 
 const { memory, ctl, argv, env, root, cwd: begin, trace } = workerData;
 const views = over(memory);
@@ -20,7 +20,8 @@ let brk = 0, least = 0, low = 0;
 const mapped = []; // [from, to), in order
 const used = new Uint8Array(65536); // 64 KB each: written to since it was last cleared
 const touch = (at, len) => used.fill(1, at >>> 16, Math.ceil((at + len) / 65536));
-const clear = (at, len) => { const { u8 } = views(), end = at + len; for (let k = at >>> 16; k * 65536 < end; k++) if (used[k]) { const a = Math.max(at, k * 65536), b = Math.min(end, (k + 1) * 65536); u8.fill(0, a, b); if (b - a === 65536) used[k] = 0; } };
+const zeros = zero(memory);
+const clear = (at, len) => { const { u8 } = views(), end = at + len; for (let k = at >>> 16; k * 65536 < end; k++) if (used[k]) { const a = Math.max(at, k * 65536), b = Math.min(end, (k + 1) * 65536); zeros(a, b - a); if (b - a === 65536) used[k] = 0; } };
 const drop = (at, len) => { for (let k = mapped.length - 1; k >= 0; k--) { const [a, b] = mapped[k]; if (b <= at) break; if (a >= at + len) continue; const keep = []; if (a < at) keep.push([a, at]); if (b > at + len) keep.push([at + len, b]); mapped.splice(k, 1, ...keep); } };
 const take = (at, len) => { drop(at, len); let k = mapped.length; while (k > 0 && mapped[k - 1][0] > at) k--; if (k && mapped[k - 1][1] === at) mapped[k - 1][1] = at + len; else mapped.splice(k, 0, [at, at + len]); };
 const room = (len) => { let at = low; for (const [a, b] of mapped) { if (a - at >= len) break; at = Math.max(at, b); } if (at + len > TOP) throw new Fail("ENOMEM"); return at; };
