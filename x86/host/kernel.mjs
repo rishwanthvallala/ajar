@@ -424,17 +424,15 @@ function begin1(t, flags, ptid, child) {
   Atomics.store(ctl, k + GO, 1); Atomics.notify(ctl, k + GO);
   return t.tid;
 }
-/** What `fork` makes of a memory: what is in use of it. */
+const NONE = Buffer.alloc(65536);
+/** What `fork` makes of a memory: what is in use of it. Most of what a program has is still as
+ *  it was given, stacks above all, and nothing is what a new memory has too. */
 function copied(m, sp) {
-  const x = new Space(m.exe), from = m.views().u8, to = x.views().u8, copy = (a, b) => { if (b > a) to.set(from.subarray(a, b), a); };
+  const x = new Space(m.exe), from = m.views().u8, to = x.views().u8;
+  const copy = (a, b) => { for (let k = a, e; k < b; k = e) { e = Math.min(b, (Math.floor(k / 65536) + 1) * 65536); const c = Buffer.from(from.buffer, k, e - k); if (c.compare(NONE, 0, e - k)) to.set(c, k); else if (e - k === 65536 && k >= m.brk && k < TOP) x.used[k >>> 16] = 0; } };
   x.brk = m.brk; x.least = m.least; x.low = m.low; x.mapped = m.mapped.map((r) => r.slice()); x.used.set(m.used);
-  copy(FILED, FILED + 65536); copy(0x400000, m.brk); copy((Math.max(sp - 256, TOP) & ~63) >>> 0, TOP + STACK_SIZE);
-  if (sp < TOP) copy(TOP, TOP + STACK_SIZE);
-  for (const [a, b] of m.mapped) for (let k = a >>> 16, last = (b - 1) >>> 16; k <= last; k++) {
-    if (!m.used[k]) continue;
-    const from = k; while (k < last && m.used[k + 1]) k++;
-    copy(Math.max(a, from * 65536), Math.min(b, (k + 1) * 65536));
-  }
+  copy(FILED, FILED + 65536); copy(0x400000, m.brk); copy(sp < TOP ? TOP : (sp - 256 & ~63) >>> 0, TOP + STACK_SIZE);
+  for (const [a, b] of m.mapped) for (let k = a >>> 16; k < b / 65536; k++) if (m.used[k]) copy(Math.max(a, k * 65536), Math.min(b, (k + 1) * 65536));
   return x;
 }
 /** The workers of these are over, whatever they were doing. */
