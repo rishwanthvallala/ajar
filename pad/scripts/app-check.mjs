@@ -189,9 +189,38 @@ let limited = 0;
 // was showing — the first page's screen alone said nothing about why the
 // second's Run never finished.
 const tabs = new Map();
+// How fast the big files came. Twice in December the live site was put back to
+// the release before for a tab whose runtime was still on its way, and nothing
+// here could say so: a download that stalls and a pad that never starts looked
+// the same. Timed from the first byte to the last, so a request this check
+// itself holds back is not counted as a slow one.
+const BIG = 1048576;
+const SLOW = 1048576; // bytes a second; the live site's usual, from the maintainer's desk, is 3.7 million
+const big = [];
+const coming = new Map();
+const clock = () => new Date().toTimeString().slice(0, 8);
+const fileOf = (url) => url.split("/").pop().split("?")[0];
 const watchLimits = (tab, name) => {
-  tab.context().on("response", (r) => { if (r.status() === 429) limited += 1; });
+  const who = name ?? "first";
+  const at = tab.context();
+  at.on("response", (r) => {
+    if (r.status() === 429) limited += 1;
+    if (Number(r.headers()["content-length"] ?? 0) >= BIG) coming.set(r.request(), { who, file: fileOf(r.url()), bytes: Number(r.headers()["content-length"]), since: Date.now(), began: clock() });
+  });
+  const over = (request, how) => {
+    const one = coming.get(request);
+    if (!one) return;
+    coming.delete(request);
+    big.push({ ...one, how, secs: (Date.now() - one.since) / 1000 });
+  };
+  at.on("requestfinished", (request) => over(request, "came"));
+  at.on("requestfailed", (request) => over(request, `broke off (${request.failure()?.errorText})`));
   if (name) tabs.set(name, tab);
+};
+const told = (d) => `${d.began} ${d.who}: ${d.file} ${(d.bytes / BIG).toFixed(1)} MB`;
+/** The big files still on their way at this moment, which is what a runtime that has not started is usually waiting for. */
+const stillComing = () => {
+  for (const d of coming.values()) results.push(`note: still coming after ${((Date.now() - d.since) / 1000).toFixed(0)} s: ${told(d)}`);
 };
 watchLimits(page);
 
@@ -262,7 +291,7 @@ try {
   await page.waitForFunction(
     () => [...document.querySelectorAll("#files .file")].some((b) => b.textContent === "out.csv"),
     null, { timeout: 180_000 },
-  ).catch(async (e) => { await knew("first", page); throw e; });
+  ).catch(async (e) => { await knew("first", page); stillComing(); throw e; });
   results.push(`note: saved ${((Date.now() - ran) / 1000).toFixed(1)} s after the output`);
   ok("a file the script wrote appears in the folder");
 
@@ -635,14 +664,19 @@ try {
   // not as typed. Waiting for main.py instead was met at once by the last
   // run the terminal opens with, `python 'main.py'`, before ls ran at all.
   await loading.keyboard.type("ls; echo LS-$((1+1))-END\n");
+  // Its files are held back three times over, 25 s each, before the network has
+  // sent any: 78 s of the wait is this check's own. It was given 120 s until
+  // 31 December, which one stalled download used up; the time it took is noted.
+  const asked = Date.now();
   const listed = await loading
-    .waitForFunction(() => /LS-2-END/.test(document.getElementById("terminal")?.textContent ?? ""), null, { timeout: 120_000 })
+    .waitForFunction(() => /LS-2-END/.test(document.getElementById("terminal")?.textContent ?? ""), null, { timeout: 300_000 })
     .then(() => loading.evaluate(() => {
       const text = document.getElementById("terminal")?.textContent ?? "";
       return text.slice(Math.max(0, text.lastIndexOf("LS-$((1+1))-END")), text.lastIndexOf("LS-2-END"));
     }), () => null);
   if (listed === null || !listed.includes("main.py") || listed.includes("out.csv") || !listed.includes("pic.bin")) results.push(`note: its terminal ${JSON.stringify(listed?.slice(-300) ?? "never listed")}`);
-  if (listed === null) await knew("slow", loading);
+  if (listed === null) { await knew("slow", loading); stillComing(); }
+  else results.push(`note: the held-back tab listed its files ${((Date.now() - asked) / 1000).toFixed(1)} s after it was asked`);
   is(listed !== null && listed.includes("main.py") && !listed.includes("out.csv"), true, "and its sandbox, once that runtime arrives");
   is(listed?.includes("pic.bin") ?? false, true, "a binary file made before it arrived is in its sandbox too");
   const afterDelete = await fetch(`${ORIGIN}/api/pad/${name}`).then((r) => r.json());
@@ -1000,6 +1034,7 @@ try {
 
 } catch (e) {
   fail(`${e.message.split("\n")[0]}`);
+  stillComing();
   await page.screenshot({ path: fileURLToPath(new URL("../failed.png", import.meta.url)) });
   // What the page was showing when it gave up. A bare timeout says only that
   // something did not happen, never what the user would have been looking at.
@@ -1042,6 +1077,16 @@ if (!LIVE) {
   await rm(padDir, { recursive: true, force: true });
 }
 
+{
+  const came = big.filter((d) => d.how === "came" && d.secs > 0);
+  const rate = (d) => d.bytes / d.secs;
+  const slowest = came.toSorted((a, b) => rate(a) - rate(b))[0];
+  results.push(`note: ${came.length} files over 1 MB came, ${(came.reduce((n, d) => n + d.bytes, 0) / BIG).toFixed(0)} MB${slowest ? `; the slowest ${told(slowest)} in ${slowest.secs.toFixed(1)} s, ${(rate(slowest) / BIG).toFixed(2)} MB/s` : ""}`);
+  for (const d of big) {
+    if (d.how !== "came") results.push(`note: ${told(d)} ${d.how} after ${d.secs.toFixed(1)} s`);
+    else if (rate(d) < SLOW) results.push(`note: a slow download: ${told(d)} in ${d.secs.toFixed(1)} s, ${(rate(d) / BIG).toFixed(2)} MB/s`);
+  }
+}
 if (limited > 0) {
   results.push(`note: ${limited} requests refused with 429 — this address has used its hourly allowance on the live site; wait an hour and run it again`);
 }
