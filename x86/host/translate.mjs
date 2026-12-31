@@ -22,6 +22,7 @@ const was = known && new Uint8Array(known.buffer, KNOWN * 8, 65536), other = new
 function look() { const { u8 } = views(); for (let k = 0; k < 65536; k++) if (was[k] !== u8[FILED + k] && was[k] && !other.has(k)) { other.add(k); tr.forget(k); } }
 function add(len, at, kind) {
   const k = own[MODULES];
+  if (!(used + len <= store.length)) throw new Error(`${exe}: ${used} + ${len} of ${store.length}, for ${(at >>> 0).toString(16)} ${kind}`);
   store.set(new Uint8Array(tr.memory.buffer, tr.out(), len), used);
   if (keep) fs.writeFileSync(`${keep}/${k}-${kind}${(at >>> 0).toString(16)}.wasm`, store.slice(used, used + len));
   own[DIR + k * 2] = used; own[DIR + k * 2 + 1] = len; used += len;

@@ -17,7 +17,7 @@ const failed = (e) => { console.error(e); process.exit(139); };
 const go = (x) => { Atomics.store(ctl, AGAIN, x); Atomics.notify(ctl, AGAIN); };
 /** By program: one module of all that runs so far asked for, and where its functions are. */
 const packs = new Map(), asked = new Map(), spaces = new Map(), others = [];
-let up = 0, ended = [];
+let up = Infinity, ended = [];
 
 function thread({ space, n, i }) {
   const s = spaces.get(space);
@@ -40,8 +40,8 @@ function heard(m) {
     ended.push(s.worker.terminate());
   }
   if (m.packed) { const { exe, bytes, known } = m.packed, t = performance.now(); packs.set(exe, { module: new WebAssembly.Module(bytes), known }); if (loud) console.error(`-- ${exe} in one module of ${(bytes.length / 1048576).toFixed(1)} MB, taken in in ${(performance.now() - t).toFixed(0)} ms`); }
-  if (m.pool) { if (spaces.get(m.pool).pack) { up = 0; for (let i = 0; i < POOL; i++) thread({ space: m.pool, n: i, i }); } else go(-1); }
-  if (m.up !== undefined && ++up === POOL) go(POOL);
+  if (m.pool) { if (spaces.get(m.pool).pack) { up = 0; for (let i = 0; i < POOL; i++) ctl.fill(0, chan(i), chan(i) + 32), thread({ space: m.pool, n: i, i }); } else go(-1); }
+  if (m.up !== undefined && ++up === POOL) { up = Infinity; go(POOL); }
   if (m.start) { start = performance.now(); cpu = process.cpuUsage(); }
   if (m.exit !== undefined) {
     if (loud) console.error(`-- ${(performance.now() - start).toFixed(0)} ms, ${JSON.stringify(process.cpuUsage(cpu))}`);

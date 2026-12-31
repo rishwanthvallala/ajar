@@ -507,7 +507,7 @@ function enter(p, m, said, args, vars) {
   words.push(...[[3, i.phdr], [4, 56], [5, i.n], [6, PAGE], [7, base], [8, 0], [9, i.entry], [11, 0], [12, 0], [13, 0], [14, 0], [15, platform], [16, 0x178bfbff], [17, 100], [23, 0], [25, rnd], [31, own], [0, 0]].flat());
   sp = Math.floor((sp - words.length * 8) / 16) * 16;
   words.forEach((w, k) => dv.setBigUint64(sp + k * 8, BigInt(w), true));
-  if (ready) for (let n = 0; n < ready; n++) { ctl.fill(0, chan(n), chan(n) + 32); ctl[chan(n) + USED] = 1; bound[n] = { m, i: n }; }
+  if (ready) for (let n = 0; n < ready; n++) { ctl[chan(n) + USED] = 1; bound[n] = { m, i: n }; }
   ready = 0;
   const t = thread(p, m, null, 0, sp, p.pid), k = chan(t.n);
   dv.setUint32(t.s + MXCSR, 0x1f80, true); ctl[k + RIP] = from.entry;
