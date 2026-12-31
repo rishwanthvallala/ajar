@@ -137,11 +137,12 @@ function call(s, next) {
   }
   ctl[C + RIP] = next;
   if (nr === 231 && loud) say(`-- thread ${ctl[C + TID]}: ${JSON.stringify(T, (k, v) => typeof v === "number" ? Math.round(v) : v)}`);
+  if (nr === 231) session?.post("Profiler.stop", (e, { profile }) => fs.writeFileSync(process.env.PROF, JSON.stringify(profile)));
   const t = tick(); T.calls++;
   ask(ctl, KERNEL, C + SYS);
   T.sys += tick() - t;
   if (nr === 231 && process.env.FUT) { say(`-- futex ${JSON.stringify(Object.entries(futs).sort((a, b) => b[1][0] - a[1][0]).slice(0, 7))}`); for (const k in futs) delete futs[k]; }
-  if (nr === 231) { session?.post("Profiler.stop", (e, { profile }) => fs.writeFileSync(process.env.PROF, JSON.stringify(profile))); throw new Over(); }
+  if (nr === 231) { throw new Over(); }
   return 0;
 }
 const env = {
@@ -154,7 +155,7 @@ if (workerData.pack) { load(1); parentPort.postMessage({ up: me }); }
 let run = workerData.run, session = null;
 function profile() {
   if (!process.env.PROF || me) return;
-  if (run === 2) { session = new inspector.Session(); session.connect(); session.post("Profiler.enable"); session.post("Profiler.setSamplingInterval", { interval: 500 }); session.post("Profiler.start"); }
+  if (run === +(process.env.AT ?? 4)) { session = new inspector.Session(); session.connect(); session.post("Profiler.enable"); session.post("Profiler.setSamplingInterval", { interval: 500 }); session.post("Profiler.start"); }
 }
 for (;;) {
   Atomics.wait(ctl, C + GO, 0); profile();

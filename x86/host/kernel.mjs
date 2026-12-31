@@ -1,7 +1,7 @@
 // The worker that is Linux: files, pipes, memory, threads. One question at a time; one that has
 // to wait is asked again whenever something has changed.
 import fs from "node:fs";
-import path from "node:path";
+import { files } from "./files.mjs";
 import crypto from "node:crypto";
 import { workerData, parentPort } from "node:worker_threads";
 import { AGAIN, ASK, TRANSLATOR, ask, FILED, over, chan, stateOf, SYS, GO, RIP, CTID, TID, KERNEL, THREADS, FS, GS, MXCSR } from "./shared.mjs";
@@ -32,48 +32,43 @@ const filed = (at, len, on) => { const { u8 } = views(); if (on) u8.fill(1, FILE
 
 let cwd = begin;
 const text = (at) => { const { u8 } = views(); const e = u8.indexOf(0, at); return Buffer.from(u8.slice(at, e)).toString(); };
-/** Folders known to be no links: every part of every path is asked about otherwise. */
-const plain = new Set(), moved = () => plain.clear();
-/** A path as the program says it to where it is here; the last link followed or not. */
-function real(p, follow = true, depth = 0) {
-  if (depth > 40) throw new Fail("ELOOP");
-  if (p === "/proc/self/exe") return root + exe;
-  if (/^\/dev\/(null|zero|urandom|random|tty)$/.test(p)) return p;
-  let at = "";
-  const parts = p.split("/").filter((x) => x && x !== ".");
-  for (let k = 0; k < parts.length; k++) {
-    if (parts[k] === "..") { at = path.posix.dirname(at || "/"); if (at === "/") at = ""; continue; }
-    const next = `${at}/${parts[k]}`;
-    if ((k < parts.length - 1 || follow) && !plain.has(next)) {
-      let to = null;
-      try { to = fs.readlinkSync(root + next); } catch (e) { if (e.code === "ENOTDIR") throw e; }
-      if (to === null && k < parts.length - 1) plain.add(next);
-      if (to !== null) return real(path.posix.join(to.startsWith("/") ? to : `${at}/${to}`, ...parts.slice(k + 1)), follow, depth + 1);
-    }
-    at = next;
-  }
-  return root + (at || "/");
-}
+const vfs = files(root);
 const full = (dir, p) => p.startsWith("/") ? p : `${dir === -100 ? cwd : fd(dir).name}/${p}`;
-const find = (dir, at, follow = true) => { const p = text(at); if (!p) throw new Fail("ENOENT"); return real(full(dir | 0, p), follow); };
+const name = (dir, at) => { const p = text(at); if (!p) throw new Fail("ENOENT"); return p === "/proc/self/exe" ? exe : full(dir | 0, p); };
+const find = (dir, at, follow = true) => vfs.get(name(dir, at), follow);
 
 // ---- what a number stands for ----
 
 const IN = 1, OUT = 4, ERR = 8, HUP = 16;
 let changed = false;
-class File {
-  constructor(h, name, flags) { this.h = h; this.name = name; this.flags = flags; this.users = 1; this.pos = 0; this.dir = null; const s = fs.fstatSync(h); this.kind = h <= 2 ? "other" : s.isFile() ? "file" : s.isDirectory() ? "dir" : "other"; if (this.kind === "file" && flags & 0x400) this.append = true; }
-  read(b, pos) { if (this.kind !== "file") return fs.readSync(this.h, b, 0, b.length, null); const n = fs.readSync(this.h, b, 0, b.length, pos ?? this.pos); if (pos === undefined) this.pos += n; return n; }
-  write(b, pos) {
-    if (this.kind !== "file") { let n = 0; while (n < b.length) try { n += fs.writeSync(this.h, b, n); } catch (e) { if (e.code !== "EAGAIN") throw e; } return n; }
-    if (this.append) this.pos = fs.fstatSync(this.h).size;
-    let n = 0; while (n < b.length) n += fs.writeSync(this.h, b, n, b.length - n, (pos ?? this.pos) + n);
-    if (pos === undefined) this.pos += n; return n;
-  }
+/** This process's own three, which are this machine's. */
+class Outer {
+  constructor(h, name, flags) { this.h = h; this.name = name; this.flags = flags; this.users = 1; this.kind = "other"; }
+  read(b) { return fs.readSync(this.h, b, 0, b.length, null); }
+  write(b) { let n = 0; while (n < b.length) try { n += fs.writeSync(this.h, b, n); } catch (e) { if (e.code !== "EAGAIN") throw e; } return n; }
   poll() { return IN | OUT; }
   stat() { return fs.fstatSync(this.h, { bigint: true }); }
-  close() { if (this.h > 2) fs.closeSync(this.h); }
+  close() {}
 }
+class File {
+  constructor(node, name, flags) { this.node = node; this.name = name; this.flags = flags; this.users = 1; this.pos = 0; this.dir = null; this.kind = node.isDir ? "dir" : node.isFile ? "file" : "other"; }
+  read(b, pos) {
+    const w = this.node.special;
+    if (w) { if (w === "null" || w === "tty") return 0; if (w === "zero") b.fill(0); else random(b); return b.length; }
+    if (this.kind === "dir") throw new Fail("EISDIR");
+    const n = this.node.read(b, pos ?? this.pos); if (pos === undefined) this.pos += n; return n;
+  }
+  write(b, pos) {
+    if (!(this.flags & 3)) throw new Fail("EBADF");
+    if (this.node.special) return b.length;
+    if (this.flags & 0x400) this.pos = this.node.len;
+    const n = this.node.write(b, pos ?? this.pos); if (pos === undefined) this.pos += n; return n;
+  }
+  poll() { return IN | OUT; }
+  stat() { return this.node; }
+  close() {}
+}
+const random = (b) => { for (let k = 0; k < b.length; k += 65536) b.set(crypto.randomBytes(Math.min(65536, b.length - k)), k); };
 const made = (mode, size = 0) => ({ dev: 9, ino: 1, nlink: 1, mode, uid: 0, gid: 0, rdev: 0, size, blksize: 4096, blocks: 0, atimeMs: 0, mtimeMs: 0, ctimeMs: 0, birthtimeMs: 0 });
 class Pipe {
   /** `r` what is read from, `w` what is written to: {parts, size, writers, readers}. */
@@ -148,21 +143,21 @@ function statx(at, s) {
   d(140, s.dev);
   return 0;
 }
-const look = (p, follow) => { const h = real(p, follow); return (follow ? fs.statSync : fs.lstatSync)(h, { bigint: true }); };
+const look = (p, follow) => vfs.get(p, follow);
 const statAt = (dir, p, flags) => { const s = text(p); return !s && flags & 0x1000 ? fd(dir).stat() : look(full(dir | 0, s), !(flags & 0x100)); };
 const vec = (at, n) => { const { dv } = views(); return Array.from({ length: n }, (_, k) => [dv.getUint32(at + k * 16, true), dv.getUint32(at + k * 16 + 8, true)]); };
 const span = (at, n) => views().u8.subarray(at, at + n);
 const put = (at, n, s) => { const b = Buffer.from(s); const k = Math.min(b.length, n); views().u8.set(b.subarray(0, k), at); return k; };
 const block = (f, r) => { if (r === WAIT && f.flags & 0x800) throw new Fail("EAGAIN"); return r; };
+const chmod = (n, m) => { n.mode = n.mode & ~0o7777 | m & 0o7777; };
 const many = (f, at, n, what, pos) => { let s = 0; for (const [a, l] of vec(at, n)) { if (!l) continue; const r = f[what](span(a, l), pos === undefined ? undefined : pos + s); if (r === WAIT) return s || block(f, WAIT); s += r; if (r < l) break; } return s; };
-const C = fs.constants;
 const open = (dir, p, flags, mode) => {
-  const name = path.posix.normalize(full(dir | 0, text(p)));
-  if (name.startsWith("/proc/") && name !== "/proc/self/exe") { const v = proc(name); if (v === null) throw new Fail("ENOENT"); const f = new Pipe(stream(), null); f.r.parts.push(Buffer.from(v)); f.r.size = v.length; return add(f); }
-  let f = [C.O_RDONLY, C.O_WRONLY, C.O_RDWR][flags & 3];
-  for (const [bit, k] of [[0x40, "O_CREAT"], [0x80, "O_EXCL"], [0x200, "O_TRUNC"], [0x10000, "O_DIRECTORY"], [0x20000, "O_NOFOLLOW"]]) if (flags & bit) f |= C[k];
-  const h = real(name, !(flags & 0x20000) && (flags & 0xc0) !== 0xc0);
-  return add(new File(fs.openSync(h, f, mode & 0o777), name, flags), 0, !!(flags & 0x80000));
+  const name = full(dir | 0, text(p));
+  if (name === "/proc/self/exe") return add(new File(vfs.get(exe), exe, flags), 0, !!(flags & 0x80000));
+  if (name.startsWith("/proc/")) { const v = proc(name); if (v === null) throw new Fail("ENOENT"); const f = new Pipe(stream(), null); f.r.parts.push(Buffer.from(v)); f.r.size = v.length; return add(f); }
+  if (!text(p)) throw new Fail("ENOENT");
+  const { node, path } = vfs.open(name, flags, mode & ~0o22);
+  return add(new File(node, path, flags), 0, !!(flags & 0x80000));
 };
 function proc(name) {
   switch (name) {
@@ -208,7 +203,7 @@ const calls = {
   16: (n, what, at) => { const f = fd(n); if (what === 0x5421) { f.flags = views().u32[at >>> 2] ? f.flags | 0x800 : f.flags & ~0x800; return 0; } if (what === 0x5451) { shut.add(n); return 0; } if (what === 0x5450) { shut.delete(n); return 0; } throw new Fail("ENOTTY"); },
   17: (n, at, len, off) => fd(n).read(span(at, len), off), 18: (n, at, len, off) => fd(n).write(span(at, len), off),
   19: (n, at, k) => many(fd(n), at, k, "read"), 20: (n, at, k) => many(fd(n), at, k, "write"), 295: (n, at, k, off) => many(fd(n), at, k, "read", off), 296: (n, at, k, off) => many(fd(n), at, k, "write", off),
-  21: (p) => calls[269](-100, p), 269: (dir, p, mode) => { fs.accessSync(find(dir, p), mode & 7); return 0; }, 439: (dir, p, mode) => calls[269](dir, p, mode),
+  21: (p) => calls[269](-100, p), 269: (dir, p, mode) => { find(dir, p); return 0; }, 439: (dir, p, mode) => calls[269](dir, p, mode),
   22: (at) => calls[293](at, 0), 293: (at, flags) => { const s = stream(), { i32 } = views(), x = !!(flags & 0x80000); i32[at >>> 2] = add(new Pipe(s, null, flags), 0, x); i32[(at >>> 2) + 1] = add(new Pipe(null, s, flags), 0, x); return 0; },
   53: (a, type, c, at) => { const x = stream(), y = stream(), { i32 } = views(), k = !!(type & 0x80000); i32[at >>> 2] = add(new Pipe(x, y, type), 0, k); i32[(at >>> 2) + 1] = add(new Pipe(y, x, type), 0, k); return 0; },
   25: (at, old, len, flags) => { old = up(old); len = up(len); if (len <= old) { drop(at + len, old - len); return at; } if (!(flags & 1)) throw new Fail("ENOMEM"); const to = room(len); take(to, len); clear(to, len); touch(to, len); views().u8.copyWithin(to, at, at + old); drop(at, old); return to; },
@@ -235,23 +230,23 @@ const calls = {
   62: (pid, sig) => sig ? calls[231](128 + sig) : 0, 234: (g, t, sig) => calls[62](g, sig), 200: (t, sig) => calls[62](t, sig),
   63: (at) => { const { u8 } = views(); u8.fill(0, at, at + 390); ["Linux", "pad", "6.1.0", "#1 SMP", "x86_64"].forEach((s, k) => u8.set(Buffer.from(s), at + k * 65)); return 0; },
   72: (n, what, arg) => { const f = fd(n); switch (what) { case 0: case 1030: f.users++; return add(f, arg, what === 1030); case 1: return shut.has(n) ? 1 : 0; case 2: if (arg & 1) shut.add(n); else shut.delete(n); return 0; case 3: return f.flags & ~0x80000 | (f.kind === "file" ? 0x8000 : 0); case 4: f.flags = f.flags & 3 | arg & ~3; return 0; case 5: case 6: case 7: return 0; } throw new Fail("EINVAL"); },
-  73: () => 0, 74: () => 0, 75: () => 0, 77: (n, len) => { fs.ftruncateSync(fd(n).h, len); return 0; }, 76: (p, len) => { fs.truncateSync(find(-100, p), len); return 0; }, 285: () => 0, 221: () => 0,
+  73: () => 0, 74: () => 0, 75: () => 0, 77: (n, len) => { fd(n).node.cut(len); return 0; }, 76: (p, len) => { find(-100, p).cut(len); return 0; }, 285: () => 0, 221: () => 0,
   217: (n, at, len) => {
     const f = fd(n), { dv, u8 } = views();
-    f.dir ??= [".", ".."].map((name) => ({ name, t: 4 })).concat(fs.readdirSync(root ? real(f.name) : f.name, { withFileTypes: true }).map((d) => ({ name: d.name, t: d.isDirectory() ? 4 : d.isSymbolicLink() ? 10 : d.isFile() ? 8 : 0 })));
+    f.dir ??= [".", ".."].map((name) => ({ name, t: 4 })).concat([...f.node.list.keys()].map((name) => { const n = f.node.get(name); return { name, t: n.isDir ? 4 : n.isLink ? 10 : n.isFile ? 8 : 2 }; }));
     let o = 0;
     while (f.pos < f.dir.length) { const d = f.dir[f.pos], b = Buffer.from(d.name), l = Math.ceil((19 + b.length + 1) / 8) * 8; if (o + l > len) { if (!o) throw new Fail("EINVAL"); break; } u8.fill(0, at + o, at + o + l); dv.setBigUint64(at + o, BigInt(f.pos + 1), true); f.pos++; dv.setBigUint64(at + o + 8, BigInt(f.pos), true); dv.setUint16(at + o + 16, l, true); u8[at + o + 18] = d.t; u8.set(b, at + o + 19); o += l; }
     return o;
   },
   79: (at, n) => { if (cwd.length + 1 > n) throw new Fail("ERANGE"); put(at, n, cwd + "\0"); return cwd.length + 1; },
-  80: (p) => { const h = find(-100, p); if (!fs.statSync(h).isDirectory()) throw new Fail("ENOTDIR"); cwd = h.slice(root.length) || "/"; return 0; },
-  82: (a, b) => calls[264](-100, a, -100, b), 264: (d, a, e, b) => { fs.renameSync(find(d, a, false), find(e, b, false)); moved(); return 0; }, 316: (d, a, e, b, f) => { if (f) throw new Fail("EINVAL"); return calls[264](d, a, e, b); },
-  83: (p, m) => calls[258](-100, p, m), 258: (d, p, m) => { fs.mkdirSync(find(d, p), m & 0o777); return 0; },
-  84: (p) => calls[263](-100, p, 0x200), 87: (p) => calls[263](-100, p, 0), 263: (d, p, f) => { const h = find(d, p, false); if (f & 0x200) { fs.rmdirSync(h); moved(); } else { if (fs.lstatSync(h).isDirectory()) throw new Fail("EISDIR"); fs.unlinkSync(h); } return 0; },
-  86: (a, b) => calls[265](-100, a, -100, b, 0), 265: (d, a, e, b) => { fs.linkSync(find(d, a, false), find(e, b, false)); return 0; },
-  88: (a, b) => calls[266](a, -100, b), 266: (a, d, b) => { fs.symlinkSync(text(a), find(d, b, false)); return 0; },
-  89: (p, at, n) => calls[267](-100, p, at, n), 267: (d, p, at, n) => { const s = text(p); if (s === "/proc/self/exe") return put(at, n, exe); if (s.startsWith("/proc/self/fd/")) return put(at, n, fd(+s.slice(14)).name ?? "pipe:[1]"); return put(at, n, fs.readlinkSync(real(full(d | 0, s), false))); },
-  90: (p, m) => { fs.chmodSync(find(-100, p), m & 0o777); return 0; }, 91: (n, m) => { fs.fchmodSync(fd(n).h, m & 0o777); return 0; }, 268: (d, p, m) => { fs.chmodSync(find(d, p), m & 0o777); return 0; }, 452: () => { throw new Fail("ENOSYS"); },
+  80: (p) => { const w = vfs.walk(name(-100, p)); if (!w.node) throw new Fail("ENOENT"); if (!w.node.isDir) throw new Fail("ENOTDIR"); cwd = w.path; return 0; },
+  82: (a, b) => calls[264](-100, a, -100, b), 264: (d, a, e, b) => { vfs.rename(name(d, a), name(e, b)); return 0; }, 316: (d, a, e, b, f) => { if (f) throw new Fail("EINVAL"); return calls[264](d, a, e, b); },
+  83: (p, m) => calls[258](-100, p, m), 258: (d, p, m) => { vfs.mkdir(name(d, p), m & ~0o22); return 0; },
+  84: (p) => calls[263](-100, p, 0x200), 87: (p) => calls[263](-100, p, 0), 263: (d, p, f) => { if (f & 0x200) vfs.rmdir(name(d, p)); else vfs.unlink(name(d, p)); return 0; },
+  86: (a, b) => calls[265](-100, a, -100, b, 0), 265: (d, a, e, b) => { vfs.link(name(d, a), name(e, b)); return 0; },
+  88: (a, b) => calls[266](a, -100, b), 266: (a, d, b) => { vfs.symlink(text(a), name(d, b)); return 0; },
+  89: (p, at, n) => calls[267](-100, p, at, n), 267: (d, p, at, n) => { const s = text(p); if (s === "/proc/self/exe") return put(at, n, exe); if (s.startsWith("/proc/self/fd/")) return put(at, n, fd(+s.slice(14)).name ?? "pipe:[1]"); return put(at, n, vfs.readlink(full(d | 0, s))); },
+  90: (p, m) => { const n = find(-100, p); n.mode = n.mode & ~0o7777 | m & 0o7777; return 0; }, 91: (n, m) => { chmod(fd(n).node, m); return 0; }, 268: (d, p, m) => { const n = find(d, p); n.mode = n.mode & ~0o7777 | m & 0o7777; return 0; }, 452: () => { throw new Fail("ENOSYS"); },
   92: () => 0, 93: () => 0, 94: () => 0, 260: () => 0,
   97: (what, at) => calls[302](0, what, 0, at), 160: () => 0,
   302: (pid, what, set, old) => { if (old) { const { dv } = views(), v = what === 3 ? BigInt(STACK_SIZE) : what === 7 ? 4096n : -1n; dv.setBigInt64(old, v, true); dv.setBigInt64(old + 8, v, true); } return 0; },
@@ -267,8 +262,11 @@ const calls = {
   233: (n, op, w, at) => { const p = fd(n), f = fd(w), { dv } = views(); if (op === 2) { if (!p.on.delete(w)) throw new Fail("ENOENT"); return 0; } if (f.kind === "file" || f.kind === "dir") throw new Fail("EPERM"); if (op === 1 && p.on.has(w) && p.on.get(w).f === f) throw new Fail("EEXIST"); p.on.set(w, { f, events: dv.getUint32(at, true), data: dv.getBigUint64(at + 4, true) }); changed = true; return 0; },
   257: open, 262: (d, p, at, flags) => stat(at, statAt(d, p, flags)), 332: (d, p, flags, mask, at) => statx(at, statAt(d, p, flags)),
   137: (p, at) => { const { u8, dv } = views(); u8.fill(0, at, at + 120); for (const [o, x] of [[0, 0xef53n], [8, 4096n], [16, 1n << 24n], [24, 1n << 23n], [32, 1n << 23n], [40, 1n << 20n], [48, 1n << 20n], [64, 255n]]) dv.setBigInt64(at + o, x, true); return 0; }, 138: (n, at) => calls[137](0, at),
-  273: () => 0, 318: (at, n) => { const { u8 } = views(); for (let k = 0; k < n; k += 65536) u8.set(crypto.randomBytes(Math.min(65536, n - k)), at + k); return n; },
-  280: (d, p, at, flags) => { const { dv } = views(), t = (o) => { const ns = dv.getUint32(at + o + 8, true); return ns === 0x3fffffff ? Date.now() / 1000 : Number(dv.getBigInt64(at + o, true)) + ns / 1e9; }, a = at ? t(0) : Date.now() / 1000, m = at ? t(16) : Date.now() / 1000; if (!p) fs.futimesSync(fd(d).h, a, m); else (flags & 0x100 ? fs.lutimesSync : fs.utimesSync)(find(d, p, !(flags & 0x100)), a, m); return 0; },
+  273: () => 0, 318: (at, n) => { random(span(at, n)); return n; },
+  280: (d, p, at, flags) => {
+    const { dv } = views(), n = p ? find(d, p, !(flags & 0x100)) : fd(d).node, t = Date.now(), set = (o, k) => { const ns = at ? dv.getUint32(at + o + 8, true) : 0x3fffffff; if (ns !== 0x3ffffffe) n[k] = ns === 0x3fffffff ? BigInt(t) * 1000000n : dv.getBigInt64(at + o, true) * 1000000000n + BigInt(ns); };
+    set(0, "atimeNs"); set(16, "mtimeNs"); return 0;
+  },
   283: (id, flags) => add(new Timer(flags), 0, !!(flags & 0x80000)), 286: (n, flags, at) => { const { dv } = views(), ms = (o) => Number(dv.getBigInt64(at + o, true)) * 1000 + Number(dv.getBigInt64(at + o + 8, true)) / 1e6, f = fd(n); f.every = ms(0); const t = ms(16); f.at = t ? (flags & 1 ? t - Number(process.hrtime.bigint()) / 1e6 : t) + performance.now() : Infinity; f.turns++; changed = true; return 0; },
   284: (n) => add(new Event(n, 0)), 290: (n, flags) => add(new Event(n, flags), 0, !!(flags & 0x80000)),
   435: () => { throw new Fail("ENOSYS"); }, 425: () => { throw new Fail("ENOSYS"); }, 334: () => { throw new Fail("ENOSYS"); }, 330: () => { throw new Fail("ENOSYS"); }, 436: (a, b) => { for (let k = a; k <= Math.min(b, fds.length - 1); k++) if (fds[k]) close(k); return 0; },
@@ -298,7 +296,7 @@ function answer(n, first) {
 // ---- the program ----
 
 function place(file, base) {
-  const b = fs.readFileSync(file), d = new DataView(b.buffer, b.byteOffset, b.length), { u8 } = views();
+  const f = vfs.get(file), b = Buffer.from(f.bytes.buffer, 0, f.len), d = new DataView(b.buffer, 0, b.length), { u8 } = views();
   if (d.getUint32(0) !== 0x7f454c46 || d.getUint16(18, true) !== 62) throw new Error(`${file} is not an x86-64 program`);
   if (d.getUint16(16, true) !== 3) base = 0;
   const q = (o) => Number(d.getBigUint64(o, true)), at = q(32), n = d.getUint16(56, true);
@@ -331,12 +329,12 @@ function again() {
 function start() {
   const { u8, dv, r } = views();
   let name = argv[0];
-  if (!name.includes("/")) name = env.find((x) => x.startsWith("PATH=")).slice(5).split(":").map((d) => `${d}/${name}`).find((p) => { try { return fs.existsSync(real(p)); } catch { return false; } }) ?? name;
-  const file = real(full(-100, name)); exe = file.slice(root.length);
+  if (!name.includes("/")) name = env.find((x) => x.startsWith("PATH=")).slice(5).split(":").map((d) => `${d}/${name}`).find((p) => { try { return vfs.get(p); } catch { return false; } }) ?? name;
+  const w = vfs.walk(full(-100, name)); if (!w.node) throw new Error(`${name}: not found`); const file = exe = w.path;
   const p = place(file, 0x400000);
   brk = least = p.end; low = Math.ceil((least + HEAP) / 65536) * 65536;
   let from = p, base = 0;
-  if (p.interp) { const f = real(p.interp); base = low; from = place(f, base); take(base, from.end - base); }
+  if (p.interp) { base = low; from = place(p.interp, base); take(base, from.end - base); }
   let sp = TOP + STACK_SIZE;
   const put = (s) => { const x = Buffer.from(s + "\0"); sp -= x.length; u8.set(x, sp); return sp; };
   const own = put(name), rnd = (sp -= 16, u8.set(crypto.randomBytes(16), sp), sp), platform = put("x86_64");
@@ -349,7 +347,7 @@ function start() {
   ctl[k + RIP] = from.entry; ctl[k + TID] = 100; threads = again.threads ?? workerData.threads;
   Atomics.store(ctl, k + GO, 1); Atomics.notify(ctl, k + GO);
 }
-for (const n of [0, 1, 2]) fds[n] = new File(n, ["/dev/stdin", "/dev/stdout", "/dev/stderr"][n], n ? 1 : 0);
+for (const n of [0, 1, 2]) fds[n] = new Outer(n, ["/dev/stdin", "/dev/stdout", "/dev/stderr"][n], n ? 1 : 0);
 try { start(); } catch (e) { parentPort.postMessage({ say: e.message }); parentPort.postMessage({ exit: 127 }); }
 for (;;) {
   if (ending) { ending = false; again(); }
