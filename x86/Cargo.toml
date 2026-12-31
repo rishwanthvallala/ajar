@@ -1,0 +1,23 @@
+# Translates x86-64 machine code to WebAssembly: docs/dev/x86.md. Not in the pad yet.
+#
+# Its own workspace, so neither the gate nor CI builds it with the relay.
+[package]
+name = "x86"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+iced-x86 = { version = "=1.21.0", default-features = false, features = ["std", "decoder", "instr_info"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[workspace]
