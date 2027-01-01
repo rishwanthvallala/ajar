@@ -2,13 +2,27 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
-<title>An amd64 Linux image in a tab</title>
+<title>A Docker image in a tab</title>
 <link rel="stylesheet" href="xterm.css">
 <style>
-  :root { color-scheme: dark; background: #101418; color: #d8dee6; font: 13px/1.5 system-ui, sans-serif; }
-  body { margin: 0; height: 100dvh; display: grid; grid-template-rows: 1fr auto; }
-  main { min-height: 0; padding: .75rem; overflow: hidden; } footer { padding: .4rem .75rem; border-top: 1px solid #28303a; color: #9aa5b1; }
+  :root { color-scheme: dark; background: #101418; color: #d8dee6; font: 14px/1.5 system-ui, sans-serif; }
+  body { margin: 0; height: 100dvh; display: grid; grid-template-rows: auto 1fr auto; }
+  header { display: flex; gap: .5rem; padding: .5rem .75rem; border-bottom: 1px solid #28303a; }
+  form { display: flex; flex-wrap: wrap; gap: .5rem; flex: 1; align-items: center; } form[inert] { opacity: .55; }
+  input, button { font: inherit; color: inherit; background: #1a2028; border: 1px solid #36404c; border-radius: 6px; padding: .3rem .6rem; }
+  input { font-family: ui-monospace, Menlo, Consolas, monospace; min-width: 0; flex: 1 1 12rem; } input[name=command] { flex-grow: 2; }
+  button { cursor: pointer; } button:hover { background: #242c36; } :focus-visible { outline: 2px solid #6ea8fe; outline-offset: 1px; }
+  main { min-height: 0; padding: .75rem; overflow: hidden; } footer { padding: .4rem .75rem; border-top: 1px solid #28303a; color: #9aa5b1; font-size: 13px; }
 </style>
+<header>
+  <form>
+    <input name="image" aria-label="Image" placeholder="debian:13-slim" list="some" spellcheck="false" autocapitalize="off" autocomplete="off" required>
+    <input name="command" aria-label="Command, if not the image's own" placeholder="the image's own command" spellcheck="false" autocapitalize="off" autocomplete="off">
+    <button>Run</button>
+    <datalist id="some"><option>debian:13-slim<option>alpine:3<option>busybox<option>ubuntu:24.04<option>python:3.13-slim<option>node:22-slim<option>ruby:3-slim</datalist>
+  </form>
+  <button id="stop" type="button" hidden>Stop</button>
+</header>
 <main></main>
 <footer role="status">Loading…</footer>
 <script type="module" src="term.js"></script>

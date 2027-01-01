@@ -21,6 +21,8 @@ pub mod state {
     pub const MM: u32 = 448;
     /// Not 0: there is a signal, and it is to go back to the host with its address. See thread.mjs.
     pub const POKE: u32 = 520;
+    /// Two flags that are only kept, AC and ID: whether they can be changed says what processor it is.
+    pub const ODD: u32 = 528;
     /// Where the functions called by address were last found: an address and a place in the table.
     pub const FOUND: u32 = 1024;
     pub const FOUND_MASK: i32 = 2047;
@@ -1286,12 +1288,14 @@ impl<'a> Emit<'a> {
                 e.settle(0x1f);
                 e.c.i32(0x202);
                 for (f, s) in [(CF, 0), (PF, 2), (ZF, 6), (SF, 7), (OF, 11)] { e.flag(f); e.c.i32(s).op(0x74).op(0x72); }
+                e.c.get(S).mem(0x28, state::ODD).op(0x72);
                 e.c.op(0xad);
             }),
             Popfq | Sahf => {
                 if m == Sahf { self.settle(need & 1 << OF); self.get_reg(Register::AH, 1) } else { self.pop_value(); self.c.op(0xa7); }
                 let t = self.tmp(I32);
                 self.c.set(t);
+                if m != Sahf { self.c.get(S).get(t).i32(0x240000).op(0x71).mem(0x36, state::ODD); }
                 for (f, s) in [(CF, 0), (PF, 2), (ZF, 6), (SF, 7), (OF, 11)] { if f == OF && m == Sahf { continue } self.c.get(t).i32(s).op(0x76).i32(1).op(0x71); self.set_flag(f) }
                 self.flags = Flags::Kept;
             }

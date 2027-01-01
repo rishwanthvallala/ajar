@@ -26,6 +26,8 @@ pub enum End {
     /// Whether whoever called it asks for the flags: no compiler does, but by hand it is done.
     Return(bool),
     /// On elsewhere: this function is too long, when the flags go too, or it ends in a `jmp` to another.
+    /// To a place of its own that was cut off the flags go too: a compiler may put a `jmp` between a
+    /// comparison and who asks for it. Go's does.
     Leave(u32, bool),
     /// What cannot be run.
     Stop(u32),
@@ -155,6 +157,22 @@ fn table(mem: &mut dyn Bytes, before: &[Instruction], jmp: &Instruction, above: 
 const TABLES: u32 = 0x3f0000;
 fn word(mem: &mut dyn Bytes, at: u32) -> Option<u32> { let mut b = [0; 4]; (mem.read(at, &mut b) == 4).then(|| u32::from_le_bytes(b)) }
 
+/// A Go program's own table, of Go 1.20 and later: where each of its functions begins, and there the one before ends.
+fn go(mem: &mut dyn Bytes, head: u32, at: u32) -> Option<(u32, u32)> {
+    if word(mem, head)? != 0xfffffff1 { return None }
+    let (n, text, list) = (word(mem, head + 8)?, word(mem, head + 24)?, head.wrapping_add(word(mem, head + 64)?));
+    let x = at.checked_sub(text)?;
+    let (mut a, mut b) = (0, n);
+    while a < b {
+        let m = (a + b) / 2;
+        if word(mem, list + m * 8)? <= x { a = m + 1 } else { b = m }
+    }
+    let e = list + a.checked_sub(1)? * 8;
+    // After the last is where the text ends
+    let (from, to) = (text + word(mem, e)?, text + word(mem, e + 8)?);
+    (text != 0 && at < to).then_some((from, to))
+}
+
 /// The function that `at` is in, from and to, by the table its file has for unwinding the stack.
 /// The part of a function that is hardly ever run is elsewhere, with bounds of its own.
 pub fn bounds(mem: &mut dyn Bytes, at: u32) -> Option<(u32, u32)> {
@@ -163,6 +181,7 @@ pub fn bounds(mem: &mut dyn Bytes, at: u32) -> Option<(u32, u32)> {
         let e = TABLES + 4 + k * 12;
         (word(mem, e)? <= at && at < word(mem, e + 4)?).then(|| word(mem, e + 8)).flatten()
     })?;
+    if head & 1 != 0 { return go(mem, head & !1, at) }
     // Sorted, each number from where the table begins: the only kind linkers write
     if word(mem, head)? != 0x3b031b01 { return None }
     let (mut a, mut b) = (0, word(mem, head + 8)?);
@@ -243,7 +262,6 @@ pub fn find(mem: &mut dyn Bytes, entry: u32, most: usize) -> Region {
             break;
         }
     }
-    let _ = too_long;
     // The heads that have code, the entry first
     let mut order: Vec<u32> = vec![entry];
     order.extend(heads.iter().copied().filter(|h| *h != entry && code.contains_key(h)));
@@ -265,7 +283,7 @@ pub fn find(mem: &mut dyn Bytes, entry: u32, most: usize) -> Region {
                     continue;
                 }
                 FlowControl::ConditionalBranch => { list.push(i); let t = i.near_branch_target() as u32; let a = to(0, t); let b = to(1, next); break End::If(a, b) }
-                FlowControl::UnconditionalBranch => { let t = i.near_branch_target() as u32; break match number.get(&t) { Some(&b) => End::Jump(b), None => End::Leave(t, false) } }
+                FlowControl::UnconditionalBranch => { let t = i.near_branch_target() as u32; break match number.get(&t) { Some(&b) => End::Jump(b), None => End::Leave(t, if bound { within(&parts, t) } else { too_long }) } }
                 FlowControl::Call => { let back = to(0, next); break End::Call { to: i.near_branch_target() as u32, back, ret: next as u64 } }
                 FlowControl::IndirectCall => { list.push(i); let back = to(0, next); break End::CallAt { back, ret: next as u64 } }
                 FlowControl::IndirectBranch => {
@@ -278,9 +296,10 @@ pub fn find(mem: &mut dyn Bytes, entry: u32, most: usize) -> Region {
                             }
                         }
                     }
-                    // A table that is not on the stack or an object's, but the program's: a switch
-                    let switch = |i: &Instruction| i.memory_index() != Register::None && i.memory_base() == Register::None;
-                    let flags = if i.op0_kind() == OpKind::Memory { switch(&i) } else { list.iter().rev().find(|x| writes(x, i.op0_register().full_register())).is_some_and(|x| x.op_count() > 1 && x.op1_kind() == OpKind::Memory && switch(x)) };
+                    // A switch: its places may ask for what was compared before it. Go's do, and its tables have a
+                    // base. Nothing that is called by address is found by an index
+                    let switch = |i: &Instruction| i.memory_index() != Register::None;
+                    let flags = tables.contains_key(&at) || if i.op0_kind() == OpKind::Memory { switch(&i) } else { list.iter().rev().find(|x| writes(x, i.op0_register().full_register())).is_some_and(|x| x.op_count() > 1 && x.op1_kind() == OpKind::Memory && switch(x)) };
                     list.push(i);
                     break End::JumpAt(flags);
                 }

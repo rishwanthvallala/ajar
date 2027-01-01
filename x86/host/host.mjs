@@ -18,7 +18,7 @@ const POOL = 8;
  * `tty`, {rows, cols}: its three are a terminal, and what is given back has `type(text)` and
  * `resize(rows, cols)`.
  */
-export function host({ spawn, compile, write, say, exit, failed, clock = () => "" }, { argv, env, cwd, root, uid = 0, runs = 1, rest = 0, loud = false, trace = false, more = 40, keep, translator, image, room, learn = true, packs = new Map(), kept = null, tty = null }) {
+export function host({ spawn, compile, write, say, exit, failed, clock = () => "" }, { argv, env, cwd, root, uid = 0, user, runs = 1, rest = 0, loud = false, trace = false, more = 40, keep, translator, image, room, learn = true, packs = new Map(), kept = null, tty = null }) {
   const ctl = newCtl(), keys = tty && newKeys(tty.rows ?? 24, tty.cols ?? 80);
   const go = (x) => { Atomics.store(ctl, AGAIN, x); Atomics.notify(ctl, AGAIN); };
   const asked = new Map(), spaces = new Map(), others = [];
@@ -92,7 +92,7 @@ export function host({ spawn, compile, write, say, exit, failed, clock = () => "
       setTimeout(async () => { await settle(); run++; go(1); }, 100 + rest);
     }
   }
-  const kernel = spawn("kernel", heard, failed, { ctl, keys, trace, argv, env, runs, uid, root, cwd, image });
+  const kernel = spawn("kernel", heard, failed, { ctl, keys, trace, argv, env, runs, uid, user, root, cwd, image });
   /** Its threads are over, and what was learnt is where it is kept. */
   async function settle() { for (let n = 0; n < ended.length; n++) await ended[n]; for (const j of jobs) await (j.kind === "thread" ? stop(j) : j.over); for (let n = 0; n < ended.length; n++) await ended[n]; ended = []; }
   let told = null;

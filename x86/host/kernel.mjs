@@ -1,15 +1,17 @@
 // The worker that is Linux: files, pipes, memory, threads, processes. One question at a time;
 // one that has to wait is asked again whenever something has changed.
 import fs from "node:fs";
-import { files } from "./files.mjs";
+import { files, live } from "./files.mjs";
 import crypto from "node:crypto";
 import { workerData, parentPort } from "node:worker_threads";
+import { reader } from "./image.mjs";
+import { ADDRESS, net } from "./net.mjs";
 import { Tty, ROWS, COLS } from "./tty.mjs";
-import { AGAIN, ASK, TRANSLATOR, MODULES, ask, make, FILED, TABLES, mark, SPIN, over, chan, stateOf, SYS, GO, RIP, CTID, TID, USED, SIGNAL, ALARM, FUTEX, END, OVER, LIVE, KERNEL, SLOTS, THREADS, FS, GS, MXCSR, FOUND, POKE, zero } from "./shared.mjs";
+import { AGAIN, ASK, TRANSLATOR, MODULES, ask, make, FILED, TABLES, mark, SPIN, DIR, OWNER, STATS, over, chan, stateOf, SYS, GO, RIP, CTID, TID, USED, SIGNAL, ALARM, FUTEX, END, OVER, LIVE, KERNEL, SLOTS, THREADS, FS, GS, MXCSR, FOUND, POKE, zero } from "./shared.mjs";
 
-const { ctl, argv, env: begun, root, cwd: begin, trace } = workerData;
-const UID = workerData.uid;
-const E = { EPERM: 1, ENOENT: 2, ESRCH: 3, EINTR: 4, ENOEXEC: 8, EBADF: 9, ECHILD: 10, EAGAIN: 11, ENOMEM: 12, EACCES: 13, EBUSY: 16, EEXIST: 17, EXDEV: 18, ENOTDIR: 20, EISDIR: 21, EINVAL: 22, EMFILE: 24, ENOTTY: 25, ESPIPE: 29, EPIPE: 32, ERANGE: 34, ENAMETOOLONG: 36, ENOSYS: 38, ENOTEMPTY: 39, ELOOP: 40 };
+const { ctl, argv, env: begun, root, cwd: begin, trace, image } = workerData;
+const UID = workerData.uid, HOST = begun.find((x) => x.startsWith("HOSTNAME="))?.slice(9) ?? "pad";
+const E = { EPERM: 1, ENOENT: 2, ESRCH: 3, EINTR: 4, ENOEXEC: 8, EBADF: 9, ECHILD: 10, EAGAIN: 11, ENOMEM: 12, EACCES: 13, EBUSY: 16, EEXIST: 17, EXDEV: 18, ENOTDIR: 20, EISDIR: 21, EINVAL: 22, EMFILE: 24, ENOTTY: 25, ESPIPE: 29, EPIPE: 32, ERANGE: 34, ENAMETOOLONG: 36, ENOSYS: 38, ENOTEMPTY: 39, ELOOP: 40, EAFNOSUPPORT: 97, EOPNOTSUPP: 95, EIO: 5, ENXIO: 6, ENODEV: 19, ENOTSOCK: 88, EDESTADDRREQ: 89, EMSGSIZE: 90, EPROTOTYPE: 91, ESOCKTNOSUPPORT: 94, EADDRINUSE: 98, EADDRNOTAVAIL: 99, ENETUNREACH: 101, ECONNRESET: 104, EISCONN: 106, ENOTCONN: 107, ETIMEDOUT: 110, ECONNREFUSED: 111, ENODATA: 61 };
 const PAGE = 4096, up = (n) => Math.ceil(n / PAGE) * PAGE;
 const TOP = 0xf0000000, STACK_SIZE = 8 << 20, HEAP = 256 << 20;
 const WAIT = Symbol("wait"), GONE = Symbol("gone");
@@ -21,34 +23,46 @@ class Fail extends Error { constructor(code) { super(code); this.code = code; } 
  *  and after `vfork` two processes are in one until then. */
 class Space {
   /** `key`: what is in it (files.mjs, `tag`). */
-  constructor(exe, key) {
+  constructor(exe, key, got = Space.room()) {
     this.id = ++Space.last; this.exe = exe; this.key = key; this.users = 1;
-    const old = dead.findIndex((s) => !Atomics.load(s.own, LIVE));
-    if (old >= 0) { const s = dead.splice(old, 1)[0]; s.wipe(); for (const k of ["memory", "views", "zeros", "own", "code", "used"]) this[k] = s[k]; }
-    else { this.memory = new WebAssembly.Memory({ initial: 65536, maximum: 65536, shared: true }); this.views = over(this.memory); this.zeros = zero(this.memory); this.used = new Uint8Array(65536); Object.assign(this, make()); }
-    this.brk = this.least = this.low = 0; this.mapped = []; this.at = new Set(); this.own[LIVE] = 1;
+    Object.assign(this, got);
+    this.brk = this.least = this.low = 0; this.mapped = []; this.shared = []; this.at = new Set(); this.own[LIVE] = 1;
     parentPort.postMessage({ space: { id: this.id, exe, key, memory: this.memory, own: this.own, code: this.code } });
+  }
+  /** What one is made of, used before or new. A browser has room for some only (WebKit on a machine of 12 GB for
+   *  8), and is slow to take one back: then, if there is time to `wait`, one whose workers are about to leave it. */
+  static room(wait = 40) {
+    for (let k = 0; ; k++) {
+      const old = dead.findIndex((s) => !Atomics.load(s.own, LIVE));
+      if (old >= 0) { const s = dead.splice(old, 1)[0]; s.wipe(); const { memory, views, zeros, own, code, used } = s; return { memory, views, zeros, own, code, used }; }
+      try { const memory = new WebAssembly.Memory({ initial: 65536, maximum: 65536, shared: true }); return { memory, views: over(memory), zeros: zero(memory), used: new Uint8Array(65536), ...make() }; } catch { if (k >= wait) throw new Fail("ENOMEM"); }
+      Atomics.wait(never, 0, 0, 50);
+    }
   }
   /** Nobody is in it any more. */
   leave() { if (--this.users) return; for (const t of threads) if (t?.m === this) threads[t.n] = null; parentPort.postMessage({ end: this.id }); this.own[OVER] = 1; Atomics.add(this.own, TRANSLATOR, 1); Atomics.notify(this.own, TRANSLATOR);
     // A new one costs what a small program does, and the browser is slow to take back an old one
-    if (this.used.reduce((n, x) => n + x, 0) * 65536 + this.brk - this.least < 128 << 20 && dead.push(this) > 8) dead.shift();
+    this.size = this.used.reduce((n, x) => n + x, 0) * 65536 + this.brk - this.least; if (this.size >= 512 << 20) return;
+    dead.push(this); while (dead.length > 20 || dead.reduce((n, s) => n + s.size, 0) > 1024 << 20) dead.shift();
   }
   /** As new, now that its workers have all left it. */
   wipe() {
     // Above `brk` there is nothing: it is cleared when it goes down
     this.zeros(0, 0x400000); if (this.brk > 0x400000) this.zeros(0x400000, this.brk - 0x400000); this.zeros(TOP, STACK_SIZE); this.zeros(FILED, 65536 * 4);
     for (let k = 0; k < 65536; k++) if (this.used[k]) this.zeros(k * 65536, 65536);
-    this.used.fill(0); this.own.fill(0);
+    this.used.fill(0); this.own.fill(0, OWNER, OWNER + this.own[STATS + 4] + 1); this.own.fill(0, 0, DIR + this.own[MODULES] * 3);
   }
 }
 /** Memories that nobody is in any more, to be used again. */
-const dead = [];
+const dead = [], never = new Int32Array(new SharedArrayBuffer(4)); // and nobody rings it
 Space.last = 0; Space.threads = 1;
 class Process {
-  constructor(parent) { this.pid = ++last; this.parent = parent; this.m = null; this.fds = []; this.shut = new Set(); this.cwd = begin; this.handlers = new Map(); this.pending = []; this.status = null; this.children = new Set(); this.group = parent?.group ?? this.pid; this.held = null; this.stopped = 0; this.news = 0; }
+  constructor(parent) { this.pid = ++last; this.parent = parent; this.m = null; this.fds = []; this.shut = new Set(); this.cwd = begin; this.handlers = new Map(); this.pending = []; this.status = null; this.children = new Set(); this.session = parent?.session ?? this.pid; this.since = Date.now(); this.args = parent?.args ?? []; this.vars = parent?.vars ?? [];
+    /** Real, effective and saved: the user's three, and the group's. */
+    this.ids = parent ? parent.ids.slice() : [UID, UID, UID, UID, UID, UID]; this.groups = parent?.groups ?? [];
+    this.group = parent?.group ?? this.pid; this.held = null; this.stopped = 0; this.news = 0; }
 }
-let last = 99, P = null, M = null, T = null; // the last number given; who asks now
+let last = 0, P = null, M = null, T = null; // the last number given; who asks now
 const threads = [], processes = new Map();
 const views = () => M.views();
 
@@ -56,12 +70,30 @@ const views = () => M.views();
 
 const touch = (at, len) => M.used.fill(1, at >>> 16, Math.ceil((at + len) / 65536));
 const clear = (at, len) => { const { u8 } = views(), end = at + len; for (let k = at >>> 16; k * 65536 < end; k++) if (M.used[k]) { const a = Math.max(at, k * 65536), b = Math.min(end, (k + 1) * 65536); M.zeros(a, b - a); if (b - a === 65536) M.used[k] = 0; } };
+/** What was written to a file by way of memory, to the file. It is told when that is given back, or
+ *  asked for: nobody sees it before, and another process with the same file not at all. */
+function keep(s, from = s.at, to = s.at + s.len) {
+  const at = s.off + from - s.at, n = Math.min(to - from, s.node.len - at); if (n <= 0) return; const b = views().u8.subarray(from, from + n), was = s.node.bytes.subarray(at, at + n);
+  if (Buffer.from(b.buffer, b.byteOffset, n).compare(was, 0, n)) s.node.write(b.slice(), at);
+}
+function unmap(at, len) {
+  for (const s of M.shared.splice(0)) {
+    const a = Math.max(at, s.at), b = Math.min(at + len, s.at + s.len); if (a >= b) { M.shared.push(s); continue; } keep(s, a, b);
+    if (s.at < a) M.shared.push({ ...s, len: a - s.at }); if (b < s.at + s.len) M.shared.push({ ...s, at: b, len: s.at + s.len - b, off: s.off + b - s.at });
+  }
+}
 const drop = (at, len) => { for (let k = M.mapped.length - 1; k >= 0; k--) { const [a, b] = M.mapped[k]; if (b <= at) break; if (a >= at + len) continue; const keep = []; if (a < at) keep.push([a, at]); if (b > at + len) keep.push([at + len, b]); M.mapped.splice(k, 1, ...keep); } };
 const take = (at, len) => { drop(at, len); let k = M.mapped.length; while (k > 0 && M.mapped[k - 1][0] > at) k--; if (k && M.mapped[k - 1][1] === at) M.mapped[k - 1][1] = at + len; else M.mapped.splice(k, 0, [at, at + len]); };
 const room = (len) => { let at = M.low; for (const [a, b] of M.mapped) { if (a - at >= len) break; at = Math.max(at, b); } if (at + len > TOP) throw new Fail("ENOMEM"); return at; };
 
 /** Code from a file is one thing in a 64 KB, or the program's own code is; never both. */
 const filed = (at, len, what) => { const { i32 } = views(), F = FILED >>> 2; if (what) i32.fill(mark(what), F + (at >>> 16), F + Math.ceil((at + len) / 65536)); else i32.fill(0, F + Math.ceil(at / 65536), F + ((at + len) >>> 16)); };
+/** A Go program has a table of its own kind, in a section with a name: where, and 1 more to say so. */
+function golang(b, d, q) {
+  const at = q(40), n = d.getUint16(60, true), names = at + d.getUint16(62, true) * 64; if (!n || at + n * 64 > b.length) return null;
+  for (let k = 0; k < n; k++) { const s = at + k * 64, x = q(names + 24) + d.getUint32(s, true); let e = x; while (b[e]) e++; if (Buffer.from(b.slice(x, e)).toString().endsWith(".gopclntab")) return q(s + 16) + 1; }
+  return null;
+}
 /** Code of the file `b`, from `off` on, is now at `at`: where is its table of functions? */
 function tabled(b, off, at, len) {
   if (b.length < 64 || b[0] !== 127 || b[1] !== 69) return;
@@ -72,6 +104,7 @@ function tabled(b, off, at, len) {
     if (type === 1 && off >= from && off < from + q(p + 32)) base = at - off + from - q(p + 16);
     if (type === 0x6474e550) head = q(p + 16);
   }
+  if (head === null) head = golang(b, d, q);
   if (base === null || head === null) return;
   // In place of what was there before
   let n = 0;
@@ -83,7 +116,17 @@ function tabled(b, off, at, len) {
 // ---- names ----
 
 const text = (at) => { const { u8 } = views(); const e = u8.indexOf(0, at); return Buffer.from(u8.slice(at, e)).toString(); };
-const vfs = files(root);
+/** A piece of an unpacked layer, and a file of a folder's by its hash: a page has its own ways (node.mjs). */
+const layers = new Map(), part = fs.part ?? ((file, at, len) => { let h = layers.get(file); if (h === undefined) layers.set(file, h = fs.openSync(file)); const b = new Uint8Array(len); for (let n = 0; n < len;) { const k = fs.readSync(h, b, n, len - n, at + n); if (!k) throw new Fail("EIO"); n += k; } return b; });
+const vfs = files(root, {
+  from: image && reader(image.tree, (n) => n.b ? part(image.layers[n.b[0]], n.b[1], n.s) : fs.whole(image.at + n.h, n.s)),
+  owner: [UID, UID], asks: () => ({ ids: P ? [P.ids[1], P.ids[4]] : [UID, UID], may: allowed }),
+});
+/** Whether who asks may: 4 read, 2 write, 1 go through or run. Root may, but for running what nobody may. */
+function allowed(n, bits) {
+  if (!P) return true; const [, u, , , g] = P.ids; if (!u) return !(bits & 1) || n.isDir || !!(n.mode & 0o111);
+  return ((n.uid === u ? n.mode >> 6 : n.gid === g || P.groups.includes(n.gid) ? n.mode >> 3 : n.mode) & bits) === bits;
+}
 const full = (dir, p) => p.startsWith("/") ? p : `${dir === -100 ? P.cwd : fd(dir).name}/${p}`;
 const name = (dir, at) => { const p = text(at); if (!p) throw new Fail("ENOENT"); return p === "/proc/self/exe" ? M.exe : full(dir | 0, p); };
 const find = (dir, at, follow = true) => vfs.get(name(dir, at), follow);
@@ -98,7 +141,8 @@ class Outer {
   read(b) { return fs.readSync(this.h, b, 0, b.length, null); }
   write(b) { let n = 0; while (n < b.length) try { n += fs.writeSync(this.h, b, n); } catch (e) { if (e.code !== "EAGAIN") throw e; } return n; }
   poll() { return IN | OUT; }
-  stat() { return fs.fstatSync(this.h, { bigint: true }); }
+  /** A socket of this machine's is a pipe to it: it could ask it for nothing. */
+  stat() { const s = fs.fstatSync(this.h, { bigint: true }); if ((Number(s.mode) & 0o170000) === 0o140000) s.mode = 0o010600n; return s; }
   close() {}
 }
 /** One number for the terminal: they all have the same one. */
@@ -151,7 +195,7 @@ class File {
   }
   poll() { return IN | OUT; }
   stat() { return this.node; }
-  close() {}
+  close() { if (this.node.flocks?.delete(this)) changed = true; }
 }
 const random = (b) => { for (let k = 0; k < b.length; k += 65536) b.set(crypto.randomBytes(Math.min(65536, b.length - k)), k); };
 const made = (mode, size = 0) => ({ dev: 9, ino: 1, nlink: 1, mode, uid: UID, gid: UID, rdev: 0, size, blksize: 4096, blocks: 0, atimeMs: 0, mtimeMs: 0, ctimeMs: 0, birthtimeMs: 0 });
@@ -221,20 +265,20 @@ class Epoll {
 const fd = (n) => { const f = P.fds[n]; if (!f) throw new Fail("EBADF"); return f; };
 const free = (from = 0) => { let n = from; while (P.fds[n]) n++; return n; };
 const add = (f, from = 0, cloexec = false) => { const n = free(from); P.fds[n] = f; if (cloexec) P.shut.add(n); else P.shut.delete(n); return n; };
-const close = (n) => { const f = fd(n); P.fds[n] = undefined; if (!--f.users) f.close(); };
+const close = (n) => { const f = fd(n); P.fds[n] = undefined; unlock(P, f.node); if (!--f.users) f.close(); };
 
 const kinds = (s) => s;
 function stat(at, s) {
   const { dv, u8 } = views(); u8.fill(0, at, at + 144);
   const q = (o, x) => dv.setBigUint64(at + o, BigInt(typeof x === "bigint" ? x : Math.trunc(x)), true), d = (o, x) => dv.setUint32(at + o, Number(x), true);
-  q(0, s.dev); q(8, s.ino); q(16, s.nlink); d(24, s.mode); d(28, UID); d(32, UID); q(40, s.rdev); q(48, s.size); q(56, s.blksize); q(64, s.blocks);
+  q(0, s.dev); q(8, s.ino); q(16, s.nlink); d(24, s.mode); d(28, s.uid ?? UID); d(32, s.gid ?? UID); q(40, s.rdev); q(48, s.size); q(56, s.blksize); q(64, s.blocks);
   for (const [o, name] of [[72, "atime"], [88, "mtime"], [104, "ctime"]]) { const ns = s[`${name}Ns`] ?? 0n; q(o, ns / 1000000000n); q(o + 8, ns % 1000000000n); }
   return 0;
 }
 function statx(at, s) {
   const { dv, u8 } = views(); u8.fill(0, at, at + 256);
   const q = (o, x) => dv.setBigUint64(at + o, BigInt(x), true), d = (o, x) => dv.setUint32(at + o, Number(x), true);
-  d(0, 0xfff); d(4, s.blksize); d(16, s.nlink); d(20, UID); d(24, UID); dv.setUint16(at + 28, Number(s.mode), true); q(32, s.ino); q(40, s.size); q(48, s.blocks);
+  d(0, 0xfff); d(4, s.blksize); d(16, s.nlink); d(20, s.uid ?? UID); d(24, s.gid ?? UID); dv.setUint16(at + 28, Number(s.mode), true); q(32, s.ino); q(40, s.size); q(48, s.blocks);
   for (const [o, name] of [[64, "atime"], [80, "birthtime"], [96, "ctime"], [112, "mtime"]]) { const ns = s[`${name}Ns`] ?? 0n; q(o, ns / 1000000000n); d(o + 8, ns % 1000000000n); }
   d(140, s.dev);
   return 0;
@@ -245,23 +289,81 @@ const vec = (at, n) => { const { dv } = views(); return Array.from({ length: n }
 const span = (at, n) => views().u8.subarray(at, at + n);
 const put = (at, n, s) => { const b = Buffer.from(s); const k = Math.min(b.length, n); views().u8.set(b.subarray(0, k), at); return k; };
 const block = (f, r) => { if (r === WAIT && f.flags & 0x800) throw new Fail("EAGAIN"); return r; };
-const chmod = (n, m) => { n.mode = n.mode & ~0o7777 | m & 0o7777; };
+/** Of a file, by process: who has which bytes. One that closes any of its numbers for it has none. */
+function locked(f, what, at) {
+  const { dv } = views(), all = f.node ? f.node.locks ??= [] : [], type = dv.getInt16(at, true), from = Number(dv.getBigInt64(at + 8, true)) + [0, f.pos, f.node?.len ?? 0][dv.getInt16(at + 2, true)], len = Number(dv.getBigInt64(at + 16, true)), to = len ? from + len : Infinity;
+  const on = (l) => l.from < to && from < l.to, other = type !== 2 && all.find((l) => l.p !== P && on(l) && (type === 1 || l.type === 1));
+  if (what === 5) { if (!other) dv.setInt16(at, 2, true); else { dv.setInt16(at, other.type, true); dv.setInt16(at + 2, 0, true); dv.setBigInt64(at + 8, BigInt(other.from), true); dv.setBigInt64(at + 16, other.to === Infinity ? 0n : BigInt(other.to - other.from), true); dv.setInt32(at + 24, other.p.pid, true); } return 0; }
+  if (other) { if (what === 6) throw new Fail("EAGAIN"); return WAIT; }
+  for (const l of all.splice(0)) { if (l.p !== P || !on(l)) { all.push(l); continue; } if (l.from < from) all.push({ ...l, to: from }); if (l.to > to) all.push({ ...l, from: to }); }
+  if (type !== 2) all.push({ p: P, type, from, to }); changed = true; return 0;
+}
+const unlock = (p, node) => { if (node?.locks?.length) { node.locks = node.locks.filter((l) => l.p !== p); changed = true; } };
+const chmod = (n, m) => { if (!n) throw new Fail("EINVAL"); if (P.ids[1] && n.uid !== P.ids[1]) throw new Fail("EPERM"); n.mode = n.mode & ~0o7777 | m & 0o7777; return 0; };
+const chown = (n, u, g) => {
+  if (!n) return 0; u |= 0; g |= 0; const [, e, , , eg] = P.ids;
+  if (e && (n.uid !== e || u !== -1 && u !== e || g !== -1 && g !== eg && !P.groups.includes(g))) throw new Fail("EPERM");
+  if (u !== -1) n.uid = u; if (g !== -1) n.gid = g; if (n.isFile && e) n.mode &= ~0o6000; return 0;
+};
+/** Its user's three from 0 on, or its group's from 3 on: -1 leaves one. Who is not root may only be who they were. */
+const become = (from, to) => { const was = P.ids.slice(from, from + 3); to = to.slice(0, 3).map((x) => x | 0); if (P.ids[1] && to.some((x) => x !== -1 && !was.includes(x))) throw new Fail("EPERM"); to.forEach((x, k) => { if (x !== -1) P.ids[from + k] = x; }); return 0; };
 const many = (f, at, n, what, pos) => { let s = 0; for (const [a, l] of vec(at, n)) { if (!l) continue; const r = f[what](span(a, l), pos === undefined ? undefined : pos + s); if (r === WAIT) return s || block(f, WAIT); s += r; if (r < l) break; } return s; };
-const open = (dir, p, flags, mode) => {
+/** A pipe with a name: whoever opens one end waits for the other. */
+function fifo(node, flags, c) {
+  const how = flags & 3, s = node.pipe ??= stream();
+  if (!c.fifo) { if (how === 1 && flags & 0x800 && !s.readers) throw new Fail("ENXIO"); c.fifo = new Pipe(how === 1 ? null : s, how ? s : null, flags); c.fifo.kind = "fifo"; c.seen = [s.opened ?? 0]; s.opened = (s.opened ?? 0) + 1; changed = true; }
+  if (how === 2 || flags & 0x800 || (how ? s.readers : s.writers) || s.opened > c.seen[0] + 1) return add(c.fifo, 0, !!(flags & 0x80000));
+  return WAIT;
+}
+const open = (dir, p, flags, mode, _5, _6, c) => {
+  if (c?.fifo) return fifo(c.node, flags, c);
   const name = full(dir | 0, text(p));
   if (name === "/proc/self/exe") return add(new File(vfs.get(M.exe), M.exe, flags), 0, !!(flags & 0x80000));
-  if (name.startsWith("/proc/")) { const v = proc(name); if (v === null) throw new Fail("ENOENT"); const f = new Pipe(stream(), null); f.r.parts.push(Buffer.from(v)); f.r.size = v.length; return add(f); }
   if (!text(p)) throw new Fail("ENOENT");
+  // One of its own by number: what is open there, again. Links to it are followed first: a log may be one
+  let own = name; for (let k = 0; k < 9 && !OWN.test(own); k++) { let n; try { n = vfs.get(own, false); } catch { break; } if (!n.isLink) break; const to = n.to.toString(); own = to.startsWith("/") ? to : `${own.slice(0, own.lastIndexOf("/"))}/${to}`; }
+  const which = OWN.exec(own);
+  if (which) { const f = (which[1] === "self" || !which[1] ? P : whose(+which[1])).fds[+which[2]]; if (!f) throw new Fail("ENOENT"); if (f.kind === "file" || f.kind === "dir") return add(new File(f.node, f.name, flags & ~0x40), 0, !!(flags & 0x80000)); f.users++; return add(f, 0, !!(flags & 0x80000)); }
   const { node, path } = vfs.open(name, flags, mode & ~(P.umask ?? 0o22));
+  if ((node.mode & 0o170000) === 0o010000) { c.node = node; return fifo(node, flags, c); }
+  if ((node.mode & 0o170000) === 0o140000) throw new Fail("ENXIO");
   if (node.special === "tty") { if (!tty) throw new Fail("ENXIO"); return add(new Screen("/dev/pts/0", flags), 0, !!(flags & 0x80000)); }
   return add(new File(node, path, flags), 0, !!(flags & 0x80000));
 };
+const OWN = /^\/(?:proc\/(self|\d+)|dev)\/fd\/(\d+)$/;
+const names = (o) => new Map(Object.entries(o).map(([k, v]) => [k, typeof v === "function" ? v : () => live.file(() => v)])), said = (make) => () => live.file(make);
+/** A process as /proc has it. */
+function told(p) {
+  const exe = p.m?.exe ?? "", comm = (exe.split("/").pop() || "x").slice(0, 15), state = () => p.status !== null ? "Z" : p.stopped ? "T" : threads.some((t) => t?.p === p && !waiting.has(t.n)) ? "R" : "S", parent = () => p.parent?.pid ?? 0;
+  const size = () => { let n = 0; for (const x of p.m?.used ?? []) n += x; return n * 16; }; // pages
+  const stat = () => { const s = size(); return `${p.pid} (${comm}) ${state()} ${parent()} ${p.group} ${p.session} ${tty ? 0x8800 : 0} ${tty ? tty.group : -1} 0 0 0 0 0 0 0 0 0 20 0 ${p.count ?? 1} 0 ${Math.round((p.since - BORN) / 10)} ${s * 4096} ${s} 4294967295 ${"0 ".repeat(26)}0\n`; };
+  const all = {
+    stat: said(stat), comm: `${comm}\n`, cmdline: p.args.map((a) => a + "\0").join(""), environ: p.vars.map((a) => a + "\0").join(""), statm: said(() => `${size()} ${size()} 0 0 0 ${size()} 0\n`),
+    status: said(() => `Name:\t${comm}\nUmask:\t${(p.umask ?? 0o22).toString(8).padStart(4, "0")}\nState:\t${{ R: "R (running)", S: "S (sleeping)", T: "T (stopped)", Z: "Z (zombie)" }[state()]}\nTgid:\t${p.pid}\nPid:\t${p.pid}\nPPid:\t${parent()}\nTracerPid:\t0\nUid:\t${[...p.ids.slice(0, 3), p.ids[1]].join("\t")}\nGid:\t${[...p.ids.slice(3), p.ids[4]].join("\t")}\nFDSize:\t64\nGroups:\t${p.groups.join(" ")} \nVmPeak:\t${size() * 4} kB\nVmSize:\t${size() * 4} kB\nVmRSS:\t${size() * 4} kB\nThreads:\t${p.count ?? 1}\nSigPnd:\t0000000000000000\nSigBlk:\t0000000000000000\nSigIgn:\t0000000000000000\nSigCgt:\t0000000000000000\nCapEff:\t${p.ids[1] ? "0000000000000000" : "00000000a80425fb"}\nCpus_allowed:\t${((1 << CPUS) - 1).toString(16)}\nCpus_allowed_list:\t0-${CPUS - 1}\n`),
+    maps: said(() => proc("/proc/self/maps")), cgroup: "0::/\n", mounts: MOUNTS, mountinfo: "1 0 0:1 / / rw - overlay overlay rw\n", limits: "Limit                     Soft Limit           Hard Limit           Units     \nMax open files            4096                 4096                 files     \n", oom_score_adj: "0\n", loginuid: "4294967295",
+    cwd: () => live.link(p.cwd), root: () => live.link("/"),
+    fd: () => live.dir(() => new Map(p.fds.map((f, n) => f && [`${n}`, () => live.link(f.name ?? "pipe:[1]")]).filter(Boolean))),
+    task: () => live.dir(() => new Map(threads.filter((t) => t?.p === p).map((t) => [`${t.tid}`, () => live.dir(() => names({ stat: said(stat), comm: `${comm}\n` }))]))),
+  };
+  if (exe) all.exe = () => live.link(exe);
+  return live.dir(() => names(all));
+}
+const BORN = Date.now(), MOUNTS = "overlay / overlay rw,relatime 0 0\nproc /proc proc rw 0 0\ndevtmpfs /dev tmpfs rw 0 0\n";
+if (root) vfs.get("/").put("proc", live.dir(() => {
+  const out = names({
+    self: () => live.link(`${P.pid}`), "thread-self": () => live.link(`${P.pid}/task/${P.pid}`), mounts: () => live.link("self/mounts"), version: "Linux version 6.1.0 (pad) #1 SMP\n", filesystems: "nodev\tproc\n\toverlay\n", swaps: "Filename\tType\tSize\tUsed\tPriority\n", cmdline: "\n",
+    uptime: said(() => { const s = ((Date.now() - BORN) / 1000).toFixed(2); return `${s} ${s}\n`; }), loadavg: said(() => `0.00 0.00 0.00 1/${processes.size} ${last}\n`), stat: said(() => proc("/proc/stat")), meminfo: said(() => proc("/proc/meminfo")), cpuinfo: said(() => proc("/proc/cpuinfo")), vmstat: "pgpgin 0\npgpgout 0\npswpin 0\npswpout 0\n",
+    sys: () => live.dir(() => names({ kernel: () => live.dir(() => names({ hostname: `${HOST}\n`, osrelease: "6.1.0\n", ostype: "Linux\n", pid_max: "32768\n", "threads-max": "500\n", ngroups_max: "65536\n", cap_last_cap: "40\n", random: () => live.dir(() => names({ uuid: said(() => { const h = Buffer.from(crypto.randomBytes(16)).toString("hex"); return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20)}\n`; }), boot_id: "6d0c9f0e-1f6b-4a57-9d3c-2f8f6b1d7c11\n", entropy_avail: "256\n" })) })), vm: () => live.dir(() => names({ overcommit_memory: "1\n", max_map_count: "262144\n" })), net: () => live.dir(() => names({ core: () => live.dir(() => names({ somaxconn: "4096\n" })) })), fs: () => live.dir(() => names({ "file-max": "65536\n", "nr_open": "65536\n" })) })),
+  });
+  for (const p of processes.values()) out.set(`${p.pid}`, () => told(p));
+  return out;
+}));
 function proc(name) {
   switch (name) {
     case "/proc/self/maps": return `${M.low.toString(16).padStart(8, "0")}-${TOP.toString(16)} rw-p 00000000 00:00 0\n${(TOP).toString(16)}-${(TOP + STACK_SIZE).toString(16)} rw-p 00000000 00:00 0 [stack]\n`;
-    case "/proc/meminfo": return "MemTotal:        4194304 kB\nMemFree:         3145728 kB\nMemAvailable:    3145728 kB\n";
+    case "/proc/meminfo": return "MemTotal:        4194304 kB\nMemFree:         3145728 kB\nMemAvailable:    3145728 kB\nBuffers:               0 kB\nCached:                0 kB\nSwapCached:            0 kB\nActive:                0 kB\nInactive:              0 kB\nSwapTotal:             0 kB\nSwapFree:              0 kB\nShmem:                 0 kB\nSlab:                  0 kB\nSReclaimable:          0 kB\n";
     case "/proc/cpuinfo": return Array.from({ length: CPUS }, (_, k) => `processor\t: ${k}\nmodel name\t: x86\ncpu MHz\t\t: 1000\n\n`).join("");
-    case "/proc/stat": return "cpu  0 0 0 0 0 0 0 0 0 0\n" + Array.from({ length: CPUS }, (_, k) => `cpu${k} 0 0 0 0 0 0 0 0 0 0\n`).join("");
+    case "/proc/stat": return [CPUS, ...Array(CPUS).fill(1)].map((n, k) => { const t = Math.round((Date.now() - BORN) / 10) + 1, busy = Math.min(Math.round(performance.now() / 10), t); return `cpu${k ? k - 1 : " "} ${busy} 0 0 ${t * n - busy} 0 0 0 0 0 0\n`; }).join("") + `intr 0\nctxt 0\nbtime ${Math.round(BORN / 1000)}\nprocesses ${last}\nprocs_running 1\nprocs_blocked 0\n`;
     case "/proc/self/stat": return `1 (x) R 0 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 0 4000000000 10000 ${"0 ".repeat(28)}\n`;
   }
   return null;
@@ -273,7 +375,7 @@ let segment = 0; const segments = new Map();
 const calls = {
   0: (n, at, len, _4, _5, _6, c) => { const f = fd(n); return block(f, f.read(span(at, len), undefined, c)); },
   1: (n, at, len) => { const f = fd(n); return block(f, f.write(span(at, len))); },
-  2: (p, f, m) => open(-100, p, f, m),
+  2: (p, f, m, _4, _5, _6, c) => open(-100, p, f, m, 0, 0, c), 133: (p, m) => calls[259](-100, p, m), 259: (d, p, m) => { const k = m & 0o170000; if (k && k !== 0o100000 && k !== 0o010000) throw new Fail("EPERM"); vfs.make(name(d, p), (k || 0o100000) | m & 0o7777 & ~(P.umask ?? 0o22)); return 0; },
   3: (n) => { close(n); return 0; },
   4: (p, at) => stat(at, look(full(-100, text(p)), true)), 6: (p, at) => stat(at, look(full(-100, text(p)), false)), 5: (n, at) => stat(at, fd(n).stat()),
   7: (at, n, ms, _4, _5, _6, c) => {
@@ -285,35 +387,41 @@ const calls = {
   9: (at, len, prot, flags, n, off) => {
     len = up(len); if (!len) throw new Fail("EINVAL");
     if (!(flags & 0x10)) at = room(len); else if (at < 0x400000 || at + len > TOP + STACK_SIZE) throw new Fail("ENOMEM");
-    take(at, len); clear(at, len);
+    unmap(at, len); take(at, len); clear(at, len);
     filed(at, len, !(flags & 0x20) && prot & 4 ? `${fd(n).node.special ?? fd(n).node.tag}@${off - at}` : null);
     if (!(flags & 0x20)) { const f = fd(n); touch(at, len); const { u8 } = views(); if (f.kind === "file") { f.read(u8.subarray(at, at + len), off); if (prot & 4 && !f.node.special) tabled(f.node.bytes.subarray(0, f.node.len), off, at, len); } }
     else if (prot & 2) touch(at, len);
+    if (flags & 1 && !(flags & 0x20) && fd(n).kind === "file" && fd(n).flags & 2) M.shared.push({ at, len, node: fd(n).node, off });
     return at;
   },
   10: (at, len, prot) => { if (prot & 2) touch(at, up(len)); return 0; },
-  11: (at, len) => { drop(at, up(len)); return 0; },
+  11: (at, len) => { unmap(at, up(len)); drop(at, up(len)); return 0; }, 26: (at, len) => { for (const s of M.shared) if (s.at < at + len && at < s.at + s.len) keep(s); return 0; },
   12: (at) => { if (at >= M.least && at < M.least + HEAP) { if (at < M.brk) { views().u8.fill(0, at, M.brk); } M.brk = at; } return M.brk; },
-  16: (n, what, at) => { const f = fd(n); if (what === 0x5421) { f.flags = views().u32[at >>> 2] ? f.flags | 0x800 : f.flags & ~0x800; return 0; } if (what === 0x5451) { P.shut.add(n); return 0; } if (what === 0x5450) { P.shut.delete(n); return 0; } if (f.ioctl) return f.ioctl(what, at); if (what === 0x541b && f.r) { views().i32[at >>> 2] = f.r.size; return 0; } throw new Fail("ENOTTY"); },
+  16: (n, what, at) => { const f = fd(n); if (what === 0x5421) { f.flags = views().u32[at >>> 2] ? f.flags | 0x800 : f.flags & ~0x800; return 0; } if (what === 0x5452) return 0; if (what === 0x5451) { P.shut.add(n); return 0; } if (what === 0x5450) { P.shut.delete(n); return 0; } if (f.ioctl) return f.ioctl(what, at); if (what === 0x541b && f.r) { views().i32[at >>> 2] = f.r.size; return 0; } throw new Fail("ENOTTY"); },
+  327: (n, at, k, off, _5, flags) => (off === 0xffffffff ? calls[19](n, at, k) : calls[295](n, at, k, off)), 328: (n, at, k, off) => (off === 0xffffffff ? calls[20](n, at, k) : calls[296](n, at, k, off)),
   17: (n, at, len, off) => fd(n).read(span(at, len), off), 18: (n, at, len, off) => fd(n).write(span(at, len), off),
   19: (n, at, k) => many(fd(n), at, k, "read"), 20: (n, at, k) => many(fd(n), at, k, "write"), 295: (n, at, k, off) => many(fd(n), at, k, "read", off), 296: (n, at, k, off) => many(fd(n), at, k, "write", off),
-  21: (p) => calls[269](-100, p), 269: (dir, p, mode) => { find(dir, p); return 0; }, 439: (dir, p, mode) => calls[269](dir, p, mode),
+  21: (p, mode) => calls[269](-100, p, mode), 269: (dir, p, mode) => { if (!allowed(find(dir, p), mode & 7)) throw new Fail("EACCES"); return 0; }, 439: (dir, p, mode) => calls[269](dir, p, mode),
   22: (at) => calls[293](at, 0), 293: (at, flags) => { const s = stream(), { i32 } = views(), x = !!(flags & 0x80000); i32[at >>> 2] = add(new Pipe(s, null, flags), 0, x); i32[(at >>> 2) + 1] = add(new Pipe(null, s, flags | 1), 0, x); return 0; },
-  53: (a, type, c, at) => { const x = stream(), y = stream(), { i32 } = views(), k = !!(type & 0x80000); type = type & 0x800 | 2; i32[at >>> 2] = add(new Pipe(x, y, type), 0, k); i32[(at >>> 2) + 1] = add(new Pipe(y, x, type), 0, k); return 0; },
   25: (at, old, len, flags) => { old = up(old); len = up(len); if (len <= old) { drop(at + len, old - len); return at; } if (!(flags & 1)) throw new Fail("ENOMEM"); const to = room(len); take(to, len); clear(to, len); touch(to, len); views().u8.copyWithin(to, at, at + old); drop(at, old); return to; },
   28: (at, len, what) => { if (what === 4) clear(at, up(len)), touch(at, up(len)); return 0; },
   32: (n) => { const f = fd(n); f.users++; return add(f); }, 33: (n, to) => n === to ? (fd(n), to) : calls[292](n, to, 0),
   292: (n, to, flags) => { const f = fd(n); f.users++; if (P.fds[to]) close(to); P.fds[to] = f; if (flags & 0x80000) P.shut.add(to); else P.shut.delete(to); return to; },
-  39: () => P.pid, 110: () => P.parent?.pid ?? 1, 102: () => UID, 104: () => UID, 107: () => UID, 108: () => UID, 105: () => 0, 106: () => 0, 113: () => 0, 114: () => 0, 116: () => 0, 117: () => 0, 119: () => 0, 122: () => 0, 123: () => 0,
-  111: () => P.group, 121: (pid) => whose(pid).group, 109: (pid, to) => { const p = whose(pid); p.group = to || p.pid; return 0; }, 112: () => { P.group = P.pid; return P.pid; }, 124: (pid) => whose(pid).group,
+  39: () => P.pid, 110: () => P.parent?.pid ?? 1, 102: () => P.ids[0], 104: () => P.ids[3], 107: () => P.ids[1], 108: () => P.ids[4], 122: () => P.ids[1], 123: () => P.ids[4],
+  105: (u) => become(0, P.ids[1] ? [-1, u, -1] : [u, u, u]), 106: (g) => become(3, P.ids[1] ? [-1, g, -1] : [g, g, g]), 117: (...a) => become(0, a), 119: (...a) => become(3, a),
+  113: (r, e) => become(0, [r, e, r !== -1 || e !== -1 ? e === -1 ? P.ids[1] : e : -1]), 114: (r, e) => become(3, [r, e, r !== -1 || e !== -1 ? e === -1 ? P.ids[4] : e : -1]),
+  116: (n, at) => { if (P.ids[1]) throw new Fail("EPERM"); const { u32 } = views(); P.groups = Array.from({ length: n }, (_, k) => u32[(at >>> 2) + k]); return 0; },
+  115: (n, at) => { if (n && n < P.groups.length) throw new Fail("EINVAL"); if (n) P.groups.forEach((g, k) => { views().u32[(at >>> 2) + k] = g; }); return P.groups.length; },
+  111: () => P.group, 121: (pid) => whose(pid).group, 109: (pid, to) => { const p = whose(pid); p.group = to || p.pid; return 0; }, 112: () => { P.group = P.session = P.pid; return P.pid; }, 124: (pid) => whose(pid).session,
   95: (m) => { const was = P.umask ?? 0o22; P.umask = m & 0o777; return was; },
-  118: (a, b, c) => { const { u32 } = views(); for (const x of [a, b, c]) u32[x >>> 2] = UID; return 0; }, 120: (a, b, c) => calls[118](a, b, c), 115: () => 0,
+  118: (...a) => { a.slice(0, 3).forEach((x, k) => { views().u32[x >>> 2] = P.ids[k]; }); return 0; }, 120: (...a) => { a.slice(0, 3).forEach((x, k) => { views().u32[x >>> 2] = P.ids[3 + k]; }); return 0; },
   56: (flags, stack, ptid, child, tls, _6, c) => {
     if (c.child) return c.child.held ? WAIT : c.child.pid;
     if (flags & 0x10000) { const t = thread(P, M, c, flags & 0x80000 ? tls : 0, stack); P.count++; return begin1(t, flags, ptid, child); }
-    const p = new Process(P); p.fds = P.fds.slice(); for (const f of p.fds) if (f) f.users++;
+    // First what there may be none of: then there is no half a process
+    const m = flags & 0x100 ? M : copied(M, Number(c.q(4))), p = new Process(P); p.fds = P.fds.slice(); for (const f of p.fds) if (f) f.users++;
     p.shut = new Set(P.shut); p.cwd = P.cwd; p.umask = P.umask; p.handlers = new Map(P.handlers); P.children.add(p); processes.set(p.pid, p);
-    if (flags & 0x100) { p.m = M; M.users++; } else p.m = copied(M, Number(c.q(4)));
+    p.m = m; if (flags & 0x100) M.users++;
     const t = thread(p, p.m, c, flags & 0x80000 ? tls : 0, stack, p.pid); p.count = 1; t.mask = c.t.mask; t.alt = c.t.alt;
     begin1(t, flags, ptid, child);
     if (flags & 0x4000) { p.held = true; c.child = p; c.firm = true; return WAIT; }
@@ -360,7 +468,7 @@ const calls = {
   30: (id, at) => { const g = segments.get(id); if (!g) throw new Fail("EINVAL"); if (!at) at = room(g.len); take(at, g.len); clear(at, g.len); touch(at, g.len); g.users++; g.at = at; return at; },
   67: (at) => { for (const g of segments.values()) if (g.at === at) { drop(at, g.len); g.users--; return 0; } throw new Fail("EINVAL"); },
   31: (id, what, at) => { const g = segments.get(id); if (!g) throw new Fail("EINVAL"); if (what === 0) segments.delete(id); else if (what === 2) { const { u8, dv } = views(); u8.fill(0, at, at + 112); dv.setUint32(at + 48, g.len, true); dv.setUint32(at + 88, g.users, true); } return 0; },
-  62: (pid, sig) => { pid |= 0; const to = pid > 0 ? [processes.get(pid)] : [...processes.values()].filter((p) => p.status === null && (pid === -1 ? p.pid !== 100 : p.group === (pid ? -pid : P.group))); if (!to[0]) throw new Fail("ESRCH"); for (const p of to) if (p.status === null) send(p, sig); return P.status === null ? 0 : GONE; },
+  62: (pid, sig) => { pid |= 0; const to = pid > 0 ? [processes.get(pid)] : [...processes.values()].filter((p) => p.status === null && (pid === -1 ? p.pid !== first : p.group === (pid ? -pid : P.group))); if (!to[0]) throw new Fail("ESRCH"); for (const p of to) if (p.status === null) send(p, sig); return P.status === null ? 0 : GONE; },
   234: (g, id, sig) => { const t = threads.find((t) => t?.tid === id); if (!t) throw new Fail("ESRCH"); send(t.p, sig, t, -6); return P.status === null ? 0 : GONE; }, 200: (id, sig) => calls[234](0, id, sig),
   13: (n, act, old) => { const { u8 } = views(); if (old) { u8.fill(0, old, old + 32); const h = P.handlers.get(n); if (h) u8.set(h, old); } if (act) P.handlers.set(n, u8.slice(act, act + 32)); return 0; },
   14: (how, set, old, _4, _5, _6, c) => { const { dv } = views(), t = c.t, was = t.mask; if (set) { const m = dv.getBigUint64(set, true); t.mask = (how === 0 ? was | m : how === 1 ? was & ~m : m) & ~0x40100n; } if (old) dv.setBigUint64(old, was, true); return 0; },
@@ -369,9 +477,9 @@ const calls = {
   127: (at, _2, _3, _4, _5, _6, c) => { let m = 0n; for (const x of [...c.t.pending, ...P.pending]) m |= 1n << BigInt(x.sig - 1); views().dv.setBigUint64(at, m, true); return 0; },
   130: (at, _2, _3, _4, _5, _6, c) => { if (c.t.was === null) { c.t.was = c.t.mask; c.t.mask = views().dv.getBigUint64(at, true) & ~0x40100n; } return WAIT; },
   131: (ss, old, _3, _4, _5, _6, c) => { const { u8, i32 } = views(), was = c.t.alt; if (old) { u8.fill(0, old, old + 24); if (was) u8.set(was, old); else i32[(old >>> 2) + 2] = 2; } if (ss) c.t.alt = i32[(ss >>> 2) + 2] & 2 ? null : u8.slice(ss, ss + 24); return 0; },
-  63: (at) => { const { u8 } = views(); u8.fill(0, at, at + 390); ["Linux", "pad", "6.1.0", "#1 SMP", "x86_64"].forEach((s, k) => u8.set(Buffer.from(s), at + k * 65)); return 0; },
-  72: (n, what, arg) => { const f = fd(n); switch (what) { case 0: case 1030: f.users++; return add(f, arg, what === 1030); case 1: return P.shut.has(n) ? 1 : 0; case 2: if (arg & 1) P.shut.add(n); else P.shut.delete(n); return 0; case 3: return f.flags & ~0x80000 | (f.kind === "file" ? 0x8000 : 0); case 4: f.flags = f.flags & 3 | arg & ~3; return 0; case 5: case 6: case 7: return 0; } throw new Fail("EINVAL"); },
-  73: () => 0, 74: () => 0, 75: () => 0, 77: (n, len) => { fd(n).node.cut(len); return 0; }, 76: (p, len) => { find(-100, p).cut(len); return 0; }, 285: (n, mode, _3, _4, _5, _6, c) => { if (mode & ~1) throw new Fail("EOPNOTSUPP"); const f = fd(n).node, to = Number(c.q(2) + c.q(10)); if (!mode && f.size < to) f.cut(to); return 0; }, 277: () => 0, 221: () => 0,
+  63: (at) => { const { u8 } = views(); u8.fill(0, at, at + 390); ["Linux", HOST, "6.1.0", "#1 SMP", "x86_64"].forEach((s, k) => u8.set(Buffer.from(s), at + k * 65)); return 0; },
+  72: (n, what, arg) => { const f = fd(n); switch (what) { case 0: case 1030: f.users++; return add(f, arg, what === 1030); case 1: return P.shut.has(n) ? 1 : 0; case 2: if (arg & 1) P.shut.add(n); else P.shut.delete(n); return 0; case 3: return f.flags & ~0x80000 | (f.kind === "file" ? 0x8000 : 0); case 4: f.flags = f.flags & 3 | arg & ~3; return 0; case 5: case 6: case 7: return locked(f, what, arg); case 8: case 9: case 10: case 11: case 1032: return 0; case 1031: return 65536; } throw new Fail("EINVAL"); },
+  73: (n, how) => { const f = fd(n), all = f.node ? f.node.flocks ??= new Map() : new Map(), kind = how & 3; if (how & 8) { all.delete(f); changed = true; return 0; } for (const [g, k] of all) if (g !== f && (k === 2 || kind === 2)) { if (how & 4) throw new Fail("EAGAIN"); return WAIT; } all.set(f, kind); return 0; }, 74: () => 0, 75: () => 0, 77: (n, len) => { fd(n).node.cut(len); return 0; }, 76: (p, len) => { find(-100, p).cut(len); return 0; }, 285: (n, mode, _3, _4, _5, _6, c) => { if (mode & ~1) throw new Fail("EOPNOTSUPP"); const f = fd(n).node, to = Number(c.q(2) + c.q(10)); if (!mode && f.size < to) f.cut(to); return 0; }, 277: () => 0, 221: () => 0,
   217: (n, at, len) => {
     const f = fd(n), { dv, u8 } = views();
     f.dir ??= [".", ".."].map((name) => ({ name, t: 4 })).concat([...f.node.list.keys()].map((name) => { const n = f.node.get(name); return { name, t: n.isDir ? 4 : n.isLink ? 10 : n.isFile ? 8 : 2 }; }));
@@ -380,6 +488,7 @@ const calls = {
     return o;
   },
   79: (at, n) => { if (P.cwd.length + 1 > n) throw new Fail("ERANGE"); put(at, n, P.cwd + "\0"); return P.cwd.length + 1; },
+  81: (n) => { const f = fd(n); if (f.kind !== "dir") throw new Fail("ENOTDIR"); P.cwd = f.name; return 0; },
   80: (p) => { const w = vfs.walk(name(-100, p)); if (!w.node) throw new Fail("ENOENT"); if (!w.node.isDir) throw new Fail("ENOTDIR"); P.cwd = w.path; return 0; },
   82: (a, b) => calls[264](-100, a, -100, b), 264: (d, a, e, b) => { vfs.rename(name(d, a), name(e, b)); return 0; }, 316: (d, a, e, b, f) => { if (f) throw new Fail("EINVAL"); return calls[264](d, a, e, b); },
   83: (p, m) => calls[258](-100, p, m), 258: (d, p, m) => { vfs.mkdir(name(d, p), m & ~(P.umask ?? 0o22)); return 0; },
@@ -387,13 +496,13 @@ const calls = {
   86: (a, b) => calls[265](-100, a, -100, b, 0), 265: (d, a, e, b) => { vfs.link(name(d, a), name(e, b)); return 0; },
   88: (a, b) => calls[266](a, -100, b), 266: (a, d, b) => { vfs.symlink(text(a), name(d, b)); return 0; },
   89: (p, at, n) => calls[267](-100, p, at, n), 267: (d, p, at, n) => { const s = text(p); if (s === "/proc/self/exe") return put(at, n, M.exe); if (/^\/(proc\/self|dev)\/fd\//.test(s)) return put(at, n, fd(+s.slice(s.lastIndexOf("/") + 1)).name ?? "pipe:[1]"); return put(at, n, vfs.readlink(full(d | 0, s))); },
-  90: (p, m) => { const n = find(-100, p); n.mode = n.mode & ~0o7777 | m & 0o7777; return 0; }, 91: (n, m) => { chmod(fd(n).node, m); return 0; }, 268: (d, p, m) => { const n = find(d, p); n.mode = n.mode & ~0o7777 | m & 0o7777; return 0; }, 452: () => { throw new Fail("ENOSYS"); },
-  92: () => 0, 93: () => 0, 94: () => 0, 260: () => 0,
+  90: (p, m) => chmod(find(-100, p), m), 91: (n, m) => chmod(fd(n).node, m), 268: (d, p, m) => chmod(find(d, p), m), 452: () => { throw new Fail("ENOSYS"); },
+  92: (p, u, g) => chown(find(-100, p), u, g), 93: (n, u, g) => chown(fd(n).node, u, g), 94: (p, u, g) => chown(find(-100, p, false), u, g), 260: (d, p, u, g, f) => chown(!text(p) && f & 0x1000 ? fd(d).node : find(d, p, !(f & 0x100)), u, g),
   97: (what, at) => calls[302](0, what, 0, at), 160: () => 0,
   302: (pid, what, set, old) => { if (old) { const { dv } = views(), v = what === 3 ? BigInt(STACK_SIZE) : what === 7 ? 4096n : -1n; dv.setBigInt64(old, v, true); dv.setBigInt64(old + 8, v, true); } return 0; },
   98: (who, at) => { const u = process.cpuUsage(), { dv, u8 } = views(); u8.fill(0, at, at + 144); dv.setBigInt64(at, BigInt(Math.floor(u.user / 1e6)), true); dv.setBigInt64(at + 8, BigInt(u.user % 1e6), true); dv.setBigInt64(at + 32, 200000n, true); return 0; },
   99: (at) => { const { dv, u8 } = views(); u8.fill(0, at, at + 112); dv.setBigInt64(at, 1000n, true); dv.setBigInt64(at + 32, 4294967296n, true); dv.setBigInt64(at + 40, 3221225472n, true); dv.setUint32(at + 104, 1, true); return 0; },
-  125: () => 0, 126: () => 0, 157: (what) => { if (what === 15 || what === 38 || what === 4) return 0; throw new Fail("EINVAL"); }, 324: () => 0, 141: () => 0, 140: () => 20, 203: () => 0, 144: () => 0, 145: () => 0, 146: () => 0, 147: () => 0, 143: () => 0, 314: () => 0, 315: () => { throw new Fail("ENOSYS"); },
+  125: (head, at) => { const { u32 } = views(), v = u32[head >>> 2], n = v === 0x19980330 ? 1 : 2; if (![0x19980330, 0x20071026, 0x20080522].includes(v)) { u32[head >>> 2] = 0x20080522; if (at) throw new Fail("EINVAL"); return 0; } if (at) { u32.fill(0, at >>> 2, (at >>> 2) + n * 3); if (!P.ids[1]) u32[at >>> 2] = u32[(at >>> 2) + 1] = 0xa80425fb; } return 0; }, 126: () => 0, 157: (what, a) => { const { u32, u8 } = views(); switch (what) { case 1: P.grave = a; return 0; case 2: u32[a >>> 2] = P.grave ?? 0; return 0; case 3: case 7: return what === 3 ? 1 : 0; case 4: case 8: case 15: case 24: case 28: case 35: case 36: case 38: case 47: case 59: return 0; case 16: u8.fill(0, a, a + 16); put(a, 15, (M.exe.split("/").pop() ?? "").slice(0, 15)); return 0; case 23: return a <= 40 ? 1 : (() => { throw new Fail("EINVAL"); })(); case 27: case 39: return 0; } throw new Fail("EINVAL"); }, 324: () => 0, 141: () => 0, 140: () => 20, 203: () => 0, 144: () => 0, 145: () => 0, 146: () => 0, 147: () => 0, 143: () => 0, 314: () => 0, 315: () => { throw new Fail("ENOSYS"); },
   158: (what, at, _3, _4, _5, _6, c) => { const { u32 } = views(); if (what === 0x1002) u32[(c.s + FS) >>> 2] = at; else if (what === 0x1001) u32[(c.s + GS) >>> 2] = at; else throw new Fail("EINVAL"); return 0; },
   204: (pid, n, at) => { views().u8.fill(0, at, at + Math.min(n, 128)); views().u8[at] = (1 << CPUS) - 1; return 8; },
   213: () => add(new Epoll()), 291: (f) => add(new Epoll(), 0, !!(f & 0x80000)),
@@ -411,14 +520,23 @@ const calls = {
   283: (id, flags) => add(new Timer(flags), 0, !!(flags & 0x80000)), 286: (n, flags, at) => { const { dv } = views(), ms = (o) => Number(dv.getBigInt64(at + o, true)) * 1000 + Number(dv.getBigInt64(at + o + 8, true)) / 1e6, f = fd(n); f.every = ms(0); const t = ms(16); f.at = t ? (flags & 1 ? t - Number(process.hrtime.bigint()) / 1e6 : t) + performance.now() : Infinity; f.turns++; changed = true; return 0; },
   289: (n, at, _3, flags) => { const mask = views().dv.getBigUint64(at, true); if ((n | 0) === -1) return add(new Signals(mask, flags), 0, !!(flags & 0x80000)); fd(n).mask = mask; return n; }, 282: (n, at) => calls[289](n, at, 8, 0),
   37: (sec) => { const a = alarms.get(P), left = a ? Math.ceil((a.at - performance.now()) / 1000) : 0; if (sec) alarms.set(P, { at: performance.now() + sec * 1000, every: 0 }); else alarms.delete(P); return left; },
+  222: (clock, at, out, _4, _5, _6, c) => {
+    const { dv } = views(), how = at ? dv.getInt32(at + 12, true) : 0, id = P.timers = (P.timers ?? 0) + 1, t = how === 4 ? threads.find((t) => t?.tid === dv.getInt32(at + 16, true)) : null; if (how === 4 && !t) throw new Fail("EINVAL");
+    alarms.set(`${P.pid}/${id}`, { p: P, id, t, sig: how === 1 ? 0 : at ? dv.getInt32(at + 8, true) : 14, value: at ? dv.getBigUint64(at, true) : BigInt(id), at: Infinity, every: 0, clock }); dv.setInt32(out, id, true); return 0;
+  },
+  223: (id, flags, at, old) => { const a = alarms.get(`${P.pid}/${id}`), { dv } = views(); if (!a) throw new Fail("EINVAL"); if (old) calls[224](id, old); const ms = (o) => Number(dv.getBigInt64(at + o, true)) * 1000 + Number(dv.getBigInt64(at + o + 8, true)) / 1e6, t = ms(16); a.every = ms(0); a.at = !t ? Infinity : flags & 1 ? performance.now() + t - (a.clock === 0 ? Date.now() : Number(process.hrtime.bigint()) / 1e6) : performance.now() + t; return 0; },
+  224: (id, at) => { const a = alarms.get(`${P.pid}/${id}`), { dv } = views(); if (!a) throw new Fail("EINVAL"); const tell = (o, ms) => { dv.setBigInt64(at + o, BigInt(Math.floor(ms / 1000)), true); dv.setBigInt64(at + o + 8, BigInt(Math.round(ms % 1000 * 1e6)), true); }; tell(0, a.every); tell(16, a.at === Infinity ? 0 : Math.max(0.000001, a.at - performance.now())); return 0; },
+  225: () => 0, 226: (id) => { if (!alarms.delete(`${P.pid}/${id}`)) throw new Fail("EINVAL"); return 0; },
+  309: (cpu, node) => { const { u32 } = views(); if (cpu) u32[cpu >>> 2] = 0; if (node) u32[node >>> 2] = 0; return 0; },
   36: (what, at) => { if (what) throw new Fail("EINVAL"); const { dv } = views(), a = alarms.get(P), tell = (o, ms) => { const us = Math.max(0, Math.round(ms * 1000)); dv.setBigInt64(at + o, BigInt(Math.floor(us / 1e6)), true); dv.setBigInt64(at + o + 8, BigInt(us % 1e6), true); }; tell(0, a?.every ?? 0); tell(16, a ? a.at - performance.now() : 0); return 0; },
   38: (what, at, old) => { if (what) throw new Fail("EINVAL"); if (old) calls[36](what, old); const { dv } = views(), ms = (o) => Number(dv.getBigInt64(at + o, true)) * 1000 + Number(dv.getBigInt64(at + o + 8, true)) / 1000, t = ms(16); if (t) alarms.set(P, { at: performance.now() + t, every: ms(0) }); else alarms.delete(P); return 0; },
   284: (n) => add(new Event(n, 0)), 290: (n, flags) => add(new Event(n, flags), 0, !!(flags & 0x80000)),
   435: () => { throw new Fail("ENOSYS"); }, 425: () => { throw new Fail("ENOSYS"); }, 334: () => { throw new Fail("ENOSYS"); }, 330: () => { throw new Fail("ENOSYS"); }, 436: (a, b) => { for (let k = a; k <= Math.min(b, P.fds.length - 1); k++) if (P.fds[k]) close(k); return 0; },
-  48: (n, how) => { const f = fd(n); if (!f.shut) throw new Fail("ENOTTY"); f.shut(how); return 0; },
-  51: () => { throw new Fail("EBADF"); }, 52: () => { throw new Fail("ENOTTY"); }, 54: () => { throw new Fail("ENOTTY"); }, 55: () => { throw new Fail("ENOTTY"); },
-  41: () => { throw new Fail("EACCES"); },
+  40: (to, from, at, len) => { const a = fd(from), b = fd(to), { dv } = views(); if (!a.node?.isFile) throw new Fail("EINVAL"); const pos = at ? Number(dv.getBigInt64(at, true)) : a.pos, x = new Uint8Array(Math.min(len, 65536)), n = a.read(x, pos); if (!n) return 0; const k = b.write(x.subarray(0, n)); if (k === WAIT) return block(b, WAIT); if (at) dv.setBigInt64(at, BigInt(pos + k), true); else a.pos = pos + k; return k; },
+  ...Object.fromEntries(Array.from({ length: 12 }, (_, k) => [188 + k, () => { throw new Fail("EOPNOTSUPP"); }])),
 };
+const sockets = net({ WAIT, Fail, Pipe, stream, made, change: () => { changed = true; }, fd, add, views, span, vec, until: (...a) => until(...a), block, vfs, named: (p) => full(-100, Buffer.from([...p].map((c) => c.charCodeAt(0))).toString()), who: () => [P.pid, P.ids[1], P.umask ?? 0o22, P.ids[4]] });
+Object.assign(calls, sockets.calls);
 /** Not yet: asked again when something changes, and by `ms` it is `over`. */
 function until(c, ms, end) { if (ms === 0) return end; if (ms > 0) { c.by ??= performance.now() + ms; if (performance.now() >= c.by) return end; } return WAIT; }
 
@@ -433,7 +551,7 @@ function answer(n, first) {
   let out; const t0 = performance.now(), said = trace && c.nr in NAMED ? text(c.a[NAMED[c.nr]]) : "";
   const f = calls[c.nr];
   if (!f) { if (!strange.has(c.nr)) { strange.add(c.nr); console.error(`-- call ${c.nr} is not known`); } out = -E.ENOSYS; }
-  else try { out = f(...c.a, c); } catch (e) { if (!e.code) { parentPort.postMessage({ say: `call ${c.nr}: ${e.stack}` }); parentPort.postMessage({ exit: 139 }); } out = -(E[e.code] ?? E.EINVAL); }
+  else try { out = f(...c.a, c); } catch (e) { if (!e.code) { parentPort.postMessage({ say: `call ${c.nr}: ${e.stack}` }); parentPort.postMessage({ exit: 139 }); } out = -(E[e.code] ?? E.EINVAL); if (e.code === "EPIPE" && !c.quiet) { send(P, 13, t); if (P.status !== null) out = GONE; } }
   const sp = spent[c.nr] ??= [0, 0]; sp[0] += performance.now() - t0; sp[1]++;
   if (out === WAIT) { if (c.firm || !due(t)) { waiting.set(n, c); return; } out = -E.EINTR; }
   waiting.delete(n);
@@ -461,12 +579,12 @@ function resume(p) { if (!p.stopped) return; p.stopped = 0; p.news = 18; p.pendi
 function heard1(p, code) { changed = true; const q = p.parent, h = q?.handlers.get(17); if (q && !(h && new DataView(h.buffer).getUint32(8, true) & 1)) send(q, 17, null, code); }
 /** The first that this thread is to have now. */
 const due = (t) => t.pending.length || t.p.pending.length ? t.pending.find((x) => !has(t.mask, x.sig)) ?? t.p.pending.find((x) => !has(t.mask, x.sig)) : undefined;
-function send(p, sig, t = null, code = 0) {
+function send(p, sig, t = null, code = 0, timer = null) {
   if (!sig) return;
   if (sig === 18) resume(p);
   const what = about(p, sig), all = threads.filter((x) => x?.p === p);
   if (what === "none" && !(t ? [t] : all).every((x) => has(x.mask, sig))) return;
-  const list = (t ?? p).pending; if (!list.some((x) => x.sig === sig)) list.push({ sig, code, pid: P?.pid ?? 0 });
+  const list = (t ?? p).pending; if (!list.some((x) => x.sig === sig)) list.push({ sig, code, timer, pid: P?.pid ?? 0 });
   t ??= all.find((x) => !has(x.mask, sig)); if (!t || has(t.mask, sig)) { changed = true; return; } // a Signals may be waited for
   if (what === "end") return end(p, sig);
   if (what === "stop") { (list === p.pending ? p : t).pending = list.filter((x) => x.sig !== sig); return halt(p, sig); }
@@ -484,6 +602,9 @@ function rouse(t) {
   }
 }
 /** Into its handler: what it was at goes on its stack, as Linux would have it there. */
+/** One it brought on itself, at `rip`: it cannot be put off. */
+function force(t, sig, rip) { const h = about(t.p, sig); if (typeof h === "string" || has(t.mask, sig)) return end(t.p, sig); t.pending.unshift({ sig, code: 128, pid: 0, timer: null }); into(t); }
+const flagsOf = (t) => { const { u32 } = t.m.views(), F = (t.s + 384) >>> 2; return [0, 2, 6, 7, 11, 10].reduce((f, b, k) => f | (u32[F + k] & 1) << b, 0x202); };
 function into(t, nr = -1) {
   const x = due(t); if (!x) return;
   for (const l of [t.pending, t.p.pending]) { const i = l.indexOf(x); if (i >= 0) l.splice(i, 1); }
@@ -500,9 +621,9 @@ function into(t, nr = -1) {
   dv.setBigUint64(sp, a.getBigUint64(16, true), true);
   if (t.alt) u8.set(t.alt, uc + 16); else dv.setUint32(uc + 24, 2, true);
   [8, 9, 10, 11, 12, 13, 14, 15, 7, 6, 5, 3, 2, 0, 1, 4].forEach((n, i) => dv.setBigInt64(mc + i * 8, r[g + n], true));
-  dv.setBigUint64(mc + 128, BigInt(ctl[k + RIP] >>> 0), true); dv.setUint32(mc + 136, 0x202, true); dv.setUint16(mc + 144, 0x33, true); dv.setBigUint64(mc + 184, BigInt(fp >>> 0), true);
+  dv.setBigUint64(mc + 128, BigInt(ctl[k + RIP] >>> 0), true); dv.setUint32(mc + 136, flagsOf(t), true); dv.setUint16(mc + 144, 0x33, true); dv.setBigUint64(mc + 184, BigInt(fp >>> 0), true);
   dv.setBigUint64(uc + 296, t.was ?? t.mask, true); t.was = null;
-  dv.setInt32(info, x.sig, true); dv.setInt32(info + 8, x.code, true); dv.setInt32(info + 16, x.pid, true);
+  dv.setInt32(info, x.sig, true); dv.setInt32(info + 8, x.code, true); dv.setInt32(info + 16, x.pid, true); if (x.timer) { dv.setInt32(info + 16, x.timer.id, true); dv.setBigUint64(info + 24, x.timer.value, true); }
   t.mask |= a.getBigUint64(24, true) | (flags & 0x40000000 ? 0n : 1n << BigInt(x.sig - 1)); t.mask &= ~0x40100n;
   if (flags & 0x80000000) t.p.handlers.delete(x.sig);
   r[g + 7] = BigInt(x.sig); r[g + 6] = BigInt(info); r[g + 2] = BigInt(uc); r[g] = 0n; r[g + 4] = BigInt(sp);
@@ -515,6 +636,7 @@ function back(c) {
   [8, 9, 10, 11, 12, 13, 14, 15, 7, 6, 5, 3, 2, 0, 1, 4].forEach((n, i) => { r[g + n] = dv.getBigInt64(mc + i * 8, true); });
   if (fp) { u8.copyWithin(t.s + 128, fp + 160, fp + 416); dv.setUint32(t.s + MXCSR, dv.getUint32(fp + 24, true), true); }
   t.mask = dv.getBigUint64(uc + 296, true) & ~0x40100n; ctl[c.k + RIP] = dv.getUint32(mc + 128, true);
+  { const f = dv.getUint32(mc + 136, true), { u32 } = views(), F = (t.s + 384) >>> 2; [0, 2, 6, 7, 11, 10].forEach((b, k) => { u32[F + k] = f >> b & 1; }); }
   ctl[c.k + SIGNAL] = 1; if (due(t)) { into(t); if (ctl[c.k + SIGNAL] === 2) ctl[c.k + SIGNAL] = 3; }
   if (t.p.status === null) done(c.k);
 }
@@ -571,15 +693,16 @@ function stop(list) {
   parentPort.postMessage({ stop: list.map((t) => t.n) });
 }
 function leave(p) {
-  const m = p.m; p.m = null; stop(threads.filter((t) => t?.p === p));
+  const m = p.m; if (m.users === 1) { const was = M; M = m; for (const s of m.shared) keep(s); M = was; } p.m = null; stop(threads.filter((t) => t?.p === p));
   if (p.held) { p.held = null; changed = true; }
   if (m.users === 1) bound.forEach((b, n) => { if (b?.m === m) { bound[n] = null; over1(n, m); } });
   m.leave();
 }
+const untimed = (p) => { alarms.delete(p); for (const [k, a] of alarms) if (a.p === p) alarms.delete(k); };
 function end(p, status) {
   if (p.status !== null) return;
-  p.status = status; leave(p); alarms.delete(p);
-  p.fds.forEach((f) => { if (f && !--f.users) f.close(); }); p.fds = [];
+  p.status = status; leave(p); untimed(p);
+  p.fds.forEach((f) => { if (f) unlock(p, f.node); if (f && !--f.users) f.close(); }); p.fds = [];
   for (const c of p.children) { c.parent = null; if (c.status !== null) processes.delete(c.pid); } p.children.clear();
   changed = true;
   if (p.pid === first) { for (const x of [...processes.values()]) if (x.status === null) end(x, 9); cost(); ending = true; parentPort.postMessage({ exit: status & 127 ? 128 + (status & 127) : status >> 8 }); return; }
@@ -616,10 +739,15 @@ function exec(path, said, args, vars) {
     w = vfs.walk(full(-100, x[1])); if (!w.node) throw new Fail("ENOENT");
   }
   const b = w.node.bytes; if (w.node.len < 64 || b[0] !== 127 || b[1] !== 69 || b[18] !== 62) throw new Fail("ENOEXEC");
-  const p = P; if (p.m) leave(p);
+  if (!allowed(w.node, 1)) throw new Fail("EACCES");
+  // Before anything of the old one is gone, so that it can still be told. One that is alone in its memory leaves
+  // that one to be used again, if there is no other
+  const p = P, alone = p.m?.users === 1; let got = null; try { got = Space.room(alone ? 0 : 40); } catch (e) { if (!alone) throw e; }
+  if (p.m) leave(p); for (const [k, a] of alarms) if (a.p === p) alarms.delete(k); p.args = args; p.vars = vars;
+  if (w.node.mode & 0o4000) p.ids[1] = w.node.uid; if (w.node.mode & 0o2000) p.ids[4] = w.node.gid; p.ids[2] = p.ids[1]; p.ids[5] = p.ids[4];
   for (const n of p.shut) if (p.fds[n]) close(n); p.shut.clear();
   for (const [sig, h] of p.handlers) if (h[0] !== 1 || new DataView(h.buffer).getUint32(0, true) !== 1) p.handlers.delete(sig);
-  M = p.m = new Space(w.path, w.node.tag); p.count = 1;
+  M = p.m = new Space(w.path, w.node.tag, got ?? Space.room(200)); p.count = 1;
   if (warming) { warming = false; parentPort.postMessage({ pool: M.id }); Atomics.wait(ctl, AGAIN, 0); ready = ctl[AGAIN]; ctl[AGAIN] = 0; parentPort.postMessage({ start: true }); }
   return enter(p, M, said, args, vars);
 }
@@ -632,7 +760,7 @@ function enter(p, m, said, args, vars) {
   const put = (s) => { const x = Buffer.from(s + "\0"); sp -= x.length; u8.set(x, sp); return sp; };
   const own = put(said), rnd = (sp -= 16, u8.set(crypto.randomBytes(16), sp), sp), platform = put("x86_64");
   const words = [args.length, ...args.map(put), 0, ...vars.map(put), 0];
-  words.push(...[[3, i.phdr], [4, 56], [5, i.n], [6, PAGE], [7, base], [8, 0], [9, i.entry], [11, 0], [12, 0], [13, 0], [14, 0], [15, platform], [16, 0x178bfbff], [17, 100], [23, 0], [25, rnd], [31, own], [0, 0]].flat());
+  words.push(...[[3, i.phdr], [4, 56], [5, i.n], [6, PAGE], [7, base], [8, 0], [9, i.entry], [11, p.ids[0]], [12, p.ids[1]], [13, p.ids[3]], [14, p.ids[4]], [15, platform], [16, 0x178bfbff], [17, 100], [23, 0], [25, rnd], [31, own], [0, 0]].flat());
   sp = Math.floor((sp - words.length * 8) / 16) * 16;
   words.forEach((w, k) => dv.setBigUint64(sp + k * 8, BigInt(w), true));
   if (ready) for (let n = 0; n < ready; n++) { ctl[chan(n) + USED] = 1; bound[n] = { m, i: n }; }
@@ -642,16 +770,29 @@ function enter(p, m, said, args, vars) {
   begin1(t, 0);
 }
 let ready = 0; // workers that wait in the memory about to be used
+/** Who `user[:group]` is by the image's own lists, as Docker has it: {ids, groups, home}. */
+function person(said) {
+  const rows = (p) => { try { return Buffer.from(vfs.get(p).bytes).toString().split("\n").map((l) => l.split(":")); } catch { return []; } };
+  const [u, g] = said.split(":"), all = rows("/etc/group"), who = rows("/etc/passwd").find((r) => r[0] === u) ?? rows("/etc/passwd").find((r) => r[2] === u), uid = who ? +who[2] : /^\d+$/.test(u) ? +u : null;
+  if (uid === null) throw new Error(`the image has no user ${u}`);
+  const group = g === undefined ? null : all.find((r) => r[0] === g || r[2] === g), gid = g === undefined ? +(who?.[3] ?? 0) : group ? +group[2] : /^\d+$/.test(g) ? +g : null; if (gid === null) throw new Error(`the image has no group ${g}`);
+  return { ids: [uid, uid, uid, gid, gid, gid], groups: g === undefined && who ? all.filter((r) => r[3]?.split(",").includes(who[0])).map((r) => +r[2]).filter((x, k, l) => l.indexOf(x) === k) : [], home: who?.[5] || "/" };
+}
 /** The program, or the same again: as in a page where it ran before, its files' code is there in
  *  one module, and workers wait for its threads. The main thread sees to those. */
 function start(warm) {
-  P = new Process(null); first = P.pid; processes.clear(); alarms.clear(); processes.set(first, P); P.cwd = begin; pokes.clear();
+  P = null; const who = workerData.user === undefined ? null : person(workerData.user); P = new Process(null); let vars = begun;
+  if (who) { P.ids = who.ids; P.groups = who.groups; if (!vars.some((x) => x.startsWith("HOME="))) vars = [...vars, `HOME=${who.home}`]; }
+  first = P.pid; processes.clear(); alarms.clear(); sockets.clear(); processes.set(first, P); P.cwd = begin; pokes.clear();
   if (tty) { tty.group = P.group; tty.flush(); }
   for (const n of [0, 1, 2]) P.fds[n] = tty ? new Screen("/dev/pts/0", 2) : new Outer(n, ["/dev/stdin", "/dev/stdout", "/dev/stderr"][n], n ? 1 : 0);
   let name = argv[0];
   if (!name.includes("/")) name = begun.find((x) => x.startsWith("PATH=")).slice(5).split(":").map((d) => `${d}/${name}`).find((p) => { try { return vfs.get(p); } catch { return false; } }) ?? name;
   warming = !!warm;
-  exec(full(-100, name), name, argv, begun);
+  // What Docker itself puts in
+  if (image?.layers) for (const [p, s] of [["/etc/hosts", `127.0.0.1\tlocalhost\n${ADDRESS.join(".")}\t${HOST}\n`], ["/etc/hostname", `${HOST}\n`], ["/etc/resolv.conf", "nameserver 127.0.0.11\noptions ndots:0\n"]]) try { vfs.open(p, 0x241, 0o644).node.write(Buffer.from(s), 0); } catch {}
+  if (who) { try { vfs.get(begin); } catch { let d = ""; for (const x of begin.split("/").filter(Boolean)) { d += `/${x}`; try { vfs.mkdir(d, 0o755); } catch {} } } }
+  exec(full(-100, name), name, argv, vars);
 }
 let warming = false;
 try { start(); } catch (e) { parentPort.postMessage({ say: `${argv[0]}: ${e.message}` }); parentPort.postMessage({ exit: 127 }); }
@@ -664,9 +805,10 @@ for (;;) {
     if (what && threads[n].p.stopped) continue;
     if (what === 1 && !waiting.has(n)) answer(n, true);
     // It has heard that there is a signal
+    if (what === 3) { const t = threads[n], rip = ctl[chan(n) + RIP] >>> 0, b = t.m.views().u8; P = t.p; M = t.m; force(t, b[rip] === 0xf4 ? 11 : b[rip - 1] === 0xcc ? 5 : 4, rip); if (threads[n] === t) done(chan(n)); }
     if (what === 2) { const t = threads[n]; P = t.p; M = t.m; pokes.delete(t); ctl[chan(n) + ALARM] = 0; into(t); if (threads[n] === t) done(chan(n)); }
   }
-  for (const [p, a] of alarms) if (a.at <= performance.now()) { if (a.every) a.at += a.every; else alarms.delete(p); send(p, 14, null, 128); }
+  for (const [p, a] of alarms) if (a.at <= performance.now()) { if (a.every) a.at += Math.max(1, Math.ceil((performance.now() - a.at) / a.every)) * a.every; else if (a.p) a.at = Infinity; else alarms.delete(p); if (!a.p) send(p, 14, null, 128); else if (a.sig) send(a.p, a.sig, a.t && threads[a.t.n] === a.t ? a.t : null, -2, a); }
   let by = Infinity;
   for (;;) {
     const again = changed; changed = false;

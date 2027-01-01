@@ -1,10 +1,12 @@
 // Runs an x86-64 Linux program under Node, translated: node run.mjs [-v] [-t] <program> [arguments]
 // ROOT: the folder that is / to it. GUEST: what is in its environment, NAME=value, a line each.
+// IMAGE: instead of that, an image from a registry, and then the arguments are its command, if any.
 // UID_: whose it is, and every file with it; root's without.
 // TTY=1: it has this terminal. RUNS: how often, from the second on with what the runs before had translated.
 import fs from "node:fs";
 import { Worker } from "node:worker_threads";
 import { host } from "./host.mjs";
+import { begins } from "./image.mjs";
 
 const argv = process.argv.slice(2), { env } = process;
 let loud = false, trace = false;
@@ -13,6 +15,7 @@ const here = (f) => new URL(f, import.meta.url), runs = +(env.RUNS ?? 1);
 let cpu = process.cpuUsage();
 const failed = (e) => { console.error(e); process.exit(139); };
 const tty = !!env.TTY && { rows: process.stdout.rows, cols: process.stdout.columns };
+const im = env.IMAGE ? await (await import("./registry.mjs")).image(env.IMAGE) : null, its = im && begins(im.config, argv);
 const h = host({
   spawn(file, heard, failed, workerData) {
     const w = new Worker(here(`${file}.mjs`), { workerData, resourceLimits: { stackSizeMb: 64 } }).on("error", failed).on("message", heard);
@@ -26,7 +29,8 @@ const h = host({
   clock: () => { const was = cpu; cpu = process.cpuUsage(); return `, ${JSON.stringify(process.cpuUsage(was))}`; },
 }, {
   argv, runs, tty, room: +(env.ROOM ?? 40 << 20), loud, trace, rest: +(env.REST ?? 0), more: +(env.MORE ?? 40), keep: env.KEEP, uid: +(env.UID_ ?? 0), root: env.ROOT ?? "", cwd: env.CWD ?? (env.ROOT ? "/root" : process.cwd()),
-  env: ["PATH=/opt/node/bin:/usr/bin:/bin", "HOME=/root", "LANG=C.UTF-8", ...(env.GUEST ?? "").split("\n").filter(Boolean)],
+  ...(im && { argv: its.argv, root: "/", cwd: env.CWD ?? its.cwd, user: env.USER_ ?? its.user, image: { tree: im.tree, layers: im.layers } }),
+  env: im ? [...its.env, "HOSTNAME=pad", ...(tty ? ["TERM=xterm-256color"] : []), ...(env.GUEST ?? "").split("\n").filter(Boolean)] : ["PATH=/opt/node/bin:/usr/bin:/bin", "HOME=/root", "LANG=C.UTF-8", ...(env.GUEST ?? "").split("\n").filter(Boolean)],
   translator: new WebAssembly.Module(fs.readFileSync(here("../target/wasm32-unknown-unknown/release/x86.wasm"))),
 });
 if (tty) {

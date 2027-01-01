@@ -1,15 +1,19 @@
 // The program's files, in memory, over an image that is read as it is asked for and never
 // written: here a folder of this machine's (ROOT); in a page, an image's layers.
-import fs from "node:fs";
+import own from "node:fs";
 import { mark } from "./shared.mjs";
 
 class Fail extends Error { constructor(code) { super(code); this.code = code; } }
 const DIR = 0o040000, REG = 0o100000, LNK = 0o120000, CHR = 0o020000, FMT = 0o170000;
 const now = () => BigInt(Date.now()) * 1000000n;
-let last = 1n;
+let last = 1n, fs = own;
+/** Whose a new one is: the kernel says. */
+let who = () => [0, 0];
+/** Of the image's, by what it is there: two names may be of one file. */
+const seen = new Map();
 
 class Node {
-  constructor(mode) { this.ino = ++last; this.mode = mode; this.nlink = 1; this.rdev = 0; this.atimeNs = this.mtimeNs = this.ctimeNs = this.birthtimeNs = now(); this.from = null; this.kids = null; this.data = null; this.len = 0; this.to = null; }
+  constructor(mode) { this.ino = ++last; this.mode = mode; this.nlink = 1; this.rdev = 0; this.atimeNs = this.mtimeNs = this.ctimeNs = this.birthtimeNs = now(); this.from = null; this.kids = null; this.data = null; this.len = 0; this.to = null; this.uid = who()[0]; this.gid = who()[1]; }
   get isDir() { return (this.mode & FMT) === DIR; }
   get isLink() { return (this.mode & FMT) === LNK; }
   get isFile() { return (this.mode & FMT) === REG; }
@@ -27,7 +31,8 @@ class Node {
   get(name) {
     const x = this.list.get(name);
     if (x === undefined || x instanceof Node) return x;
-    const at = `${this.from}/${name}`, s = fs.lstatSync(at, { bigint: true }), n = new Node(Number(s.mode));
+    const at = `${this.from}/${name}`, s = fs.lstatSync(at, { bigint: true }), had = s.one && seen.get(s.one); if (had) { this.kids.set(name, had); return had; }
+    const n = new Node(Number(s.mode)); if (s.one) { n.uid = s.uid; n.gid = s.gid; n.nlink = s.nlink; if (s.nlink > 1) seen.set(s.one, n); } else [n.uid, n.gid] = base;
     n.atimeNs = s.atimeNs; n.mtimeNs = s.mtimeNs; n.ctimeNs = s.ctimeNs; n.birthtimeNs = s.birthtimeNs;
     if (n.isLink) n.to = Buffer.from(fs.readlinkSync(at)); else { n.from = at; n.len = Number(s.size); if (n.isFile) n.named = `from:${s.hash ?? `${at}:${s.size}:${s.mtimeNs}`}`; }
     this.kids.set(name, n);
@@ -51,15 +56,36 @@ class Node {
   cut(len) { this.named = null; this.room(len); if (len < this.len) this.data.fill(0, len, this.len); this.len = len; this.mtimeNs = now(); }
 }
 
-export function files(root) {
+let base = [0, 0];
+/** One that is made up as it is asked for. A folder's `make` gives its names, each with what makes it;
+ *  a file's what is in it, as it is when it is read from its beginning. */
+export class Live extends Node {
+  constructor(mode, make) { super(mode); this.make = make; }
+  get list() { return this.make(); }
+  get(name) { return this.make().get(name)?.(); }
+  put() { throw new Fail("EACCES"); }
+  take() { throw new Fail("EACCES"); }
+  read(b, pos) { if (!pos || !this.is) this.is = Buffer.from(this.make()); const n = Math.min(b.length, this.is.length - pos); if (n <= 0) return 0; b.set(this.is.subarray(pos, pos + n)); return n; }
+  write(b) { return b.length; }
+  cut() {}
+}
+export const live = { dir: (make) => new Live(DIR | 0o555, make), file: (make) => new Live(REG | 0o444, make), link: (to) => { const n = new Node(LNK | 0o777); n.to = Buffer.from(to); return n; } };
+
+/** `from`: what reads the image, if it is not a folder of this machine's. `owner`: whose a folder's
+ *  files are. `asks()` is {ids, may(node, bits)}: who it is for, and whether they may. */
+export function files(root, { from, owner = [0, 0], asks } = {}) {
+  if (from) fs = from; base = owner; who = () => owner;
+  const may = (n, bits) => { if (!asks().may(n, bits)) throw new Fail("EACCES"); return n; };
   const top = new Node(DIR | 0o755);
   top.from = root || "/";
   const special = (name, rdev) => { const n = new Node(CHR | 0o666); n.rdev = rdev; n.special = name; return n; };
   if (root) {
     top.put("dev", new Node(DIR | 0o755)); const dev = top.get("dev");
     for (const [n, r] of [["null", 0x103], ["zero", 0x105], ["random", 0x108], ["urandom", 0x109], ["tty", 0x500]]) dev.put(n, special(n, r));
+    for (const [n, to] of [["fd", "/proc/self/fd"], ["stdin", "/proc/self/fd/0"], ["stdout", "/proc/self/fd/1"], ["stderr", "/proc/self/fd/2"]]) dev.put(n, live.link(to));
     dev.put("shm", new Node(DIR | 0o1777)); dev.put("pts", new Node(DIR | 0o755)); dev.get("pts").put("0", special("tty", 0x8800));
   }
+  who = () => asks().ids;
   /** Walks `p`, absolute, to {dir, name, node, path}; node is undefined if only it is missing. */
   function walk(p, follow = true, depth = 0) {
     if (depth > 40) throw new Fail("ELOOP");
@@ -71,6 +97,7 @@ export function files(root) {
       if (!x || x === ".") continue;
       if (x === "..") { trail.pop(); at = trail.length ? trail[trail.length - 1][0].get(trail[trail.length - 1][1]) : top; continue; }
       if (!at.isDir) throw new Fail("ENOTDIR");
+      may(at, 1);
       const n = at.get(x);
       if (n === undefined) { if (k < last - 1) throw new Fail("ENOENT"); return { dir: at, name: x, node: undefined, path: `/${trail.map((t) => t[1]).concat(x).join("/")}` }; }
       if (n.isLink && (follow || k < last - 1)) {
@@ -89,22 +116,24 @@ export function files(root) {
     open(p, flags, mode) {
       const w = walk(p, !(flags & 0x20000) && (flags & 0xc0) !== 0xc0); let n = w.node;
       if (n && (flags & 0xc0) === 0xc0) throw new Fail("EEXIST");
-      if (!n) { if (!(flags & 0x40)) throw new Fail("ENOENT"); n = new Node(REG | mode & 0o777); w.dir.put(w.name, n); }
+      if (!n) { if (!(flags & 0x40)) throw new Fail("ENOENT"); may(w.dir, 2); n = new Node(REG | mode & 0o7777); w.dir.put(w.name, n); }
       if (n.isLink) throw new Fail("ELOOP");
-      if (n.isDir && flags & 3) throw new Fail("EISDIR");
+      if (n.isDir && flags & 3) throw new Fail("EISDIR"); if (w.node) may(n, [4, 2, 6, 0][flags & 3] | (flags & 0x200 ? 2 : 0));
       if (!n.isDir && flags & 0x10000) throw new Fail("ENOTDIR");
       if (flags & 0x200 && n.isFile) n.cut(0);
       return { node: n, path: w.path };
     },
-    mkdir(p, mode) { const w = walk(p); if (w.node) throw new Fail("EEXIST"); w.dir.put(w.name, new Node(DIR | mode & 0o1777)); w.dir.nlink++; },
-    rmdir(p) { const w = walk(p, false); if (!w.node) throw new Fail("ENOENT"); if (!w.node.isDir) throw new Fail("ENOTDIR"); if (w.node.list.size) throw new Fail("ENOTEMPTY"); w.dir.take(w.name); w.dir.nlink--; },
-    unlink(p) { const w = walk(p, false); if (!w.node) throw new Fail("ENOENT"); if (w.node.isDir) throw new Fail("EISDIR"); w.dir.take(w.name); w.node.nlink--; },
-    link(a, b) { const n = get(a, false), w = walk(b, false); if (w.node) throw new Fail("EEXIST"); w.dir.put(w.name, n); n.nlink++; },
-    symlink(to, p) { const w = walk(p, false); if (w.node) throw new Fail("EEXIST"); const n = new Node(LNK | 0o777); n.to = Buffer.from(to); w.dir.put(w.name, n); },
+    mkdir(p, mode) { const w = walk(p); if (w.node) throw new Fail("EEXIST"); may(w.dir, 2).put(w.name, new Node(DIR | mode & 0o1777)); w.dir.nlink++; },
+    rmdir(p) { const w = walk(p, false); if (!w.node) throw new Fail("ENOENT"); if (!w.node.isDir) throw new Fail("ENOTDIR"); if (w.node.list.size) throw new Fail("ENOTEMPTY"); may(w.dir, 2).take(w.name); w.dir.nlink--; },
+    unlink(p) { const w = walk(p, false); if (!w.node) throw new Fail("ENOENT"); if (w.node.isDir) throw new Fail("EISDIR"); may(w.dir, 2).take(w.name); w.node.nlink--; },
+    link(a, b) { const n = get(a, false), w = walk(b, false); if (w.node) throw new Fail("EEXIST"); may(w.dir, 2).put(w.name, n); n.nlink++; },
+    symlink(to, p) { const w = walk(p, false); if (w.node) throw new Fail("EEXIST"); const n = new Node(LNK | 0o777); n.to = Buffer.from(to); may(w.dir, 2).put(w.name, n); },
+    /** One that is neither a file nor a folder: a socket's name, or a pipe's. */
+    make(p, mode) { const w = walk(p, false); if (w.node) throw new Fail("EEXIST"); const n = new Node(mode); may(w.dir, 2).put(w.name, n); return n; },
     readlink(p) { const n = get(p, false); if (!n.isLink) throw new Fail("EINVAL"); return n.to; },
     rename(a, b) {
       const x = walk(a, false), y = walk(b, false);
-      if (!x.node) throw new Fail("ENOENT"); if (x.node === y.node) return;
+      if (!x.node) throw new Fail("ENOENT"); if (x.node === y.node) return; may(x.dir, 2); may(y.dir, 2);
       if (y.path.startsWith(`${x.path}/`)) throw new Fail("EINVAL");
       if (y.node) { if (y.node.isDir && !x.node.isDir) throw new Fail("EISDIR"); if (!y.node.isDir && x.node.isDir) throw new Fail("ENOTDIR"); if (y.node.isDir && y.node.list.size) throw new Fail("ENOTEMPTY"); y.node.nlink--; }
       x.dir.take(x.name); y.dir.put(y.name, x.node);

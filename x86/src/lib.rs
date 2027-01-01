@@ -33,18 +33,26 @@ pub struct Translator {
     pub names: bool,
     /// Instructions read, functions made and bytes written.
     pub counts: [u32; 3],
+    /// Of the last module: how many functions it has, whether one of them is in place of another that was
+    /// there, and all it puts in the table, those first and then the stand-ins.
+    pub placed: Vec<u32>,
+    again: bool,
 }
 
 struct Naming<'a> {
     t: &'a mut Translator,
     here: &'a HashMap<u32, u32>,
+    /// What is called that is not in here. A thread may have this module and not the one that has those:
+    /// each has a stand-in for it, that gives way to what is there.
     new: &'a mut Vec<(u32, u32)>,
+    seen: &'a mut HashSet<u32>,
 }
 
 impl func::Names for Naming<'_> {
     fn slot(&mut self, at: u32) -> u32 {
         let (slot, is) = self.t.slot(at);
-        if is == Is::Named { self.t.slots.insert(at, (slot, Is::Asked)); self.new.push((at, slot)) }
+        if is == Is::Named { self.t.slots.insert(at, (slot, Is::Asked)); }
+        if self.seen.insert(at) { self.new.push((at, slot)) }
         slot
     }
     fn here(&self, at: u32) -> Option<u32> { self.here.get(&at).copied() }
@@ -86,12 +94,12 @@ impl Translator {
             k += 1;
         }
         for r in &mut regions { if self.keeps.contains(&r.entry) { r.keep(); } }
-        let mut new = Vec::new();
+        let (mut new, mut seen) = (Vec::new(), HashSet::new());
         let none = HashMap::new();
         let mut code: Vec<Vec<u8>> = vec![high_unsigned(), high_signed()];
         let mut places: Vec<(u32, u32)> = Vec::new();
         for r in &regions {
-            let f = func::translate(mem, jit, r, &mut Naming { t: self, here: if jit { &none } else { &here }, new: &mut new });
+            let f = func::translate(mem, jit, r, &mut Naming { t: self, here: if jit { &none } else { &here }, new: &mut new, seen: &mut seen });
             code.push(f.body);
             self.counts[0] += r.instructions as u32;
         }
@@ -104,10 +112,12 @@ impl Translator {
         }
         // What is named and not here yet: made when it is first called
         for (at, slot) in new {
-            if self.slot(at).1 == Is::Made { continue }
+            if regions.iter().any(|r| r.entry == at) { continue }
             places.push((slot, FIRST + (code.len() - 2) as u32));
             code.push(stand_in(at, slot));
         }
+        self.placed = vec![regions.len() as u32, std::mem::take(&mut self.again) as u32];
+        self.placed.extend(places.iter().map(|p| p.0));
         let mut m = write(&code, &places);
         if self.names {
             named(&mut m, &regions.iter().map(|r| r.entry).collect::<Vec<_>>(), jit)
@@ -136,6 +146,7 @@ impl Translator {
         if !self.keeps.insert(at) || here.contains_key(&at) || self.slot(at).1 != Is::Made { return }
         here.insert(at, FIRST + regions.len() as u32);
         regions.push(self.find(mem, at));
+        self.again = true;
     }
 
     /// What an earlier translator's `pack` had, and where.
@@ -159,6 +170,7 @@ impl Translator {
         for &a in &made { self.most(mem, a); }
         made.sort_unstable();
         let here: HashMap<u32, u32> = made.iter().enumerate().map(|(n, a)| (*a, FIRST + n as u32)).collect();
+        let mut seen = HashSet::new();
         let (mut new, mut code, mut places) = (Vec::new(), vec![high_unsigned(), high_signed()], Vec::new());
         // Read twice, and not kept between: of a large program it would be gigabytes
         let mut on: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -168,7 +180,7 @@ impl Translator {
         for &a in &made {
             let mut r = self.find(mem, a);
             if self.keeps.contains(&a) { r.keep(); }
-            code.push(func::translate(mem, false, &r, &mut Naming { t: self, here: &here, new: &mut new }).body);
+            code.push(func::translate(mem, false, &r, &mut Naming { t: self, here: &here, new: &mut new, seen: &mut seen }).body);
             places.push((self.slot(a).0, here[&a]));
         }
         let rest: Vec<(u32, u32)> = self.slots.iter().filter(|(_, s)| s.1 != Is::Made).map(|(a, s)| (*a, s.0)).collect();
@@ -238,6 +250,8 @@ impl Translator {
             code.push(stand_in(e, slot));
         }
         self.look(spans.into_iter());
+        self.placed = vec![places.len() as u32, 1];
+        self.placed.extend(places.iter().map(|p| p.0));
         Some(write(&code, &places))
     }
 }
@@ -370,6 +384,10 @@ mod js {
     /// The program wrote over what it had written: 0 if none of it was translated.
     #[no_mangle]
     pub extern "C" fn wrote(at: u32, len: u32) -> u32 { done(T.with_borrow_mut(|t| t.wrote(at, len)).unwrap_or_default()) }
+    #[no_mangle]
+    pub extern "C" fn placed() -> *const u32 { T.with_borrow(|t| t.placed.as_ptr()) }
+    #[no_mangle]
+    pub extern "C" fn places() -> u32 { T.with_borrow(|t| t.placed.len() as u32) }
     #[no_mangle]
     pub extern "C" fn learn(at: u32, slot: u32, made: u32) { T.with_borrow_mut(|t| t.learn(at, slot, made != 0)) }
     #[no_mangle]

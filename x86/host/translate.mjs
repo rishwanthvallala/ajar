@@ -1,8 +1,8 @@
 // What translates, one to a memory: asked for the function at an address, it says
-// where it is in the table, and how many of the modules have to be there first.
+// where it is in the table, and by OWNER in which module.
 import fs from "node:fs";
 import { parentPort } from "node:worker_threads";
-import { DEAD, OVER, FOUND, stateOf, FILED, WRITTEN, chan, ASK, AT, SLOT, UPTO, SLOTS, THREADS, TRANSLATOR, MODULES, STATS, DIR, KNOWN, home, newKnown, over } from "./shared.mjs";
+import { DEAD, OVER, FOUND, stateOf, FILED, WRITTEN, chan, ASK, AT, SLOT, SLOTS, THREADS, TRANSLATOR, MODULES, STATS, DIR, OWNER, MOST_PLACES, KNOWN, home, newKnown, over } from "./shared.mjs";
 
 export function translate(workerData) {
   const { memory, own, code, exe, key, known, asked, learn, translator, more, keep } = workerData;
@@ -22,13 +22,19 @@ export function translate(workerData) {
   /** What is in some 64 KB is not what the one module was made of: its functions there are not these. */
   function look() { for (let k = 0; k < 65536; k++) if (was[k] !== filed(k * 65536) && was[k] && !other.has(k)) { other.add(k); tr.forget(k); } }
   function add(len, at, kind) {
-    const k = own[MODULES];
+    const k = own[MODULES], size = len; len += tr.places() * 4 + 16; // and the list after it
     if (used + len > store.length && used + len <= code.maxByteLength) code.grow(Math.min(code.maxByteLength, Math.max(used + len, code.byteLength * 2)));
     if (!(used + len <= store.length)) throw new Error(`${exe}: ${used} + ${len} of ${store.length}, for ${(at >>> 0).toString(16)} ${kind}`);
-    store.set(new Uint8Array(tr.memory.buffer, (tr.out() >>> 0), len), used);
-    if (keep) fs.writeFileSync(`${keep}/${k}-${kind}${(at >>> 0).toString(16)}.wasm`, store.slice(used, used + len));
-    own[DIR + k * 2] = used; own[DIR + k * 2 + 1] = len; used += len;
-    Atomics.store(own, MODULES, k + 1);
+    store.set(new Uint8Array(tr.memory.buffer, (tr.out() >>> 0), size), used);
+    if (keep) fs.writeFileSync(`${keep}/${k}-${kind}${(at >>> 0).toString(16)}.wasm`, store.slice(used, used + size));
+    own[DIR + k * 3] = used; own[DIR + k * 3 + 1] = size; used = (used + size + 3) & ~3;
+    // What it puts where: a thread loads those it goes to, in any order, and has to know whose each place is
+    const list = new Int32Array(tr.memory.buffer, tr.placed() >>> 0, tr.places()), n = list[0];
+    if (tr.size() > MOST_PLACES) throw new Error(`${exe}: too many functions`);
+    new Int32Array(code, used, list.length + 1).set(list, 1); new Int32Array(code, used, 1)[0] = list.length; own[DIR + k * 3 + 2] = used; used += (list.length + 1) * 4;
+    for (let j = 0; j < n; j++) own[OWNER + list[2 + j]] = k + 1;
+    own[STATS + 4] = tr.size(); Atomics.store(own, MODULES, k + 1);
+    if (list[1]) own[DEAD] = k + 1;
   }
   /** All that this run and those before it asked for, as one module. */
   function pack() {
@@ -51,7 +57,7 @@ export function translate(workerData) {
     }
     fs.writeSync(2, `${seen.size} kept, ${n} stale\n`);
   }
-  function reply(c) { own[c + UPTO] = own[MODULES]; Atomics.store(own, c + ASK, 0); Atomics.notify(own, c + ASK); }
+  function reply(c) { Atomics.store(own, c + ASK, 0); Atomics.notify(own, c + ASK); }
   for (;;) {
     const bell = Atomics.load(own, TRANSLATOR);
     for (let n = 0; n <= SLOTS; n++) {
@@ -63,7 +69,7 @@ export function translate(workerData) {
         const len = tr.wrote(at, own[c + SLOT]);
         if (check) for (const k of seen.keys()) if (!tr.is(k)) seen.delete(k);
         if (len) {
-          add(len, at, "w"); own[DEAD] = own[MODULES];
+          add(len, at, "w");
           // Other threads may be about to go there too: they find it no longer, and ask
           const { i32 } = views();
           for (const g of gone.splice(0)) for (let t = 0; t < THREADS; t++) { const k = (stateOf(t) + FOUND + ((g ^ (g >>> 11)) & 2047) * 8) >> 2; if (i32[k] === g) Atomics.store(i32, k, 0); }
@@ -83,7 +89,8 @@ export function translate(workerData) {
       own[c + SLOT] = p >> 1;
       reply(c);
     }
-    if (own[OVER]) { if (learn && tr.count(1) >= Math.max(8, had / 8)) pack(); for (const k of marked) views().u8.fill(0, WRITTEN + k * 65536, WRITTEN + (k + 1) * 65536); return; }
+    // A new module is optimised from the beginning: of a large one that costs more than what it lacks
+    if (own[OVER]) { if (learn && tr.count(1) >= Math.max(8, had / (had > 2000 ? 2 : 8))) pack(); for (const k of marked) views().u8.fill(0, WRITTEN + k * 65536, WRITTEN + (k + 1) * 65536); return; }
     Atomics.wait(own, TRANSLATOR, bell);
   }
 }

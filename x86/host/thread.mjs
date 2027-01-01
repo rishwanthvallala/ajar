@@ -1,10 +1,11 @@
 // One of the program's threads at a time, for as long as its memory is there.
 import { parentPort } from "node:worker_threads";
-import { DEAD, FILED, over, ask, chan, stateOf, SYS, ASK, AT, SLOT, UPTO, GO, RIP, CTID, TID, SIGNAL, ALARM, FUTEX, USED, END, KERNEL, TRANSLATOR, DIR, FOUND, POKE, POKED, WRITTEN, KNOWN, home } from "./shared.mjs";
+import { DEAD, FILED, over, ask, chan, stateOf, SYS, ASK, AT, SLOT, GO, RIP, CTID, TID, SIGNAL, ALARM, FUTEX, USED, END, KERNEL, TRANSLATOR, DIR, OWNER, FOUND, POKE, POKED, WRITTEN, KNOWN, home } from "./shared.mjs";
 import inspector from "node:inspector";
 import fs from "node:fs";
 import { x87 } from "./x87.mjs";
 
+class Halt { constructor(at) { this.at = at; } }
 export function thread(workerData) {
   const { memory, ctl, own, code, known, n: me, i: place, trace, loud } = workerData;
   // Of this worker's stack, what the program's calls may have: with none left they start again from
@@ -19,18 +20,20 @@ export function thread(workerData) {
   const wonder = (c, bell, at, what) => { ask(c, bell, at, what, look); look(); };
   const say = (s) => { parentPort.postMessage({ say: s }); };
 
-  let have = 0;
   const T = { ask: 0, make: 0, put: 0, sys: 0, wrote: 0, wrotes: 0, misses: 0, finds: 0, calls: 0 }, tick = () => performance.now();
-  /** Every module so far, in the order they were made: a later one puts a function where an
-   *  earlier one had a stand-in, or a stand-in where the code is no more. */
-  function load(upto) {
-    while (have < upto) {
-      const t = tick();
-      const m = have === 0 && workerData.pack ? workerData.pack : new WebAssembly.Module(new Uint8Array(code, own[DIR + have * 2], own[DIR + have * 2 + 1]).slice());
-      const t1 = tick(); T.make += t1 - t;
-      for (;;) try { new WebAssembly.Instance(m, { e: env }); break; } catch (e) { if (!(e instanceof RangeError || e instanceof WebAssembly.RuntimeError) || table.length > 1e7) throw e; table.grow(table.length); }
-      have++; T.put += tick() - t1;
-    }
+  const loaded = new Set(); let heard = 0;
+  /** Module `k`, with what it puts in the table. Only those this thread goes to, for a browser may let all
+   *  of a program's threads have so much code and no more: so they come in any order. Of a place that is
+   *  another's by now, what was there stays: a function that is newer, or a stand-in where the code is no more. */
+  function load(k) {
+    if (loaded.has(k)) return; loaded.add(k);
+    const t = tick(), one = k === 0 && workerData.pack, at = one ? 0 : own[DIR + k * 3], m = one || new WebAssembly.Module(new Uint8Array(code, at, own[DIR + k * 3 + 1]).slice());
+    const t1 = tick(); T.make += t1 - t;
+    const where = own[DIR + k * 3 + 2], list = one ? [] : new Int32Array(code, where + 4, new Int32Array(code, where, 1)[0]), others = [];
+    for (let j = 2; j < list.length; j++) { const s = list[j], made = j - 2 < list[0], o = own[OWNER + s]; if (made && o === k + 1) continue; const was = s < table.length ? table.get(s) : null; if (was || made && o) others.push([s, o, was]); }
+    for (;;) try { new WebAssembly.Instance(m, { e: env }); break; } catch (e) { if (!(e instanceof RangeError || e instanceof WebAssembly.RuntimeError) || table.length > 1e7) throw e; table.grow(table.length); }
+    T.put += tick() - t1;
+    for (const [s, o, was] of others) if (was) table.set(s, was); else load(o - 1);
   }
   const slots = new Map(), was = known && new Int32Array(known.buffer, KNOWN * 8, 65536);
   /** The function at `at`, made if it is not there; its place in the table, which stays its own. */
@@ -39,13 +42,13 @@ export function thread(workerData) {
     own[C + AT] = at;
     wonder(own, TRANSLATOR, C + ASK);
     T.ask += tick() - t;
-    const slot = own[C + SLOT];
-    load(own[C + UPTO]);
+    const slot = own[C + SLOT], o = own[OWNER + slot];
+    hear(); if (o) load(o - 1);
     slots.set(at, slot);
     return slot;
   }
   /** Has another thread written over code? */
-  const hear = () => { if (have < own[DEAD]) load(own[DEAD]); };
+  const hear = () => { const to = own[DEAD]; for (; heard < to; heard++) { const at = own[DIR + heard * 3 + 2]; if (at && new Int32Array(code, at, 3)[2]) load(heard); } };
   function ensure(at) {
     const s = slots.get(at); if (s !== undefined) return s;
     // Of the one module, if what is there is still what it was made of
@@ -67,7 +70,7 @@ export function thread(workerData) {
     const t = tick(); T.wrotes++;
     wonder(own, TRANSLATOR, C + ASK, 2);
     T.wrote += tick() - t;
-    load(own[C + UPTO]);
+    hear();
   }
   const fpu = x87(views), u64 = (x) => BigInt.asUintN(64, x), M = (1n << 64n) - 1n;
   const text = (s) => [0, 4, 8].map((k) => s.charCodeAt(k) | s.charCodeAt(k + 1) << 8 | s.charCodeAt(k + 2) << 16 | s.charCodeAt(k + 3) << 24);
@@ -75,7 +78,7 @@ export function thread(workerData) {
   function cpuid(leaf, sub) {
     switch (leaf >>> 0) {
       case 0: return [7, vb, vc, vd];
-      case 1: return [0x00000f12, 1 << 16 | 8 << 8, 1 << 13, 1 << 0 | 1 << 4 | 1 << 8 | 1 << 15 | 1 << 23 | 1 << 24 | 1 << 25 | 1 << 26];
+      case 1: return [0x00000f12, 1 << 16 | 8 << 8, 1 << 13, 1 << 0 | 1 << 4 | 1 << 8 | 1 << 15 | 1 << 19 | 1 << 23 | 1 << 24 | 1 << 25 | 1 << 26];
       case 7: return sub ? [0, 0, 0, 0] : [0, 1 << 9, 0, 0];
       case 0x80000000: return [0x80000008, vb, vc, vd];
       case 0x80000001: return [0x00000f12, 0, 1, 1 << 11 | 1 << 20 | 1 << 29];
@@ -197,10 +200,10 @@ export function thread(workerData) {
   const env = {
     m: memory, t: table, miss, syscall, help, wrote,
     find(s, at) { T.finds++; hear(); if (Atomics.load(ctl, C + ALARM)) { views().i32[(S + POKED) >>> 2] = at; return 0; } const slot = ensure(at), { i32 } = views(), k = (S + FOUND + ((at ^ (at >>> 11)) & 2047) * 8) >> 2; i32[k + 1] = slot; i32[k] = at; return slot; },
-    stop(s, at) { const { u8 } = views(); at >>>= 0; throw new Error(`stopped at ${at.toString(16)}: ${Buffer.from(u8.slice(at, at + 12)).toString("hex")}`); },
+    stop(s, at) { const { u8 } = views(); at >>>= 0; if (u8[at] !== 0xf4 && u8[at] !== 0xcc && !(u8[at] === 15 && u8[at + 1] === 11)) say(`-- what is at ${at.toString(16)} is not known: ${Buffer.from(u8.slice(at, at + 12)).toString("hex")}`); throw new Halt(at); },
   };
   // PROF=<file>: what the first thread did, from its second run on
-  if (workerData.pack) load(1);
+  if (workerData.pack) load(0);
   // In place 0: it goes back to the host with the address it was asked for
   table.set(0, new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0, 1, 7, 1, 96, 2, 127, 127, 1, 127, 2, 11, 1, 1, 101, 1, 109, 2, 3, 0, 128, 128, 4, 3, 2, 1, 0, 7, 5, 1, 1, 98, 0, 0, 10, 10, 1, 8, 0, 32, 0, 40, 2, 140, 4, 11)), { e: { m: memory } }).exports.b);
   parentPort.postMessage({ up: me });
@@ -215,13 +218,17 @@ export function thread(workerData) {
     let left = 0n;
     try {
       let rip = ctl[C + RIP];
-      for (;;) rip = poked(table.get(ensure(rip))(S, ROOM));
+      for (;;) try { rip = poked(table.get(ensure(rip))(S, ROOM)); back = false; } catch (e) {
+        // It ends itself this way, or is where nothing can be run: a signal, which it may be waiting for
+        if (!(e instanceof Halt)) throw e;
+        ctl[C + RIP] = e.at + (views().u8[e.at] === 0xcc ? 1 : 0); rip = kernel(ctl[C + RIP], 3) || ctl[C + RIP]; back = false;
+      }
     } catch (e) {
       const { r } = views();
       if (e instanceof Gone) throw e;
       if (e instanceof Over) left = r[G + 7];
       else {
-        say(`thread ${ctl[C + TID]}: ${e.stack}\n${["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"].map((x, k) => `${x}=${u64(r[G + k]).toString(16)}`).join(" ")}`);
+        say(`thread ${ctl[C + TID]}: ${e.stack?.includes(e.message) ? "" : `${e}\n`}${e.stack}\n${["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"].map((x, k) => `${x}=${u64(r[G + k]).toString(16)}`).join(" ")}`);
         if (process.env.CHECK) ask(own, TRANSLATOR, C + ASK, 3);
         r[G] = 231n; r[G + 7] = 139n;
         wonder(ctl, KERNEL, C + SYS);

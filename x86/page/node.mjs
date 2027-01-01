@@ -29,27 +29,22 @@ const crypto = {
   randomBytes: (n) => self.crypto.getRandomValues(new Uint8Array(n)),
 };
 
-/** The image: {at: where its files are, tree}. A folder is {m: mode, t: time, c: {name: node}},
- *  a file {m, t, s: size, h: what it is called there}, a link {m, t, l: to where}. */
-const image = self.given?.image, no = () => { throw new Error("a page has no such thing"); };
-const node = (p) => { let n = image.tree; for (const x of p.split("/")) if (x) n = n.c[x]; return n; };
+const no = () => { throw new Error("a page has no such thing"); };
 const fs = {
-  readdirSync: (p) => Object.keys(node(p).c ?? {}).map((name) => ({ name })),
-  lstatSync(p) { const n = node(p), t = BigInt(n.t ?? 0) * 1000000000n; return { mode: n.m, size: n.s ?? 0, hash: n.h ?? "", atimeNs: t, mtimeNs: t, ctimeNs: t, birthtimeNs: t }; },
-  readlinkSync: (p) => node(p).l,
-  /** Fetched whole when it is first read. This worker is Linux, and everybody waits for it anyway. */
-  readFileSync(p) {
-    const n = node(p); if (!n.s) return new Uint8Array(0);
-    const x = new XMLHttpRequest(); x.open("GET", image.at + n.h, false); x.responseType = "arraybuffer"; x.send();
-    if (x.status !== 200) throw new Error(`${p}: ${x.status}`);
-    parentPort.postMessage({ fetched: n.s });
+  /** A piece of an unpacked layer, which is a blob. This worker is Linux, and everybody waits for it anyway. */
+  part: (blob, at, len) => new Uint8Array(new FileReaderSync().readAsArrayBuffer(blob.slice(at, at + len))),
+  /** A file of a folder's that serve.mjs was given: fetched whole when it is first read. */
+  whole(at, size) {
+    const x = new XMLHttpRequest(); x.open("GET", at, false); x.responseType = "arraybuffer"; x.send();
+    if (x.status !== 200) throw new Error(`${at}: ${x.status}`);
+    parentPort.postMessage({ fetched: size });
     return new Uint8Array(x.response);
   },
-  // The program's own three: nothing comes in yet
+  // The program's own three, without a terminal: nothing comes in
   readSync: () => 0,
   writeSync(fd, b, from) { const out = new Uint8Array(b.subarray(from)); parentPort.postMessage({ fd, out }); return out.length; },
   fstatSync: () => ({ mode: 0o20620, size: 0, dev: 9n, ino: 9n, nlink: 1, rdev: 0x8800, blksize: 1024, blocks: 0 }),
-  writeFileSync: no,
+  readdirSync: no, lstatSync: no, readlinkSync: no, readFileSync: no, openSync: no, writeFileSync: no,
 };
 export { fs, crypto };
 export const inspector = {};
