@@ -3,9 +3,11 @@
 export const THREADS = 120, SLOTS = 500;
 /** A thread's state (emit.rs, `state`), below where any program is put. */
 export const stateOf = (i) => 0x10000 + i * 0x8000;
-/** A byte for each 64 KB, not 0: code from a file, which stays as it is, and a hash of what is
+/** A number for each 64 KB, not 0: code from a file, which stays as it is, and `mark` of what is
  *  there. And emit.rs's WRITTEN. */
-export const FILED = 0x3e0000, WRITTEN = 0xf4000000;
+export const FILED = 0xf8000000, WRITTEN = 0xf4000000;
+/** A number for some words: FNV-1a, and what it gives for other words is another. */
+export const mark = (s, h = 0x811c9dc5) => { for (let k = 0; k < s.length; k++) h = Math.imul(h ^ s.charCodeAt(k), 0x01000193); return (h ^ h >>> 15) | 1; };
 /** How many files there is code from, then of each [from, to, its `.eh_frame_hdr`]: region.rs finds
  *  there where a function ends. */
 export const TABLES = 0x3f0000;
@@ -27,7 +29,7 @@ export const MOST_MODULES = 200000;
 /** Where the one module's functions are, by address: [address, place * 2 + whether it is made],
  *  the first free one after its own; then FILED as it was. */
 export const KNOWN = 1 << 18, home = (at) => Math.imul(at, 0x9e3779b1) >>> 14;
-export const newKnown = () => new Int32Array(new SharedArrayBuffer(KNOWN * 8 + 65536));
+export const newKnown = () => new Int32Array(new SharedArrayBuffer(KNOWN * 8 + 65536 * 4));
 export const newCtl = () => new Int32Array(new SharedArrayBuffer(DIR * 4));
 export const make = () => ({ own: new Int32Array(new SharedArrayBuffer((DIR + MOST_MODULES * 2) * 4)), code: new SharedArrayBuffer(4 << 20, { maxByteLength: 1 << 30 }) });
 /** Zeros: V8's own `fill` does a byte at a time where memory is shared. */

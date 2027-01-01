@@ -1,9 +1,12 @@
 // Runs a program of an image in this page. `run` is what the page's own form does, and what
 // check.mjs asks for.
 import { host } from "../host/host.mjs";
+import { kept } from "./kept.mjs";
 
 const ENV = ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "LANG=C.UTF-8", "TERM=xterm-256color"];
 const translator = WebAssembly.compileStreaming(fetch("x86.wasm"));
+/** What was translated, of every program this page ran. */
+const packs = new Map();
 const images = new Map();
 const image = (name) => { if (!images.has(name)) images.set(name, fetch(`${name}.json`).then((r) => r.json()).then((tree) => ({ tree, at: new URL("files/", location.href).href }))); return images.get(name); };
 
@@ -24,8 +27,8 @@ export async function run(argv, { from = "image", env = [], cwd = "/root", write
       },
       compile: (bytes) => WebAssembly.compile(bytes),
       write, say, failed,
-      exit(code, t, n) { ms.push(Math.round(t)); if (n >= (rest.runs ?? 1)) done({ code, ms, fetched }); },
-    }, { argv, env: [...ENV, ...env], cwd, root: "/", room: 600 << 10, translator: tr, image: im, ...rest });
+      exit(code, t, n) { ms.push(Math.round(t)); if (n >= (rest.runs ?? 1)) setTimeout(() => done({ code, ms, fetched, settled: async () => { await h.settled(); await kept.settled(); } })); },
+    }, { argv, env: [...ENV, ...env], cwd, root: "/", room: 600 << 10, translator: tr, image: im, packs, kept, ...rest });
   });
 }
 globalThis.run = run;

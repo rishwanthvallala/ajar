@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { files } from "./files.mjs";
 import crypto from "node:crypto";
 import { workerData, parentPort } from "node:worker_threads";
-import { AGAIN, ASK, TRANSLATOR, MODULES, ask, make, FILED, TABLES, over, chan, stateOf, SYS, GO, RIP, CTID, TID, USED, SIGNAL, ALARM, FUTEX, END, OVER, LIVE, KERNEL, SLOTS, THREADS, FS, GS, MXCSR, zero } from "./shared.mjs";
+import { AGAIN, ASK, TRANSLATOR, MODULES, ask, make, FILED, TABLES, mark, over, chan, stateOf, SYS, GO, RIP, CTID, TID, USED, SIGNAL, ALARM, FUTEX, END, OVER, LIVE, KERNEL, SLOTS, THREADS, FS, GS, MXCSR, zero } from "./shared.mjs";
 
 const { ctl, argv, env: begun, root, cwd: begin, trace } = workerData;
 const UID = workerData.uid;
@@ -19,13 +19,14 @@ class Fail extends Error { constructor(code) { super(code); this.code = code; } 
 /** A memory with its translator and its threads' workers. `fork` copies one, `exec` begins one,
  *  and after `vfork` two processes are in one until then. */
 class Space {
-  constructor(exe) {
-    this.id = ++Space.last; this.exe = exe; this.users = 1;
+  /** `key`: what is in it (files.mjs, `tag`). */
+  constructor(exe, key) {
+    this.id = ++Space.last; this.exe = exe; this.key = key; this.users = 1;
     const old = dead.findIndex((s) => !Atomics.load(s.own, LIVE));
     if (old >= 0) { const s = dead.splice(old, 1)[0]; s.wipe(); for (const k of ["memory", "views", "zeros", "own", "code", "used"]) this[k] = s[k]; }
     else { this.memory = new WebAssembly.Memory({ initial: 65536, maximum: 65536, shared: true }); this.views = over(this.memory); this.zeros = zero(this.memory); this.used = new Uint8Array(65536); Object.assign(this, make()); }
     this.brk = this.least = this.low = 0; this.mapped = []; this.at = new Set(); this.own[LIVE] = 1;
-    parentPort.postMessage({ space: { id: this.id, exe, memory: this.memory, own: this.own, code: this.code } });
+    parentPort.postMessage({ space: { id: this.id, exe, key, memory: this.memory, own: this.own, code: this.code } });
   }
   /** Nobody is in it any more. */
   leave() { if (--this.users) return; for (const t of threads) if (t?.m === this) threads[t.n] = null; parentPort.postMessage({ end: this.id }); this.own[OVER] = 1; Atomics.add(this.own, TRANSLATOR, 1); Atomics.notify(this.own, TRANSLATOR);
@@ -35,7 +36,7 @@ class Space {
   /** As new, now that its workers have all left it. */
   wipe() {
     // Above `brk` there is nothing: it is cleared when it goes down
-    this.zeros(0, 0x400000); if (this.brk > 0x400000) this.zeros(0x400000, this.brk - 0x400000); this.zeros(TOP, STACK_SIZE);
+    this.zeros(0, 0x400000); if (this.brk > 0x400000) this.zeros(0x400000, this.brk - 0x400000); this.zeros(TOP, STACK_SIZE); this.zeros(FILED, 65536 * 4);
     for (let k = 0; k < 65536; k++) if (this.used[k]) this.zeros(k * 65536, 65536);
     this.used.fill(0); this.own.fill(0);
   }
@@ -59,7 +60,7 @@ const take = (at, len) => { drop(at, len); let k = M.mapped.length; while (k > 0
 const room = (len) => { let at = M.low; for (const [a, b] of M.mapped) { if (a - at >= len) break; at = Math.max(at, b); } if (at + len > TOP) throw new Fail("ENOMEM"); return at; };
 
 /** Code from a file is one thing in a 64 KB, or the program's own code is; never both. */
-const filed = (at, len, what) => { const { u8 } = views(); if (what) u8.fill(1 + crypto.createHash("md5").update(what).digest()[0] % 255, FILED + (at >>> 16), FILED + Math.ceil((at + len) / 65536)); else u8.fill(0, FILED + Math.ceil(at / 65536), FILED + ((at + len) >>> 16)); };
+const filed = (at, len, what) => { const { i32 } = views(), F = FILED >>> 2; if (what) i32.fill(mark(what), F + (at >>> 16), F + Math.ceil((at + len) / 65536)); else i32.fill(0, F + Math.ceil(at / 65536), F + ((at + len) >>> 16)); };
 /** Code of the file `b`, from `off` on, is now at `at`: where is its table of functions? */
 function tabled(b, off, at, len) {
   if (b.length < 64 || b[0] !== 127 || b[1] !== 69) return;
@@ -249,7 +250,7 @@ const calls = {
     len = up(len); if (!len) throw new Fail("EINVAL");
     if (!(flags & 0x10)) at = room(len); else if (at < 0x400000 || at + len > TOP + STACK_SIZE) throw new Fail("ENOMEM");
     take(at, len); clear(at, len);
-    filed(at, len, !(flags & 0x20) && prot & 4 ? `${fd(n).name}@${off - at}` : null);
+    filed(at, len, !(flags & 0x20) && prot & 4 ? `${fd(n).node.special ?? fd(n).node.tag}@${off - at}` : null);
     if (!(flags & 0x20)) { const f = fd(n); touch(at, len); const { u8 } = views(); if (f.kind === "file") { f.read(u8.subarray(at, at + len), off); if (prot & 4 && !f.node.special) tabled(f.node.bytes.subarray(0, f.node.len), off, at, len); } }
     else if (prot & 2) touch(at, len);
     return at;
@@ -371,13 +372,14 @@ function until(c, ms, end) { if (ms === 0) return end; if (ms > 0) { c.by ??= pe
 const waiting = new Map(), pokes = new Set(), spent = {};
 const cost = () => { if (process.env.COST) { const l = Object.entries(spent).sort((a, b) => b[1][0] - a[1][0]).slice(0, 12); parentPort.postMessage({ say: `-- kernel ${l.reduce((s, [, x]) => s + x[0], 0).toFixed(0)} ms: ${l.map(([k, [ms, n]]) => `${k}:${ms.toFixed(0)}/${n}`).join(" ")}` }); } for (const k in spent) delete spent[k]; };
 const NAMED = { 2: 0, 4: 0, 6: 0, 21: 0, 59: 0, 80: 0, 87: 0, 89: 0, 257: 1, 262: 1, 267: 1, 332: 1, 269: 1, 439: 1 };
+const strange = new Set(); // calls there are not, each said once
 function answer(n, first) {
   const t = T = threads[n], k = chan(n); P = t.p; M = t.m;
   const { r } = views(), g = t.s / 8;
   const c = first ? { n, t, k, s: t.s, nr: Number(r[g]), q: (i) => r[g + i], a: [7, 6, 2, 10, 8, 9].map((i) => Number(BigInt.asUintN(32, r[g + i]))) } : waiting.get(n);
   let out; const t0 = performance.now(), said = trace && c.nr in NAMED ? text(c.a[NAMED[c.nr]]) : "";
   const f = calls[c.nr];
-  if (!f) { console.error(`-- call ${c.nr} is not known`); out = -E.ENOSYS; }
+  if (!f) { if (!strange.has(c.nr)) { strange.add(c.nr); console.error(`-- call ${c.nr} is not known`); } out = -E.ENOSYS; }
   else try { out = f(...c.a, c); } catch (e) { if (!e.code) { parentPort.postMessage({ say: `call ${c.nr}: ${e.stack}` }); parentPort.postMessage({ exit: 139 }); } out = -(E[e.code] ?? E.EINVAL); }
   const sp = spent[c.nr] ??= [0, 0]; sp[0] += performance.now() - t0; sp[1]++;
   if (out === WAIT) { if (c.firm || !due(t)) { waiting.set(n, c); return; } out = -E.EINTR; }
@@ -478,10 +480,10 @@ const NONE = Buffer.alloc(65536);
 /** What `fork` makes of a memory: what is in use of it. Most of what a program has is still as
  *  it was given, stacks above all, and nothing is what a new memory has too. */
 function copied(m, sp) {
-  const x = new Space(m.exe), from = m.views().u8, to = x.views().u8;
+  const x = new Space(m.exe, m.key), from = m.views().u8, to = x.views().u8;
   const copy = (a, b) => { for (let k = a, e; k < b; k = e) { e = Math.min(b, (Math.floor(k / 65536) + 1) * 65536); const c = Buffer.from(from.buffer, k, e - k); if (c.compare(NONE, 0, e - k)) to.set(c, k); else if (e - k === 65536 && k >= m.brk && k < TOP) x.used[k >>> 16] = 0; } };
   x.brk = m.brk; x.least = m.least; x.low = m.low; x.mapped = m.mapped.map((r) => r.slice()); x.used.set(m.used);
-  copy(FILED, 0x400000); copy(0x400000, m.brk); copy(sp < TOP ? TOP : (sp - 256 & ~63) >>> 0, TOP + STACK_SIZE);
+  copy(TABLES, 0x400000); copy(FILED, FILED + 65536 * 4); copy(0x400000, m.brk); copy(sp < TOP ? TOP : (sp - 256 & ~63) >>> 0, TOP + STACK_SIZE);
   for (const [a, b] of m.mapped) for (let k = a >>> 16; k < b / 65536; k++) if (m.used[k]) copy(Math.max(a, k * 65536), Math.min(b, (k + 1) * 65536));
   return x;
 }
@@ -526,7 +528,7 @@ function place(file, base) {
     if (type === 3) interp = b.subarray(q(p + 8), q(p + 8) + q(p + 32) - 1).toString();
     if (type !== 1) continue;
     const off = q(p + 8), to = base + q(p + 16), len = q(p + 32), size = q(p + 40);
-    u8.set(b.subarray(off, off + len), to); touch(to, size); if (d.getUint32(p + 4, true) & 1) filed(to, size, `${file}@${off - to}`), tabled(b, off, to, size);
+    u8.set(b.subarray(off, off + len), to); touch(to, size); if (d.getUint32(p + 4, true) & 1) filed(to, size, `${f.tag}@${off - to}`), tabled(b, off, to, size);
     if (at >= off && at < off + len) phdr = to + at - off;
     end = Math.max(end, to + size);
   }
@@ -546,7 +548,7 @@ function exec(path, said, args, vars) {
   const p = P; if (p.m) leave(p);
   for (const n of p.shut) if (p.fds[n]) close(n); p.shut.clear();
   for (const [sig, h] of p.handlers) if (h[0] !== 1 || new DataView(h.buffer).getUint32(0, true) !== 1) p.handlers.delete(sig);
-  M = p.m = new Space(w.path); p.count = 1;
+  M = p.m = new Space(w.path, w.node.tag); p.count = 1;
   if (warming) { warming = false; parentPort.postMessage({ pool: M.id }); Atomics.wait(ctl, AGAIN, 0); ready = ctl[AGAIN]; ctl[AGAIN] = 0; parentPort.postMessage({ start: true }); }
   return enter(p, M, said, args, vars);
 }

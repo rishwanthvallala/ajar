@@ -27,8 +27,6 @@ export const process = {
 
 const crypto = {
   randomBytes: (n) => self.crypto.getRandomValues(new Uint8Array(n)),
-  // A byte of it tells one file's code from another's (kernel.mjs, `filed`)
-  createHash() { let h = 0x811c9dc5; return { update(s) { for (const b of said.encode(s)) h = Math.imul(h ^ b, 0x01000193); return this; }, digest: () => [(h ^ h >>> 8 ^ h >>> 16 ^ h >>> 24) & 255] }; },
 };
 
 /** The image: {at: where its files are, tree}. A folder is {m: mode, t: time, c: {name: node}},
@@ -37,7 +35,7 @@ const image = self.given?.image, no = () => { throw new Error("a page has no suc
 const node = (p) => { let n = image.tree; for (const x of p.split("/")) if (x) n = n.c[x]; return n; };
 const fs = {
   readdirSync: (p) => Object.keys(node(p).c ?? {}).map((name) => ({ name })),
-  lstatSync(p) { const n = node(p), t = BigInt(n.t ?? 0) * 1000000000n; return { mode: n.m, size: n.s ?? 0, atimeNs: t, mtimeNs: t, ctimeNs: t, birthtimeNs: t }; },
+  lstatSync(p) { const n = node(p), t = BigInt(n.t ?? 0) * 1000000000n; return { mode: n.m, size: n.s ?? 0, hash: n.h ?? "", atimeNs: t, mtimeNs: t, ctimeNs: t, birthtimeNs: t }; },
   readlinkSync: (p) => node(p).l,
   /** Fetched whole when it is first read. This worker is Linux, and everybody waits for it anyway. */
   readFileSync(p) {

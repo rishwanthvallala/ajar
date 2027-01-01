@@ -32,7 +32,7 @@ export function thread(workerData) {
       have++; T.put += tick() - t1;
     }
   }
-  const slots = new Map(), was = known && new Uint8Array(known.buffer, KNOWN * 8, 65536);
+  const slots = new Map(), was = known && new Int32Array(known.buffer, KNOWN * 8, 65536);
   /** The function at `at`, made if it is not there; its place in the table, which stays its own. */
   function miss(at) {
     const t = tick(); T.misses++;
@@ -49,7 +49,7 @@ export function thread(workerData) {
   function ensure(at) {
     const s = slots.get(at); if (s !== undefined) return s;
     // Of the one module, if what is there is still what it was made of
-    if (known && was[at >>> 16] === views().u8[FILED + (at >>> 16)]) for (let k = home(at); known[k * 2]; k = (k + 1) & (KNOWN - 1)) if (known[k * 2] === (at | 0)) { const slot = known[k * 2 + 1] >> 1; slots.set(at, slot); return slot; }
+    if (known && was[at >>> 16] === views().i32[(FILED >>> 2) + (at >>> 16)]) for (let k = home(at); known[k * 2]; k = (k + 1) & (KNOWN - 1)) if (known[k * 2] === (at | 0)) { const slot = known[k * 2 + 1] >> 1; slots.set(at, slot); return slot; }
     return miss(at);
   }
   /** The program wrote over code it had written before, or so much at once that it may have. */

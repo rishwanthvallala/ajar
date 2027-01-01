@@ -1,6 +1,7 @@
 // The program's files, in memory, over an image that is read as it is asked for and never
 // written: here a folder of this machine's (ROOT); in a page, an image's layers.
 import fs from "node:fs";
+import { mark } from "./shared.mjs";
 
 class Fail extends Error { constructor(code) { super(code); this.code = code; } }
 const DIR = 0o040000, REG = 0o100000, LNK = 0o120000, CHR = 0o020000, FMT = 0o170000;
@@ -28,7 +29,7 @@ class Node {
     if (x === undefined || x instanceof Node) return x;
     const at = `${this.from}/${name}`, s = fs.lstatSync(at, { bigint: true }), n = new Node(Number(s.mode));
     n.atimeNs = s.atimeNs; n.mtimeNs = s.mtimeNs; n.ctimeNs = s.ctimeNs; n.birthtimeNs = s.birthtimeNs;
-    if (n.isLink) n.to = Buffer.from(fs.readlinkSync(at)); else { n.from = at; n.len = Number(s.size); }
+    if (n.isLink) n.to = Buffer.from(fs.readlinkSync(at)); else { n.from = at; n.len = Number(s.size); if (n.isFile) n.named = `from:${s.hash ?? `${at}:${s.size}:${s.mtimeNs}`}`; }
     this.kids.set(name, n);
     return n;
   }
@@ -37,8 +38,17 @@ class Node {
   get bytes() { if (!this.data) this.data = this.from === null ? new Uint8Array(0) : new Uint8Array(fs.readFileSync(this.from)); return this.data; }
   read(b, pos) { const n = Math.min(b.length, this.len - pos); if (n <= 0) return 0; b.set(this.bytes.subarray(pos, pos + n)); return n; }
   room(len) { const d = this.bytes; if (len > d.length) { const x = new Uint8Array(Math.max(len, Math.min(d.length * 2, d.length + (16 << 20)))); x.set(d.subarray(0, this.len)); this.data = x; } }
-  write(b, pos) { this.room(pos + b.length); this.data.set(b, pos); if (pos + b.length > this.len) this.len = pos + b.length; this.mtimeNs = now(); return b.length; }
-  cut(len) { this.room(len); if (len < this.len) this.data.fill(0, len, this.len); this.len = len; this.mtimeNs = now(); }
+  /** What is in it, as a name: the same for the same bytes, whatever it is called and whoever made it.
+   *  The image's own files say theirs. What was translated of it is kept by this. */
+  get tag() {
+    if (this.named) return this.named;
+    const b = this.bytes, n = this.len >>> 2, w = new Int32Array(b.buffer, b.byteOffset, n); let x = 0x811c9dc5, y = this.len | 0;
+    for (let k = 0; k < n; k++) { x = Math.imul(x ^ w[k], 0x01000193); x ^= x >>> 15; y = Math.imul(y + w[k] | 0, 0x9e3779b1); y ^= y >>> 13; }
+    for (let k = n * 4; k < this.len; k++) { x = Math.imul(x ^ b[k], 0x01000193); y = Math.imul(y + b[k] | 0, 0x9e3779b1); }
+    return this.named = `made:${this.len}:${(x >>> 0).toString(16)}:${(y >>> 0).toString(16)}`;
+  }
+  write(b, pos) { this.named = null; this.room(pos + b.length); this.data.set(b, pos); if (pos + b.length > this.len) this.len = pos + b.length; this.mtimeNs = now(); return b.length; }
+  cut(len) { this.named = null; this.room(len); if (len < this.len) this.data.fill(0, len, this.len); this.len = len; this.mtimeNs = now(); }
 }
 
 export function files(root) {

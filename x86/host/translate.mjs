@@ -5,7 +5,7 @@ import { parentPort } from "node:worker_threads";
 import { DEAD, OVER, FOUND, stateOf, FILED, WRITTEN, chan, ASK, AT, SLOT, UPTO, SLOTS, THREADS, TRANSLATOR, MODULES, STATS, DIR, KNOWN, home, newKnown, over } from "./shared.mjs";
 
 export function translate(workerData) {
-  const { memory, own, code, exe, known, asked, learn, translator, more, keep } = workerData;
+  const { memory, own, code, exe, key, known, asked, learn, translator, more, keep } = workerData;
   const views = over(memory), store = new Uint8Array(code), gone = [], marked = new Set();
   const T0 = performance.now();
   let list = null;
@@ -18,9 +18,9 @@ export function translate(workerData) {
   if (process.env.PROF) tr.names();
   let used = 0, spent = 0, had = 0;
   if (known) { own[MODULES] = 1; for (let k = 0; k < KNOWN; k++) if (known[k * 2]) { had += known[k * 2 + 1] & 1; tr.learn(known[k * 2], known[k * 2 + 1] >> 1, known[k * 2 + 1] & 1); } }
-  const was = known && new Uint8Array(known.buffer, KNOWN * 8, 65536), other = new Set();
+  const was = known && new Int32Array(known.buffer, KNOWN * 8, 65536), filed = (at) => views().i32[(FILED >>> 2) + (at >>> 16)], other = new Set();
   /** What is in some 64 KB is not what the one module was made of: its functions there are not these. */
-  function look() { const { u8 } = views(); for (let k = 0; k < 65536; k++) if (was[k] !== u8[FILED + k] && was[k] && !other.has(k)) { other.add(k); tr.forget(k); } }
+  function look() { for (let k = 0; k < 65536; k++) if (was[k] !== filed(k * 65536) && was[k] && !other.has(k)) { other.add(k); tr.forget(k); } }
   function add(len, at, kind) {
     const k = own[MODULES];
     if (used + len > store.length && used + len <= code.maxByteLength) code.grow(Math.min(code.maxByteLength, Math.max(used + len, code.byteLength * 2)));
@@ -33,11 +33,11 @@ export function translate(workerData) {
   /** All that this run and those before it asked for, as one module. */
   function pack() {
     // Those that another process of this program asked for, if it is all the same here
-    for (let n = 1; n <= Math.min(asked[0], asked.length - 1); n++) if (views().u8[FILED + (asked[n] >>> 16)]) tr.want(asked[n]);
+    for (let n = 1; n <= Math.min(asked[0], asked.length - 1); n++) if (filed(asked[n])) tr.want(asked[n]);
     const len = tr.pack(), bytes = new Uint8Array(tr.memory.buffer, (tr.out() >>> 0), len).slice();
     list = newKnown(); asked[0] = 0; tr.list();
-    new Uint8Array(list.buffer, KNOWN * 8).set(views().u8.subarray(FILED, FILED + 65536));
-    parentPort.postMessage({ packed: { exe, bytes, known: list } });
+    new Int32Array(list.buffer, KNOWN * 8).set(views().i32.subarray(FILED >>> 2, (FILED >>> 2) + 65536));
+    parentPort.postMessage({ packed: { exe, key, bytes, known: list } });
   }
   // CHECK=1, when it stops: is what was translated still what is there?
   const check = !!process.env.CHECK, seen = new Map();
@@ -70,10 +70,10 @@ export function translate(workerData) {
         }
         reply(c); continue;
       }
-      if (known && was[at >>> 16] !== views().u8[FILED + (at >>> 16)] && !other.has(at >>> 16)) look();
+      if (known && was[at >>> 16] !== filed(at) && !other.has(at >>> 16)) look();
       let p = tr.place(at);
       if (!(p & 1)) {
-        const t = performance.now(), jit = views().u8[FILED + (at >>> 16)] ? 0 : 1;
+        const t = performance.now(), jit = filed(at) ? 0 : 1;
         add(tr.translate(at, more, jit), at, jit ? "j" : "");
         if (check && jit) seen.set(at >>> 0, views().u8.slice(at >>> 0, (at >>> 0) + 4096));
         p = tr.place(at);
