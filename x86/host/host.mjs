@@ -12,7 +12,7 @@ const POOL = 8;
  * `compile(bytes)` a module, `write(fd, bytes)` and `say(line)` are its output and what is
  * said about it, `exit(code, ms, run)` is told after each run.
  */
-export function host({ spawn, compile, write, say, exit, failed, clock = () => "" }, { argv, env, cwd, root, uid = 0, runs = 1, rest = 0, loud = false, trace = false, more = 40, keep, translator, image }) {
+export function host({ spawn, compile, write, say, exit, failed, clock = () => "" }, { argv, env, cwd, root, uid = 0, runs = 1, rest = 0, loud = false, trace = false, more = 40, keep, translator, image, room }) {
   const ctl = newCtl();
   const go = (x) => { Atomics.store(ctl, AGAIN, x); Atomics.notify(ctl, AGAIN); };
   /** By program: one module of all that runs so far asked for, and where its functions are. */
@@ -22,7 +22,7 @@ export function host({ spawn, compile, write, say, exit, failed, clock = () => "
 
   function thread({ space, n, i }) {
     const s = spaces.get(space);
-    others[n] = spawn("thread", { ctl, trace, loud, n, i, run, memory: s.memory, own: s.own, code: s.code, known: s.pack?.known, pack: s.pack?.module }, heard, failed);
+    others[n] = spawn("thread", { room, ctl, trace, loud, n, i, run, memory: s.memory, own: s.own, code: s.code, known: s.pack?.known, pack: s.pack?.module }, heard, failed);
     others[n].space = space;
   }
   const stop = (n) => { const w = others[n]; if (!w) return; others[n] = null; ended.push(w.terminate(() => !Atomics.load(ctl, chan(n) + USED)).then(() => { Atomics.store(ctl, chan(n) + USED, 0); })); };

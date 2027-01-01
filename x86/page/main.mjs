@@ -25,7 +25,7 @@ export async function run(argv, { from = "image", env = [], cwd = "/root", write
       compile: (bytes) => WebAssembly.compile(bytes),
       write, say, failed,
       exit(code, t, n) { ms.push(Math.round(t)); if (n >= (rest.runs ?? 1)) done({ code, ms, fetched }); },
-    }, { argv, env: [...ENV, ...env], cwd, root: "/", translator: tr, image: im, ...rest });
+    }, { argv, env: [...ENV, ...env], cwd, root: "/", room: 600 << 10, translator: tr, image: im, ...rest });
   });
 }
 globalThis.run = run;

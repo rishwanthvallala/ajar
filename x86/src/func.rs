@@ -1,7 +1,7 @@
 //! A function: its blocks' code, in the nesting WebAssembly wants, with the
 //! registers brought in and put away around it.
 
-use crate::emit::{flag_bits, state, Body, Emit, FIND, FLAGS, S, STOP, SYSCALL};
+use crate::emit::{flag_bits, state, Body, Emit, FIND, FLAGS, LEFT, S, STOP, SYSCALL};
 use crate::region::{self, Block, Bytes, End, Region, Shape};
 use crate::wasm::*;
 use iced_x86::Mnemonic;
@@ -23,7 +23,11 @@ const TURNS: i32 = 1 << 16;
 
 enum Around { If, Loop(usize), Block(usize) }
 
+/// See `rest`.
+enum Do { Tree(usize), Then(usize), Go(usize, usize), Else, EndIf, LoopEnd }
 struct Whole<'a, 'b> {
+    takes: i32,
+    todo: Vec<Do>,
     e: Emit<'a>,
     after: Vec<u8>,
     names: &'b mut dyn Names,
@@ -114,13 +118,16 @@ pub fn translate(mem: &mut dyn Bytes, jit: bool, r: &Region, names: &mut dyn Nam
         if !changed { break }
     }
 
-    let turns = { e.types.push(I32); e.types.len() as u32 };
-    let pc = if shape.tangled { e.types.push(I32); e.types.len() as u32 } else { 0 };
-    let mut w = Whole { e, after, names, blocks: &blocks, bodies, shape, wanted, dirty, out: Code::default(), around: vec![], turns, pc };
+    let turns = { e.types.push(I32); e.types.len() as u32 + LEFT };
+    let pc = if shape.tangled { e.types.push(I32); e.types.len() as u32 + LEFT } else { 0 };
+    // What a call from here takes of it: every local has a place before the host has optimised it
+    let takes = 160 + e.types.iter().map(|&t| if t == V128 { 16 } else { 8 }).sum::<i32>();
+    let mut w = Whole { takes, e, after, names, blocks: &blocks, bodies, shape, wanted, dirty, out: Code::default(), around: vec![], todo: vec![], turns, pc };
     if w.shape.looped.iter().any(|&l| l) { w.out.i32(TURNS).set(turns); }
     let first = w.wanted[0];
     w.bring(first);
     if w.shape.tangled { w.by_number() } else { w.tree(0) }
+    w.rest();
     w.out.op(0x00).end();
     let mut body = Vec::new();
     locals(&mut body, &w.e.types);
@@ -160,9 +167,23 @@ impl Whole<'_, '_> {
         joined.sort_by_key(|&c| std::cmp::Reverse(self.shape.place[c]));
         if self.shape.looped[b] { self.out.op(0x03).op(VOID); self.around.push(Around::Loop(b)); }
         for &c in &joined { self.out.op(0x02).op(VOID); self.around.push(Around::Block(c)); }
+        if self.shape.looped[b] { self.todo.push(Do::LoopEnd); }
+        for &c in &joined { self.todo.push(Do::Then(c)); }
         self.fill(b);
-        for &c in joined.iter().rev() { self.out.end(); self.around.pop(); self.tree(c); }
-        if self.shape.looped[b] { self.out.end(); self.around.pop(); self.out.op(0x00); }
+    }
+    /// What is left to write, last first. A browser's worker has too little stack for a large
+    /// function's nesting, so nothing here calls itself: it says what comes after.
+    fn rest(&mut self) {
+        while let Some(d) = self.todo.pop() {
+            match d {
+                Do::Tree(b) => self.tree(b),
+                Do::Then(b) => { self.out.end(); self.around.pop(); self.tree(b) }
+                Do::Go(from, to) => self.go(from, to),
+                Do::Else => { self.out.else_(); }
+                Do::EndIf => { self.out.end(); self.around.pop(); }
+                Do::LoopEnd => { self.out.end(); self.around.pop(); self.out.op(0x00); }
+            }
+        }
     }
     fn go(&mut self, from: usize, to: usize) {
         if self.shape.tangled {
@@ -177,7 +198,7 @@ impl Whole<'_, '_> {
             let d = self.depth(to);
             self.out.opn(0x0c, d);
         } else {
-            self.tree(to);
+            self.todo.push(Do::Tree(to));
         }
     }
     /// Another time round. After enough of them, on as a call of what begins there.
@@ -192,8 +213,8 @@ impl Whole<'_, '_> {
     fn leave(&mut self, at: u32) {
         self.out.get(S);
         match self.names.here(at) {
-            Some(f) => { self.out.opn(0x12, f); }
-            None => { let s = self.names.slot(at); self.out.i32(s as i32).op(0x13).op(0).op(0); }
+            Some(f) => { self.out.get(LEFT).opn(0x12, f); }
+            None => { let s = self.names.slot(at); self.out.get(LEFT).i32(s as i32).op(0x13).op(0).op(0); }
         }
     }
     /// The place in the table of the function at `to`: as last found, or asked for.
@@ -218,11 +239,7 @@ impl Whole<'_, '_> {
                 if ahead(self, f) { let d = self.depth(f); self.out.op(0x45).opn(0x0d, d); self.go(b, t); return }
                 self.out.if_(VOID);
                 self.around.push(Around::If);
-                self.go(b, t);
-                self.out.else_();
-                self.go(b, f);
-                self.out.end();
-                self.around.pop();
+                self.todo.extend([Do::EndIf, Do::Go(b, f), Do::Else, Do::Go(b, t)]);
             }
             End::Table { to, .. } => {
                 let k = self.e.index;
@@ -252,17 +269,22 @@ impl Whole<'_, '_> {
             }
             End::Call { back, ret, .. } | End::CallAt { back, ret } => {
                 self.put(all);
-                let to = self.e.to;
+                let (to, room) = (self.e.to, self.e.cond);
+                // With none left it returns, and so do all who called it, as for any other address:
+                // what they had is in memory by now. Whoever called the first goes on there.
+                self.out.get(LEFT).i32(self.takes).op(0x6b).tee(room).i32(0).op(0x48).if_(VOID);
+                if let End::Call { to: at, .. } = end { self.out.i32(at as i32); } else { self.out.get(to); }
+                self.out.op(0x0f).end();
                 if let End::Call { to: at, .. } = end {
                     self.out.get(S);
                     match self.names.here(at) {
-                        Some(f) => { self.out.opn(0x10, f); }
-                        None => { let s = self.names.slot(at); self.out.i32(s as i32).op(0x11).op(0).op(0); }
+                        Some(f) => { self.out.get(room).opn(0x10, f); }
+                        None => { let s = self.names.slot(at); self.out.get(room).i32(s as i32).op(0x11).op(0).op(0); }
                     }
                 } else {
                     self.find();
                     let k = self.e.index;
-                    self.out.set(k).get(S).get(k).op(0x11).op(0).op(0);
+                    self.out.set(k).get(S).get(room).get(k).op(0x11).op(0).op(0);
                 }
                 // Back somewhere else is for whoever called this to see to
                 self.out.tee(to).i32(ret as i32).op(0x47).if_(VOID).get(to).op(0x0f).end();
@@ -288,7 +310,7 @@ impl Whole<'_, '_> {
         self.put(all);
         self.find();
         let k = self.e.index;
-        self.out.set(k).get(S).get(k).op(0x13).op(0).op(0);
+        self.out.set(k).get(S).get(LEFT).get(k).op(0x13).op(0).op(0);
     }
     fn stop(&mut self, all: u64, at: u32) { self.put(all); self.out.get(S).i32(at as i32).opn(0x10, STOP).op(0x0f); }
     /// A tangled one: a loop that goes to the block with the number in `pc`.
@@ -302,7 +324,7 @@ impl Whole<'_, '_> {
         let n = self.blocks.len();
         uleb(&mut self.out.0, n as u64);
         for b in 0..=n { let k = order.iter().position(|&x| x == b).unwrap_or(0); uleb(&mut self.out.0, k as u64) }
-        for &b in &order { self.out.end(); self.around.pop(); self.fill(b); }
+        for &b in &order { self.out.end(); self.around.pop(); self.fill(b); self.rest(); }
         self.out.end();
         self.around.pop();
     }

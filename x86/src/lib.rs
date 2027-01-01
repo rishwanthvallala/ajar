@@ -239,7 +239,7 @@ fn named(m: &mut Vec<u8>, entries: &[u32], jit: bool) {
 /// What is where a function is going to be: it asks for that, and goes on to it.
 fn stand_in(at: u32, slot: u32) -> Vec<u8> {
     let mut c = Code::default();
-    c.i32(at as i32).opn(0x10, emit::MISS).get(0).i32(slot as i32).op(0x13).op(0).op(0).end();
+    c.i32(at as i32).opn(0x10, emit::MISS).get(0).get(1).i32(slot as i32).op(0x13).op(0).op(0).end();
     let mut body = vec![0];
     body.extend(c.0);
     body
@@ -247,7 +247,7 @@ fn stand_in(at: u32, slot: u32) -> Vec<u8> {
 
 fn write(code: &[Vec<u8>], places: &[(u32, u32)]) -> Vec<u8> {
     let mut m = b"\0asm\x01\0\0\0".to_vec();
-    let types: [(&[u8], &[u8]); 6] = [(&[I32], &[I32]), (&[I32, I32], &[I32]), (&[I32, I32, I32, I32], &[I32]), (&[I64, I64], &[I64]), (&[I32], &[]), (&[I32, I32], &[])];
+    let types: [(&[u8], &[u8]); 6] = [(&[I32, I32], &[I32]), (&[I32, I32], &[I32]), (&[I32, I32, I32, I32], &[I32]), (&[I64, I64], &[I64]), (&[I32], &[]), (&[I32, I32], &[])];
     let mut s = vec![types.len() as u8];
     for (p, r) in types { s.push(0x60); s.push(p.len() as u8); s.extend(p); s.push(r.len() as u8); s.extend(r) }
     section(&mut m, 1, &s);

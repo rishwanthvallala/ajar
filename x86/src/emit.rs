@@ -53,6 +53,8 @@ pub mod help {
 }
 
 pub const S: u32 = 0;
+/// The other parameter: how much of the host's stack there is yet, in bytes, or so.
+pub const LEFT: u32 = 1;
 const CF: usize = 0;
 const PF: usize = 1;
 const ZF: usize = 2;
@@ -126,14 +128,14 @@ fn num(r: Register) -> usize { r.full_register().number() }
 
 impl<'a> Emit<'a> {
     pub fn new(mem: &'a mut dyn Bytes, jit: bool) -> Self {
-        Emit { c: Code::default(), types: vec![I32, I32, I32], place: [None; 48], used: 0, set: 0, flags: Flags::Kept, free: vec![], held: vec![], to: 1, cond: 2, index: 3, mem, jit }
+        Emit { c: Code::default(), types: vec![I32, I32, I32], place: [None; 48], used: 0, set: 0, flags: Flags::Kept, free: vec![], held: vec![], to: 2, cond: 3, index: 4, mem, jit }
     }
 
     // ---- locals ----
 
     fn new_local(&mut self, ty: u8) -> u32 {
         self.types.push(ty);
-        self.types.len() as u32
+        self.types.len() as u32 + LEFT
     }
     /// The local of a register: 0–15 the general ones, 16–31 xmm, 32–36 flags, 40 and 41 fs and gs.
     pub fn local(&mut self, bit: usize) -> u32 {

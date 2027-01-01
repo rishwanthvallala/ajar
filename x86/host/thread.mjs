@@ -6,6 +6,9 @@ import fs from "node:fs";
 import { x87 } from "./x87.mjs";
 
 const { memory, ctl, own, code, known, n: me, i: place, trace, loud } = workerData;
+// Of this worker's stack, what the program's calls may have: with none left they start again from
+// here (func.rs). A handler has a quarter of it more, on top of them.
+const ROOM = workerData.room;
 const C = chan(me), S = stateOf(place), G = S / 8, views = over(memory);
 const table = new WebAssembly.Table({ initial: 4096, element: "anyfunc" });
 class Over extends Error {}
@@ -147,7 +150,7 @@ function syscall(s, next) { const r = call(s, next); hear(); return r; }
 /** A handler, run to its end from here; then on where the program was, or where the handler says. */
 let back = false;
 function handler(next) {
-  for (let rip = ctl[C + RIP]; !back;) rip = table.get(ensure(rip))(S);
+  for (let rip = ctl[C + RIP]; !back;) rip = table.get(ensure(rip))(S, ROOM >> 2);
   back = false; const rip = ctl[C + RIP];
   return rip === next ? 0 : rip;
 }
@@ -194,7 +197,7 @@ try { for (;;) {
   let left = 0n;
   try {
     let rip = ctl[C + RIP];
-    for (;;) rip = table.get(ensure(rip))(S);
+    for (;;) rip = table.get(ensure(rip))(S, ROOM);
   } catch (e) {
     const { r } = views();
     if (e instanceof Gone) throw e;

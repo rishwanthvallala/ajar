@@ -13,7 +13,10 @@ const here = (f) => new URL(f, import.meta.url), runs = +(env.RUNS ?? 1);
 let cpu = process.cpuUsage();
 const failed = (e) => { console.error(e); process.exit(139); };
 host({
-  spawn: (kind, workerData, heard, failed) => new Worker(here(`${kind}.mjs`), { workerData, resourceLimits: { stackSizeMb: kind === "thread" ? 64 : 4 } }).on("error", failed).on("message", heard),
+  spawn(kind, workerData, heard, failed) {
+    const w = new Worker(here(`${kind}.mjs`), { workerData, resourceLimits: { stackSizeMb: kind === "thread" ? 64 : 4 } }).on("error", failed).on("message", heard);
+    return { terminate: () => w.terminate() };
+  },
   compile: (bytes) => new WebAssembly.Module(bytes),
   write() {}, // the kernel's worker does, itself
   say: (s) => console.error(s),
@@ -21,7 +24,7 @@ host({
   failed,
   clock: () => { const was = cpu; cpu = process.cpuUsage(); return `, ${JSON.stringify(process.cpuUsage(was))}`; },
 }, {
-  argv, runs, loud, trace, rest: +(env.REST ?? 0), more: +(env.MORE ?? 40), keep: env.KEEP, uid: +(env.UID_ ?? 0), root: env.ROOT ?? "", cwd: env.CWD ?? (env.ROOT ? "/root" : process.cwd()),
+  argv, runs, room: +(env.ROOM ?? 40 << 20), loud, trace, rest: +(env.REST ?? 0), more: +(env.MORE ?? 40), keep: env.KEEP, uid: +(env.UID_ ?? 0), root: env.ROOT ?? "", cwd: env.CWD ?? (env.ROOT ? "/root" : process.cwd()),
   env: ["PATH=/opt/node/bin:/usr/bin:/bin", "HOME=/root", "LANG=C.UTF-8", ...(env.GUEST ?? "").split("\n").filter(Boolean)],
   translator: new WebAssembly.Module(fs.readFileSync(here("../target/wasm32-unknown-unknown/release/x86.wasm"))),
 });
