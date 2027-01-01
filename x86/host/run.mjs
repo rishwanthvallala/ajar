@@ -13,9 +13,9 @@ const here = (f) => new URL(f, import.meta.url), runs = +(env.RUNS ?? 1);
 let cpu = process.cpuUsage();
 const failed = (e) => { console.error(e); process.exit(139); };
 host({
-  spawn(kind, workerData, heard, failed) {
-    const w = new Worker(here(`${kind}.mjs`), { workerData, resourceLimits: { stackSizeMb: kind === "thread" ? 64 : 4 } }).on("error", failed).on("message", heard);
-    return { terminate: () => w.terminate() };
+  spawn(file, heard, failed, workerData) {
+    const w = new Worker(here(`${file}.mjs`), { workerData, resourceLimits: { stackSizeMb: 64 } }).on("error", failed).on("message", heard);
+    return { post: (m) => w.postMessage(m), end: () => w.terminate() };
   },
   compile: (bytes) => new WebAssembly.Module(bytes),
   write() {}, // the kernel's worker does, itself

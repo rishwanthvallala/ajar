@@ -14,7 +14,7 @@ for (const c of commands) {
   await p.goto(url); await p.waitForFunction("globalThis.run");
   const r = await p.evaluate(async ([c, runs, env, loud, cwd]) => {
     let text = ""; const d = new TextDecoder();
-    const r = await run(c.startsWith("/") ? c.split(" ") : ["/bin/sh", "-c", c], { runs, env, loud, cwd, write: (fd, b) => { text += d.decode(b, { stream: true }); }, say: (s) => console.log(s) });
+    const r = await run(["/bin/sh", "-c", c], { runs, env, loud, cwd, write: (fd, b) => { text += d.decode(b, { stream: true }); }, say: (s) => console.log(s) });
     return { ...r, text };
   }, [c, +runs, (ROOT_ENV ?? "").split("\n").filter(Boolean), !!process.env.LOUD, process.env.CWD]);
   console.log(`$ ${c}\n${r.text.slice(0, +(process.env.SHOW ?? 1500))}-- exit ${r.code}, ${r.ms.join(", ")} ms, ${(r.fetched / 1048576).toFixed(1)} MB of files`);

@@ -14,13 +14,13 @@ export async function run(argv, { from = "image", env = [], cwd = "/root", write
     const ms = []; let fetched = 0;
     const failed = (e) => { say(`-- ${e?.message ?? e}`); h.end(); done({ code: 139, ms, fetched }); };
     const h = host({
-      spawn(kind, data, heard, failed) {
-        const w = new Worker("worker.js", { name: kind });
-        w.onerror = (e) => failed(`${kind}: ${e.message}`);
+      spawn(file, heard, failed, data) {
+        const w = new Worker(`${file}.js`, { name: file });
+        w.onerror = (e) => failed(`${file}: ${e.message}`);
         w.onmessage = ({ data: m }) => { if (m.fetched) fetched += m.fetched; else heard(m); };
-        w.postMessage({ ...data, kind });
+        if (data) w.postMessage(data);
         // A busy one goes on for two seconds after this in Chrome, and nobody is told when it stops
-        return { async terminate(quiet = () => true) { w.terminate(); for (let n = 0; n < 110 && !quiet(); n++) await new Promise((r) => setTimeout(r, 20)); } };
+        return { post: (m) => w.postMessage(m), end: () => { w.terminate(); return new Promise((r) => setTimeout(r, 2200)); } };
       },
       compile: (bytes) => WebAssembly.compile(bytes),
       write, say, failed,

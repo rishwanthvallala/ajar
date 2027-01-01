@@ -14,9 +14,9 @@ const stand = { name: "node", setup(b) {
 export async function make() {
   mkdirSync(OUT, { recursive: true });
   const all = { bundle: true, outdir: OUT, target: "es2022", logLevel: "warning", minify: true, keepNames: true };
-  await build({ ...all, entryPoints: ["kernel", "thread", "translate"].map((n) => here(`../host/${n}.mjs`)), format: "iife", plugins: [stand], inject: [here("globals.mjs")] });
+  await build({ ...all, entryPoints: { linux: here("../host/kernel.mjs"), worker: here("../host/worker.mjs") }, format: "iife", plugins: [stand], inject: [here("globals.mjs")] });
   await build({ ...all, entryPoints: [here("main.mjs")], format: "esm" });
-  for (const f of ["index.html", "worker.js"]) cpSync(here(f), OUT + f);
+  cpSync(here("index.html"), `${OUT}index.html`); cpSync(here("start.js"), `${OUT}kernel.js`);
   cpSync(here("../target/wasm32-unknown-unknown/release/x86.wasm"), `${OUT}x86.wasm`);
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) await make();

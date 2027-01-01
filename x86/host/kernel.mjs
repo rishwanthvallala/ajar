@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { files } from "./files.mjs";
 import crypto from "node:crypto";
 import { workerData, parentPort } from "node:worker_threads";
-import { AGAIN, ASK, TRANSLATOR, MODULES, ask, make, FILED, over, chan, stateOf, SYS, GO, RIP, CTID, TID, USED, SIGNAL, ALARM, FUTEX, END, OVER, KERNEL, SLOTS, THREADS, FS, GS, MXCSR, zero } from "./shared.mjs";
+import { AGAIN, ASK, TRANSLATOR, MODULES, ask, make, FILED, over, chan, stateOf, SYS, GO, RIP, CTID, TID, USED, SIGNAL, ALARM, FUTEX, END, OVER, LIVE, KERNEL, SLOTS, THREADS, FS, GS, MXCSR, zero } from "./shared.mjs";
 
 const { ctl, argv, env: begun, root, cwd: begin, trace } = workerData;
 const UID = workerData.uid;
@@ -21,15 +21,28 @@ class Fail extends Error { constructor(code) { super(code); this.code = code; } 
 class Space {
   constructor(exe) {
     this.id = ++Space.last; this.exe = exe; this.users = 1;
-    this.memory = new WebAssembly.Memory({ initial: 65536, maximum: 65536, shared: true });
-    this.views = over(this.memory); this.zeros = zero(this.memory); Object.assign(this, make());
-    this.brk = this.least = this.low = 0; this.mapped = []; this.used = new Uint8Array(65536); this.at = new Set();
+    const old = dead.findIndex((s) => !Atomics.load(s.own, LIVE));
+    if (old >= 0) { const s = dead.splice(old, 1)[0]; s.wipe(); for (const k of ["memory", "views", "zeros", "own", "code", "used"]) this[k] = s[k]; }
+    else { this.memory = new WebAssembly.Memory({ initial: 65536, maximum: 65536, shared: true }); this.views = over(this.memory); this.zeros = zero(this.memory); this.used = new Uint8Array(65536); Object.assign(this, make()); }
+    this.brk = this.least = this.low = 0; this.mapped = []; this.at = new Set(); this.own[LIVE] = 1;
     parentPort.postMessage({ space: { id: this.id, exe, memory: this.memory, own: this.own, code: this.code } });
   }
   /** Nobody is in it any more. */
-  leave() { if (--this.users) return; for (const t of threads) if (t?.m === this) threads[t.n] = null; if (workerData.runs > 1) ask(this.own, TRANSLATOR, chan(SLOTS) + ASK, 4); parentPort.postMessage({ end: this.id }); this.own[OVER] = 1; Atomics.add(this.own, TRANSLATOR, 1); Atomics.notify(this.own, TRANSLATOR); }
+  leave() { if (--this.users) return; for (const t of threads) if (t?.m === this) threads[t.n] = null; parentPort.postMessage({ end: this.id }); this.own[OVER] = 1; Atomics.add(this.own, TRANSLATOR, 1); Atomics.notify(this.own, TRANSLATOR);
+    // A new one costs what a small program does, and the browser is slow to take back an old one
+    if (this.used.reduce((n, x) => n + x, 0) * 65536 + this.brk - this.least < 128 << 20 && dead.push(this) > 8) dead.shift();
+  }
+  /** As new, now that its workers have all left it. */
+  wipe() {
+    // Above `brk` there is nothing: it is cleared when it goes down
+    this.zeros(0, 0x400000); if (this.brk > 0x400000) this.zeros(0x400000, this.brk - 0x400000); this.zeros(TOP, STACK_SIZE);
+    for (let k = 0; k < 65536; k++) if (this.used[k]) this.zeros(k * 65536, 65536);
+    this.used.fill(0); this.own.fill(0);
+  }
 }
-Space.last = 0;
+/** Memories that nobody is in any more, to be used again. */
+const dead = [];
+Space.last = 0; Space.threads = 1;
 class Process {
   constructor(parent) { this.pid = ++last; this.parent = parent; this.m = null; this.fds = []; this.shut = new Set(); this.cwd = begin; this.handlers = new Map(); this.pending = []; this.status = null; this.children = new Set(); this.group = parent?.group ?? this.pid; this.held = null; }
 }
@@ -427,8 +440,8 @@ function thread(p, m, c, tls, stack, tid = ++last) {
     n = 0; while (n < SLOTS && (bound[n] || Atomics.load(ctl, chan(n) + USED))) n++;
     let i = 0; while (m.at.has(i) || bound.some((b) => b?.m === m && b.i === i)) i++;
     if (n === SLOTS || i >= THREADS) throw new Fail("EAGAIN");
-    ctl.fill(0, chan(n), chan(n) + 32); ctl[chan(n) + USED] = 1; bound[n] = { m, i }; m.own.fill(0, chan(n), chan(n) + 32);
-    parentPort.postMessage({ thread: { space: m.id, n, i } });
+    ctl.fill(0, chan(n), chan(n) + 32); const used = ctl[chan(n) + USED] = ++Space.threads; bound[n] = { m, i }; m.own.fill(0, chan(n), chan(n) + 32);
+    Atomics.add(m.own, LIVE, 1); parentPort.postMessage({ thread: { space: m.id, n, i, used } });
   }
   const i = bound[n].i, s = stateOf(i), { u8, r, dv, u32 } = m.views(), k = chan(n);
   if (c) u8.set(M.views().u8.subarray(c.s, c.s + 1024), s); else u8.fill(0, s, s + 1024);

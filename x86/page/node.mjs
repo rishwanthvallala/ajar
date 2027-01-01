@@ -1,7 +1,7 @@
 // What the workers use of Node, in a page: put in its place by build.mjs, so that they are
 // the same files in both.
 export const workerData = self.given;
-export const parentPort = { postMessage: (m, t) => self.postMessage(m, t) };
+export const parentPort = { postMessage: (m, t) => self.postMessage(m, t), on(what, heard) { self.onmessage = (e) => heard(e.data); } };
 
 const said = new TextEncoder(), read = new TextDecoder();
 export class Buffer extends Uint8Array {
@@ -19,7 +19,7 @@ export class Buffer extends Uint8Array {
 }
 
 export const process = {
-  env: self.given.vars ?? {},
+  env: self.given?.vars ?? {},
   // Each worker's `performance.now` is from when it began, and the program's threads compare theirs
   hrtime: { bigint: () => BigInt(Math.round((performance.timeOrigin + performance.now()) * 1e6)) },
   cpuUsage: () => ({ user: Math.round(performance.now() * 1000), system: 0 }),
@@ -33,7 +33,7 @@ const crypto = {
 
 /** The image: {at: where its files are, tree}. A folder is {m: mode, t: time, c: {name: node}},
  *  a file {m, t, s: size, h: what it is called there}, a link {m, t, l: to where}. */
-const image = self.given.image, no = () => { throw new Error("a page has no such thing"); };
+const image = self.given?.image, no = () => { throw new Error("a page has no such thing"); };
 const node = (p) => { let n = image.tree; for (const x of p.split("/")) if (x) n = n.c[x]; return n; };
 const fs = {
   readdirSync: (p) => Object.keys(node(p).c ?? {}).map((name) => ({ name })),
