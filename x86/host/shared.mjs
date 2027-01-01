@@ -39,11 +39,16 @@ export function over(memory) {
   const v = { dv: null, u8: null, i32: null, u32: null, r: null };
   return () => { if (!v.dv) { const b = memory.buffer; v.dv = new DataView(b); v.u8 = new Uint8Array(b); v.i32 = new Int32Array(b); v.u32 = new Uint32Array(b); v.r = new BigInt64Array(b); } return v; };
 }
+/** How often to look again before going to sleep: some microseconds, in which most answers come.
+ *  To fall asleep and be woken is 6 of them, 30 in Firefox, and was most of what a system call
+ *  cost. With 3,000 Firefox still slept. */
+export const SPIN = 20000;
 /** Ask at `at`, ring, and wait for it to be 0 again. `look` comes before every wait. */
 export function ask(ctl, bell, at, what = 1, look) {
   Atomics.store(ctl, at, what);
   look?.();
   Atomics.add(ctl, bell, 1);
   Atomics.notify(ctl, bell);
+  for (let n = SPIN; n && Atomics.load(ctl, at) !== 0; n--) ;
   while (Atomics.load(ctl, at) !== 0) Atomics.wait(ctl, at, what);
 }

@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { files } from "./files.mjs";
 import crypto from "node:crypto";
 import { workerData, parentPort } from "node:worker_threads";
-import { AGAIN, ASK, TRANSLATOR, MODULES, ask, make, FILED, TABLES, mark, over, chan, stateOf, SYS, GO, RIP, CTID, TID, USED, SIGNAL, ALARM, FUTEX, END, OVER, LIVE, KERNEL, SLOTS, THREADS, FS, GS, MXCSR, zero } from "./shared.mjs";
+import { AGAIN, ASK, TRANSLATOR, MODULES, ask, make, FILED, TABLES, mark, SPIN, over, chan, stateOf, SYS, GO, RIP, CTID, TID, USED, SIGNAL, ALARM, FUTEX, END, OVER, LIVE, KERNEL, SLOTS, THREADS, FS, GS, MXCSR, zero } from "./shared.mjs";
 
 const { ctl, argv, env: begun, root, cwd: begin, trace } = workerData;
 const UID = workerData.uid;
@@ -606,5 +606,6 @@ for (;;) {
   // Asleep on something of the program's own: woken until it has asked
   for (const t of pokes) if (threads[t.n] !== t || !ctl[chan(t.n) + ALARM]) pokes.delete(t); else { const at = ctl[chan(t.n) + FUTEX]; if (at) Atomics.notify(t.m.views().i32, at >>> 2); by = Math.min(by, performance.now() + 2); }
   if (changed || ending) continue;
+  let k = SPIN; while (k && Atomics.load(ctl, KERNEL) === bell) k--; if (k) continue;
   Atomics.wait(ctl, KERNEL, bell, by === Infinity ? Infinity : Math.max(0, by - performance.now()));
 }
