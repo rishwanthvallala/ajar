@@ -4,6 +4,8 @@ const two = [1, Math.log2(10), Math.LOG2E, Math.PI, Math.log10(2), Math.LN2, 0];
 export function x87(views) {
   const st = new Float64Array(8), whole = new Array(8).fill(null);
   let top = 0, cw = 0x37f, sw = 0;
+  /** As it is now, to be had again: a signal's handler has it meanwhile. */
+  const hold = () => { const a = st.slice(), b = whole.slice(), c = [top, cw, sw]; return () => { st.set(a); b.forEach((x, k) => { whole[k] = x; }); [top, cw, sw] = c; }; };
   const get = (n) => st[(top + n) & 7];
   const set = (n, v, w = null) => { st[(top + n) & 7] = v; whole[(top + n) & 7] = w; };
   const push = (v, w) => { top = (top - 1) & 7; set(0, v, w); };
@@ -97,5 +99,5 @@ export function x87(views) {
     }
     throw new Error(`x87: ${x.toString(16)} is not known`);
   }
-  return { run, get cw() { return cw; }, set cw(v) { cw = v; } };
+  return { hold, run, get cw() { return cw; }, set cw(v) { cw = v; } };
 }

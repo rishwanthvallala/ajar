@@ -19,7 +19,7 @@ for (let v = 1; v <= +VISITS; v++) {
   console.log(`${BROWSER} ${b.browser()?.version() ?? ""}${VISITS > 1 ? `, visit ${v}` : ""}`);
   for (const c of commands) {
     const p = await b.newPage(); p.on("console", (m) => console.log(m.text())); p.on("pageerror", (e) => console.log(`page: ${e.stack}`));
-    await p.goto(url); await p.waitForFunction("globalThis.run");
+    await p.goto(`${url}?quiet`); await p.waitForFunction("globalThis.run");
     const r = await p.evaluate(async ([c, given]) => {
       let text = ""; const d = new TextDecoder();
       const r = await run(["/bin/sh", "-c", c], { ...given, write: (fd, b) => { text += d.decode(b, { stream: true }); }, say: (s) => console.log(s) });

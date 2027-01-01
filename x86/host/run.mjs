@@ -1,7 +1,7 @@
 // Runs an x86-64 Linux program under Node, translated: node run.mjs [-v] [-t] <program> [arguments]
 // ROOT: the folder that is / to it. GUEST: what is in its environment, NAME=value, a line each.
 // UID_: whose it is, and every file with it; root's without.
-// RUNS: how often, from the second on with what the runs before had translated.
+// TTY=1: it has this terminal. RUNS: how often, from the second on with what the runs before had translated.
 import fs from "node:fs";
 import { Worker } from "node:worker_threads";
 import { host } from "./host.mjs";
@@ -12,7 +12,8 @@ for (; argv[0]?.startsWith("-"); argv.shift()) { if (argv[0] === "-v") loud = tr
 const here = (f) => new URL(f, import.meta.url), runs = +(env.RUNS ?? 1);
 let cpu = process.cpuUsage();
 const failed = (e) => { console.error(e); process.exit(139); };
-host({
+const tty = !!env.TTY && { rows: process.stdout.rows, cols: process.stdout.columns };
+const h = host({
   spawn(file, heard, failed, workerData) {
     const w = new Worker(here(`${file}.mjs`), { workerData, resourceLimits: { stackSizeMb: 64 } }).on("error", failed).on("message", heard);
     return { post: (m) => w.postMessage(m), end: () => w.terminate() };
@@ -24,7 +25,11 @@ host({
   failed,
   clock: () => { const was = cpu; cpu = process.cpuUsage(); return `, ${JSON.stringify(process.cpuUsage(was))}`; },
 }, {
-  argv, runs, room: +(env.ROOM ?? 40 << 20), loud, trace, rest: +(env.REST ?? 0), more: +(env.MORE ?? 40), keep: env.KEEP, uid: +(env.UID_ ?? 0), root: env.ROOT ?? "", cwd: env.CWD ?? (env.ROOT ? "/root" : process.cwd()),
+  argv, runs, tty, room: +(env.ROOM ?? 40 << 20), loud, trace, rest: +(env.REST ?? 0), more: +(env.MORE ?? 40), keep: env.KEEP, uid: +(env.UID_ ?? 0), root: env.ROOT ?? "", cwd: env.CWD ?? (env.ROOT ? "/root" : process.cwd()),
   env: ["PATH=/opt/node/bin:/usr/bin:/bin", "HOME=/root", "LANG=C.UTF-8", ...(env.GUEST ?? "").split("\n").filter(Boolean)],
   translator: new WebAssembly.Module(fs.readFileSync(here("../target/wasm32-unknown-unknown/release/x86.wasm"))),
 });
+if (tty) {
+  process.on("message", (m) => h.resize(m.rows, m.cols)); // tests/tty.mjs's
+  process.stdin.setRawMode?.(true); process.stdin.on("data", (b) => h.type(b)); process.stdout.on("resize", () => h.resize(process.stdout.rows, process.stdout.columns));
+}

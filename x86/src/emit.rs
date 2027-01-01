@@ -19,6 +19,8 @@ pub mod state {
     pub const MXCSR: u32 = 432;
     /// MMX's eight, apart from the x87's, with which a real one shares them: programs say `emms` between.
     pub const MM: u32 = 448;
+    /// Not 0: there is a signal, and it is to go back to the host with its address. See thread.mjs.
+    pub const POKE: u32 = 520;
     /// Where the functions called by address were last found: an address and a place in the table.
     pub const FOUND: u32 = 1024;
     pub const FOUND_MASK: i32 = 2047;

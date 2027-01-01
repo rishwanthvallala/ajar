@@ -19,7 +19,7 @@ export function image(root) {
   };
   return { tree: JSON.stringify(look(root)), files };
 }
-const TYPES = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm", ".json": "application/json" };
+const TYPES = { ".css": "text/css", ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm", ".json": "application/json" };
 export async function serve(root, port = 0) {
   // BUILT=1: where esbuild is another system's, as in a container
   if (!process.env.BUILT) await (await import("./build.mjs")).make();

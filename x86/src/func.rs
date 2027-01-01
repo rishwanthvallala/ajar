@@ -207,7 +207,9 @@ impl Whole<'_, '_> {
         self.out.get(t).i32(1).op(0x6b).tee(t).op(0x45).if_(VOID);
         let mask = self.changed(from) | self.wanted[to] & FLAGS;
         self.put(mask);
-        self.leave(self.blocks[to].at);
+        let at = self.blocks[to].at;
+        self.out.get(S).mem(0x28, state::POKE).if_(VOID).i32(at as i32).op(0x0f).end();
+        self.leave(at);
         self.out.end();
     }
     fn leave(&mut self, at: u32) {

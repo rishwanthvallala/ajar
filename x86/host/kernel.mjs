@@ -4,7 +4,8 @@ import fs from "node:fs";
 import { files } from "./files.mjs";
 import crypto from "node:crypto";
 import { workerData, parentPort } from "node:worker_threads";
-import { AGAIN, ASK, TRANSLATOR, MODULES, ask, make, FILED, TABLES, mark, SPIN, over, chan, stateOf, SYS, GO, RIP, CTID, TID, USED, SIGNAL, ALARM, FUTEX, END, OVER, LIVE, KERNEL, SLOTS, THREADS, FS, GS, MXCSR, zero } from "./shared.mjs";
+import { Tty, ROWS, COLS } from "./tty.mjs";
+import { AGAIN, ASK, TRANSLATOR, MODULES, ask, make, FILED, TABLES, mark, SPIN, over, chan, stateOf, SYS, GO, RIP, CTID, TID, USED, SIGNAL, ALARM, FUTEX, END, OVER, LIVE, KERNEL, SLOTS, THREADS, FS, GS, MXCSR, FOUND, POKE, zero } from "./shared.mjs";
 
 const { ctl, argv, env: begun, root, cwd: begin, trace } = workerData;
 const UID = workerData.uid;
@@ -45,7 +46,7 @@ class Space {
 const dead = [];
 Space.last = 0; Space.threads = 1;
 class Process {
-  constructor(parent) { this.pid = ++last; this.parent = parent; this.m = null; this.fds = []; this.shut = new Set(); this.cwd = begin; this.handlers = new Map(); this.pending = []; this.status = null; this.children = new Set(); this.group = parent?.group ?? this.pid; this.held = null; }
+  constructor(parent) { this.pid = ++last; this.parent = parent; this.m = null; this.fds = []; this.shut = new Set(); this.cwd = begin; this.handlers = new Map(); this.pending = []; this.status = null; this.children = new Set(); this.group = parent?.group ?? this.pid; this.held = null; this.stopped = 0; this.news = 0; }
 }
 let last = 99, P = null, M = null, T = null; // the last number given; who asks now
 const threads = [], processes = new Map();
@@ -100,6 +101,40 @@ class Outer {
   stat() { return fs.fstatSync(this.h, { bigint: true }); }
   close() {}
 }
+/** One number for the terminal: they all have the same one. */
+class Screen {
+  constructor(name, flags) { this.name = name; this.flags = flags; this.users = 1; this.kind = "tty"; }
+  read(b, _, c) {
+    if (P.group !== tty.group) { if (about(P, 21) === "none" || has(c.t.mask, 21)) throw new Fail("EIO"); tell(P.group, 21); return WAIT; }
+    const n = tty.read(b); if (n !== null) return n;
+    const ms = tty.patience; return ms < 0 || !c ? WAIT : until(c, ms, 0);
+  }
+  write(b) { return tty.write(b); }
+  poll() { return OUT | (tty.some ? IN : 0); }
+  stat() { return vfs.get("/dev/pts/0"); }
+  close() {}
+  ioctl(what, at) {
+    const { u8, dv } = views(), set = (x) => { dv.setUint32(at, x, true); return 0; };
+    switch (what) {
+      case 0x5401: u8.set(tty.settings, at); return 0;
+      case 0x5404: tty.flush(); // falls through
+      case 0x5402: case 0x5403: tty.settings = u8.slice(at, at + 36); changed = true; return 0;
+      case 0x5413: dv.setUint16(at, tty.keys[ROWS], true); dv.setUint16(at + 2, tty.keys[COLS], true); dv.setUint32(at + 4, 0, true); return 0;
+      case 0x5414: tty.keys[ROWS] = dv.getUint16(at, true); tty.keys[COLS] = dv.getUint16(at + 2, true); tell(tty.group, 28); return 0;
+      case 0x540f: return set(tty.group);
+      case 0x5410: tty.group = dv.getUint32(at, true); return 0;
+      case 0x5429: return set(first);
+      case 0x541b: return set(tty.left);
+      case 0x540b: tty.flush(at); return 0;
+      case 0x5409: case 0x540a: case 0x540e: case 0x5422: case 0x5425: return 0;
+    }
+    throw new Fail("EINVAL");
+  }
+}
+/** A signal for everybody in a group, from the terminal. */
+function tell(group, sig) { const was = [P, M]; for (const p of [...processes.values()]) if (p.group === group && p.status === null) send(p, sig, null, 128); [P, M] = was; changed = true; }
+const out1 = new Outer(1, "screen", 1);
+const tty = workerData.keys ? new Tty(workerData.keys, 0, (b) => out1.write(b), tell) : null;
 class File {
   constructor(node, name, flags) { this.node = node; this.name = name; this.flags = flags; this.users = 1; this.pos = 0; this.dir = null; this.kind = node.isDir ? "dir" : node.isFile ? "file" : "other"; }
   read(b, pos) {
@@ -218,6 +253,7 @@ const open = (dir, p, flags, mode) => {
   if (name.startsWith("/proc/")) { const v = proc(name); if (v === null) throw new Fail("ENOENT"); const f = new Pipe(stream(), null); f.r.parts.push(Buffer.from(v)); f.r.size = v.length; return add(f); }
   if (!text(p)) throw new Fail("ENOENT");
   const { node, path } = vfs.open(name, flags, mode & ~(P.umask ?? 0o22));
+  if (node.special === "tty") { if (!tty) throw new Fail("ENXIO"); return add(new Screen("/dev/pts/0", flags), 0, !!(flags & 0x80000)); }
   return add(new File(node, path, flags), 0, !!(flags & 0x80000));
 };
 function proc(name) {
@@ -235,7 +271,7 @@ let runs = workerData.runs, ending = false;
 /** The numbers of the call, and of what asked. `c` is its own: a deadline is kept there. */
 let segment = 0; const segments = new Map();
 const calls = {
-  0: (n, at, len) => { const f = fd(n); return block(f, f.read(span(at, len))); },
+  0: (n, at, len, _4, _5, _6, c) => { const f = fd(n); return block(f, f.read(span(at, len), undefined, c)); },
   1: (n, at, len) => { const f = fd(n); return block(f, f.write(span(at, len))); },
   2: (p, f, m) => open(-100, p, f, m),
   3: (n) => { close(n); return 0; },
@@ -258,7 +294,7 @@ const calls = {
   10: (at, len, prot) => { if (prot & 2) touch(at, up(len)); return 0; },
   11: (at, len) => { drop(at, up(len)); return 0; },
   12: (at) => { if (at >= M.least && at < M.least + HEAP) { if (at < M.brk) { views().u8.fill(0, at, M.brk); } M.brk = at; } return M.brk; },
-  16: (n, what, at) => { const f = fd(n); if (what === 0x5421) { f.flags = views().u32[at >>> 2] ? f.flags | 0x800 : f.flags & ~0x800; return 0; } if (what === 0x5451) { P.shut.add(n); return 0; } if (what === 0x5450) { P.shut.delete(n); return 0; } throw new Fail("ENOTTY"); },
+  16: (n, what, at) => { const f = fd(n); if (what === 0x5421) { f.flags = views().u32[at >>> 2] ? f.flags | 0x800 : f.flags & ~0x800; return 0; } if (what === 0x5451) { P.shut.add(n); return 0; } if (what === 0x5450) { P.shut.delete(n); return 0; } if (f.ioctl) return f.ioctl(what, at); if (what === 0x541b && f.r) { views().i32[at >>> 2] = f.r.size; return 0; } throw new Fail("ENOTTY"); },
   17: (n, at, len, off) => fd(n).read(span(at, len), off), 18: (n, at, len, off) => fd(n).write(span(at, len), off),
   19: (n, at, k) => many(fd(n), at, k, "read"), 20: (n, at, k) => many(fd(n), at, k, "write"), 295: (n, at, k, off) => many(fd(n), at, k, "read", off), 296: (n, at, k, off) => many(fd(n), at, k, "write", off),
   21: (p) => calls[269](-100, p), 269: (dir, p, mode) => { find(dir, p); return 0; }, 439: (dir, p, mode) => calls[269](dir, p, mode),
@@ -287,10 +323,27 @@ const calls = {
   59: (at, args, vars) => { const list = (a) => { const out = []; if (a) for (const { dv } = views(); ; a += 8) { const s = dv.getUint32(a, true); if (!s) break; out.push(text(s)); } return out; }; exec(full(-100, text(at)), text(at), list(args), list(vars)); return GONE; },
   60: (code, _2, _3, _4, _5, _6, c) => { threads[c.n] = null; ctl[c.k + TID] = 0; c.t.m.at.delete(c.t.i); if (!--P.count) { end(P, (code & 255) << 8); return GONE; } return 0; },
   231: (code) => { end(P, (code & 255) << 8); return GONE; },
+  23: (n, r, w, e, time, _6, c) => { const d = views().dv; return calls[270](n, r, w, e, 0, 0, c, time ? Number(d.getBigInt64(time, true)) * 1000 + Number(d.getBigInt64(time + 8, true)) / 1000 : -1); },
+  270: (n, r, w, e, time, mask, c, ms) => {
+    const { dv, u8 } = views(), t = c.t, size = Math.ceil(n / 64) * 8, set = (at, k) => at && u8[at + (k >> 3)] >> (k & 7) & 1;
+    if (ms === undefined) ms = time ? Number(dv.getBigInt64(time, true)) * 1000 + Number(dv.getBigInt64(time + 8, true)) / 1e6 : -1;
+    const own = mask && dv.getUint32(mask, true); if (own && t.was === null) { t.was = t.mask; t.mask = dv.getBigUint64(own, true) & ~0x40100n; }
+    const got = [[], [], []]; let any = 0;
+    for (let k = 0; k < n; k++) {
+      const x = [set(r, k), set(w, k), set(e, k)]; if (!x[0] && !x[1] && !x[2]) continue;
+      const m = fd(k).poll(); if (x[0] && m & (IN | HUP | ERR)) { got[0].push(k); any++; } if (x[1] && m & (OUT | ERR)) { got[1].push(k); any++; }
+    }
+    if (!any && until(c, ms, 0) === WAIT) return WAIT;
+    [r, w, e].forEach((at, j) => { if (!at) return; u8.fill(0, at, at + size); for (const k of got[j]) u8[at + (k >> 3)] |= 1 << (k & 7); });
+    if (own && !due(t)) { t.mask = t.was; t.was = null; }
+    return any;
+  },
   61: (pid, at, how, usage) => {
     const k = [...P.children].filter((p) => (pid | 0) === -1 || p.pid === (pid | 0) || (pid | 0) < -1 && p.group === -(pid | 0) || !pid && p.group === P.group);
     if (!k.length) throw new Fail("ECHILD");
     const p = k.find((p) => p.status !== null);
+    const s = !p && k.find((p) => p.news && how & (p.news === 18 ? 8 : 2));
+    if (s) { if (at) views().i32[at >>> 2] = s.news === 18 ? 0xffff : s.news << 8 | 0x7f; s.news = 0; return s.pid; }
     if (!p) return how & 1 ? 0 : WAIT;
     if (at) views().i32[at >>> 2] = p.status; if (usage) views().u8.fill(0, usage, usage + 144);
     P.children.delete(p); processes.delete(p.pid); return p.pid;
@@ -333,7 +386,7 @@ const calls = {
   84: (p) => calls[263](-100, p, 0x200), 87: (p) => calls[263](-100, p, 0), 263: (d, p, f) => { if (f & 0x200) vfs.rmdir(name(d, p)); else vfs.unlink(name(d, p)); return 0; },
   86: (a, b) => calls[265](-100, a, -100, b, 0), 265: (d, a, e, b) => { vfs.link(name(d, a), name(e, b)); return 0; },
   88: (a, b) => calls[266](a, -100, b), 266: (a, d, b) => { vfs.symlink(text(a), name(d, b)); return 0; },
-  89: (p, at, n) => calls[267](-100, p, at, n), 267: (d, p, at, n) => { const s = text(p); if (s === "/proc/self/exe") return put(at, n, M.exe); if (s.startsWith("/proc/self/fd/")) return put(at, n, fd(+s.slice(14)).name ?? "pipe:[1]"); return put(at, n, vfs.readlink(full(d | 0, s))); },
+  89: (p, at, n) => calls[267](-100, p, at, n), 267: (d, p, at, n) => { const s = text(p); if (s === "/proc/self/exe") return put(at, n, M.exe); if (/^\/(proc\/self|dev)\/fd\//.test(s)) return put(at, n, fd(+s.slice(s.lastIndexOf("/") + 1)).name ?? "pipe:[1]"); return put(at, n, vfs.readlink(full(d | 0, s))); },
   90: (p, m) => { const n = find(-100, p); n.mode = n.mode & ~0o7777 | m & 0o7777; return 0; }, 91: (n, m) => { chmod(fd(n).node, m); return 0; }, 268: (d, p, m) => { const n = find(d, p); n.mode = n.mode & ~0o7777 | m & 0o7777; return 0; }, 452: () => { throw new Fail("ENOSYS"); },
   92: () => 0, 93: () => 0, 94: () => 0, 260: () => 0,
   97: (what, at) => calls[302](0, what, 0, at), 160: () => 0,
@@ -393,30 +446,48 @@ const done = (k) => { Atomics.store(ctl, k + SYS, 0); Atomics.notify(ctl, k + SY
 
 // ---- signals ----
 
-const has = (mask, sig) => mask >> BigInt(sig - 1) & 1n, IGNORED = new Set([17, 18, 19, 20, 21, 22, 23, 28]);
-/** What a process does about one: "end", "none", or the bytes of its handler. */
-function about(p, sig) { const h = p.handlers.get(sig), to = h && sig !== 9 ? new DataView(h.buffer).getUint32(0, true) : 0; return to > 1 ? h : to === 1 || IGNORED.has(sig) ? "none" : "end"; }
+const has = (mask, sig) => mask >> BigInt(sig - 1) & 1n, IGNORED = new Set([17, 18, 23, 28]), STOPS = new Set([19, 20, 21, 22]);
+/** What a process does about one: "end", "none", "stop", or the bytes of its handler. */
+function about(p, sig) { const h = p.handlers.get(sig), to = h && sig !== 9 && sig !== 19 ? new DataView(h.buffer).getUint32(0, true) : 0; return to > 1 ? h : to === 1 || IGNORED.has(sig) ? "none" : STOPS.has(sig) ? "stop" : "end"; }
+/** Is there nobody who could go on with a group that stopped? Then it does not. */
+const alone = (g) => ![...processes.values()].some((p) => p.group === g && p.status === null && p.parent && p.parent.status === null && p.parent.group !== g);
+/** It does nothing until it is told to go on, and who began it hears. */
+function halt(p, sig) {
+  if (p.stopped || sig !== 19 && alone(p.group)) return;
+  p.stopped = p.news = sig; for (const t of threads) if (t?.p === p && !waiting.has(t.n)) rouse(t);
+  heard1(p, 5);
+}
+function resume(p) { if (!p.stopped) return; p.stopped = 0; p.news = 18; p.pending = p.pending.filter((x) => !STOPS.has(x.sig)); heard1(p, 6); }
+function heard1(p, code) { changed = true; const q = p.parent, h = q?.handlers.get(17); if (q && !(h && new DataView(h.buffer).getUint32(8, true) & 1)) send(q, 17, null, code); }
 /** The first that this thread is to have now. */
 const due = (t) => t.pending.length || t.p.pending.length ? t.pending.find((x) => !has(t.mask, x.sig)) ?? t.p.pending.find((x) => !has(t.mask, x.sig)) : undefined;
 function send(p, sig, t = null, code = 0) {
   if (!sig) return;
+  if (sig === 18) resume(p);
   const what = about(p, sig), all = threads.filter((x) => x?.p === p);
   if (what === "none" && !(t ? [t] : all).every((x) => has(x.mask, sig))) return;
   const list = (t ?? p).pending; if (!list.some((x) => x.sig === sig)) list.push({ sig, code, pid: P?.pid ?? 0 });
   t ??= all.find((x) => !has(x.mask, sig)); if (!t || has(t.mask, sig)) { changed = true; return; } // a Signals may be waited for
   if (what === "end") return end(p, sig);
+  if (what === "stop") { (list === p.pending ? p : t).pending = list.filter((x) => x.sig !== sig); return halt(p, sig); }
   rouse(t);
 }
 /** It is to hear of a signal: now if it waits here, and else when it next asks for anything. */
 function rouse(t) {
   Atomics.store(ctl, chan(t.n) + ALARM, 1); Atomics.notify(ctl, chan(t.n) + ALARM);
-  if (waiting.has(t.n)) { const p = P, m = M; if (!waiting.get(t.n).firm) changed = true; P = p; M = m; } else pokes.add(t);
+  if (waiting.has(t.n)) { const p = P, m = M; if (!waiting.get(t.n).firm) changed = true; P = p; M = m; }
+  else {
+    pokes.add(t);
+    // It may be computing, and ask for nothing: its loops look at this now and then, and its jumps by
+    // address find nothing they know any more, and come to where it looks
+    const { i32 } = t.m.views(), f = (t.s + FOUND) >>> 2; i32[(t.s + POKE) >>> 2] = 1; for (let k = 0; k < 4096; k += 2) i32[f + k] = 0;
+  }
 }
 /** Into its handler: what it was at goes on its stack, as Linux would have it there. */
 function into(t, nr = -1) {
   const x = due(t); if (!x) return;
   for (const l of [t.pending, t.p.pending]) { const i = l.indexOf(x); if (i >= 0) l.splice(i, 1); }
-  const h = about(t.p, x.sig); if (h === "none") return into(t, nr); if (h === "end") return end(t.p, x.sig);
+  const h = about(t.p, x.sig); if (h === "none") return into(t, nr); if (h === "end") return end(t.p, x.sig); if (h === "stop") { halt(t.p, x.sig); return into(t, nr); }
   const a = new DataView(h.buffer), flags = a.getUint32(8, true), { dv, u8, r } = t.m.views(), g = t.s / 8, k = chan(t.n);
   // Asked for again when the handler is done, if it wants that: rip is at the syscall then
   if (nr >= 0 && flags & 0x10000000 && [0, 1, 19, 20, 61, 247].includes(nr)) { r[g] = BigInt(nr); ctl[k + RIP] -= 2; }
@@ -464,7 +535,7 @@ function thread(p, m, c, tls, stack, tid = ++last) {
   }
   const i = bound[n].i, s = stateOf(i), { u8, r, dv, u32 } = m.views(), k = chan(n);
   if (c) u8.set(M.views().u8.subarray(c.s, c.s + 1024), s); else u8.fill(0, s, s + 1024);
-  u8.fill(0, s + 1024, s + 1024 + 16384); m.at.add(i);
+  u8.fill(0, s + POKE, s + 1024 + 16384); m.at.add(i);
   r[s / 8] = 0n; if (stack) r[s / 8 + 4] = BigInt(stack); if (tls) u32[(s + FS) >>> 2] = tls;
   ctl[k + TID] = tid; ctl[k + RIP] = c ? ctl[c.k + RIP] : 0; ctl[k + CTID] = ctl[k + ALARM] = ctl[k + SIGNAL] = ctl[k + FUTEX] = 0;
   return threads[n] = { n, i, s, m, p, tid, mask: c ? c.t.mask : 0n, was: null, alt: null, pending: [] };
@@ -575,7 +646,8 @@ let ready = 0; // workers that wait in the memory about to be used
  *  one module, and workers wait for its threads. The main thread sees to those. */
 function start(warm) {
   P = new Process(null); first = P.pid; processes.clear(); alarms.clear(); processes.set(first, P); P.cwd = begin; pokes.clear();
-  for (const n of [0, 1, 2]) P.fds[n] = new Outer(n, ["/dev/stdin", "/dev/stdout", "/dev/stderr"][n], n ? 1 : 0);
+  if (tty) { tty.group = P.group; tty.flush(); }
+  for (const n of [0, 1, 2]) P.fds[n] = tty ? new Screen("/dev/pts/0", 2) : new Outer(n, ["/dev/stdin", "/dev/stdout", "/dev/stderr"][n], n ? 1 : 0);
   let name = argv[0];
   if (!name.includes("/")) name = begun.find((x) => x.startsWith("PATH=")).slice(5).split(":").map((d) => `${d}/${name}`).find((p) => { try { return vfs.get(p); } catch { return false; } }) ?? name;
   warming = !!warm;
@@ -586,8 +658,10 @@ try { start(); } catch (e) { parentPort.postMessage({ say: `${argv[0]}: ${e.mess
 for (;;) {
   if (ending) { ending = false; if (--runs < 1) break; Atomics.wait(ctl, AGAIN, 0); ctl[AGAIN] = 0; start(true); }
   const bell = Atomics.load(ctl, KERNEL);
+  if (tty?.listen()) changed = true;
   for (let n = 0; n < threads.length; n++) {
     const what = threads[n] ? Atomics.load(ctl, chan(n) + SYS) : 0;
+    if (what && threads[n].p.stopped) continue;
     if (what === 1 && !waiting.has(n)) answer(n, true);
     // It has heard that there is a signal
     if (what === 2) { const t = threads[n]; P = t.p; M = t.m; pokes.delete(t); ctl[chan(n) + ALARM] = 0; into(t); if (threads[n] === t) done(chan(n)); }
@@ -596,7 +670,7 @@ for (;;) {
   let by = Infinity;
   for (;;) {
     const again = changed; changed = false;
-    for (const n of [...waiting.keys()]) { const c = waiting.get(n); if (c && (again || c.by <= performance.now())) answer(n, false); }
+    for (const n of [...waiting.keys()]) { const c = waiting.get(n); if (c && !c.t.p.stopped && (again || c.by <= performance.now())) answer(n, false); }
     if (!changed) break;
   }
   for (const c of waiting.values()) if (c.by < by) by = c.by;

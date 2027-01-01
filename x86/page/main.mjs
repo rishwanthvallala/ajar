@@ -10,13 +10,14 @@ const packs = new Map();
 const images = new Map();
 const image = (name) => { if (!images.has(name)) images.set(name, fetch(`${name}.json`).then((r) => r.json()).then((tree) => ({ tree, at: new URL("files/", location.href).href }))); return images.get(name); };
 
-/** To its end: {code, ms: one for each run, fetched: bytes of files}. */
-export async function run(argv, { from = "image", env = [], cwd = "/root", write = () => {}, say = () => {}, ...rest } = {}) {
+/** Begins a program: {done: a promise of {code, ms: one for each run, fetched: bytes of files},
+ *  type, resize, end}. With `tty`, {rows, cols}, it has a terminal, and the last three are its keys. */
+export async function begin(argv, { from = "image", env = [], cwd = "/root", write = () => {}, say = () => {}, ...rest } = {}) {
   const [tr, im] = await Promise.all([translator, image(from)]);
-  return new Promise((done) => {
+  let h; const done = new Promise((done) => {
     const ms = []; let fetched = 0;
     const failed = (e) => { say(`-- ${e?.message ?? e}`); h.end(); done({ code: 139, ms, fetched }); };
-    const h = host({
+    h = host({
       spawn(file, heard, failed, data) {
         const w = new Worker(`${file}.js`, { name: file });
         w.onerror = (e) => failed(`${file}: ${e.message}`);
@@ -30,16 +31,7 @@ export async function run(argv, { from = "image", env = [], cwd = "/root", write
       exit(code, t, n) { ms.push(Math.round(t)); if (n >= (rest.runs ?? 1)) setTimeout(() => done({ code, ms, fetched, settled: async () => { await h.settled(); await kept.settled(); } })); },
     }, { argv, env: [...ENV, ...env], cwd, root: "/", room: 600 << 10, translator: tr, image: im, packs, kept, ...rest });
   });
+  return { done, type: h.type, resize: h.resize, end: h.end };
 }
-globalThis.run = run;
-
-const form = document.querySelector("form"), out = document.querySelector("pre"), line = form.querySelector("input"), button = form.querySelector("button");
-form.onsubmit = async (e) => {
-  e.preventDefault(); button.disabled = true;
-  const dec = new TextDecoder(), put = (s, c) => { const x = document.createElement("span"); x.className = c; x.textContent = s; out.append(x); scrollTo(0, document.body.scrollHeight); };
-  put(`$ ${line.value}\n`, "ask");
-  const r = await run(["/bin/sh", "-c", line.value], { write: (fd, b) => put(dec.decode(b, { stream: true }), fd === 2 ? "err" : ""), say: (s) => put(`${s}\n`, "say") });
-  put(`-- ${r.code ? `exit ${r.code}, ` : ""}${r.ms.join(", ")} ms, ${(r.fetched / 1048576).toFixed(1)} MB fetched\n`, "say");
-  button.disabled = false; line.select();
-};
-button.disabled = false;
+/** To its end. */
+export const run = async (argv, given) => (await begin(argv, given)).done;

@@ -11,11 +11,12 @@ export const mark = (s, h = 0x811c9dc5) => { for (let k = 0; k < s.length; k++) 
 /** How many files there is code from, then of each [from, to, its `.eh_frame_hdr`]: region.rs finds
  *  there where a function ends. */
 export const TABLES = 0x3f0000;
-export const FS = 416, GS = 424, MXCSR = 432, FOUND = 1024;
+export const FS = 416, GS = 424, MXCSR = 432, FOUND = 1024, POKE = 520, POKED = 524;
 
 // `ctl`, one for all, in i32: the kernel's bell, and 32 numbers a thread.
 // `own`, one to a memory: its translator's bell, how many modules there are, whether it is OVER,
 // how many workers are LIVE in it, and the same.
+/** POKE, in a thread's state: there is a signal. POKED: where it was when it saw that. */
 export const KERNEL = 0, TRANSLATOR = 1, MODULES = 2, DEAD = 3, AGAIN = 4, OVER = 5, LIVE = 6, STATS = 8;
 export const chan = (n) => 64 + n * 32;
 export const SYS = 0, ASK = 8, AT = 9, SLOT = 10, UPTO = 11, GO = 16, RIP = 17, CTID = 18, TID = 19;

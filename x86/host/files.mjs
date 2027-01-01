@@ -58,7 +58,7 @@ export function files(root) {
   if (root) {
     top.put("dev", new Node(DIR | 0o755)); const dev = top.get("dev");
     for (const [n, r] of [["null", 0x103], ["zero", 0x105], ["random", 0x108], ["urandom", 0x109], ["tty", 0x500]]) dev.put(n, special(n, r));
-    dev.put("shm", new Node(DIR | 0o1777));
+    dev.put("shm", new Node(DIR | 0o1777)); dev.put("pts", new Node(DIR | 0o755)); dev.get("pts").put("0", special("tty", 0x8800));
   }
   /** Walks `p`, absolute, to {dir, name, node, path}; node is undefined if only it is missing. */
   function walk(p, follow = true, depth = 0) {

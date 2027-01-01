@@ -1,6 +1,6 @@
 // One of the program's threads at a time, for as long as its memory is there.
 import { parentPort } from "node:worker_threads";
-import { DEAD, FILED, over, ask, chan, stateOf, SYS, ASK, AT, SLOT, UPTO, GO, RIP, CTID, TID, SIGNAL, ALARM, FUTEX, USED, END, KERNEL, TRANSLATOR, DIR, FOUND, WRITTEN, KNOWN, home } from "./shared.mjs";
+import { DEAD, FILED, over, ask, chan, stateOf, SYS, ASK, AT, SLOT, UPTO, GO, RIP, CTID, TID, SIGNAL, ALARM, FUTEX, USED, END, KERNEL, TRANSLATOR, DIR, FOUND, POKE, POKED, WRITTEN, KNOWN, home } from "./shared.mjs";
 import inspector from "node:inspector";
 import fs from "node:fs";
 import { x87 } from "./x87.mjs";
@@ -149,11 +149,26 @@ export function thread(workerData) {
   };
   function syscall(s, next) { const r = call(s, next); hear(); return r; }
   /** A handler, run to its end from here; then on where the program was, or where the handler says. */
-  let back = false;
+  let back = false, deep = 0;
   function handler(next) {
-    for (let rip = ctl[C + RIP]; !back;) rip = table.get(ensure(rip))(S, ROOM >> 2);
+    // One that jumps out of it never ends here. So not ever deeper: from some depth on it is gone
+    // to like anything else, and everybody here returns
+    if (deep === 3) return ctl[C + RIP];
+    deep++;
+    try { for (let rip = ctl[C + RIP]; !back;) rip = poked(table.get(ensure(rip))(S, ROOM >> 2)); } finally { deep--; }
     back = false; const rip = ctl[C + RIP];
     return rip === next ? 0 : rip;
+  }
+  /** At `rip`, with everything in memory: is there a signal? It may be in the middle of anything, so
+   *  what a system call leaves to the program is kept for it: flags, MMX, x87. */
+  function poked(rip) {
+    const { i32, u8 } = views(); i32[(S + POKE) >>> 2] = 0;
+    if (!Atomics.load(ctl, C + ALARM)) return rip;
+    const kept = u8.slice(S + 384, S + 408), mm = u8.slice(S + 448, S + 512), fp = fpu.hold();
+    ctl[C + RIP] = rip;
+    const to = kernel(rip, 2); if (to) return to;
+    u8.set(kept, S + 384); u8.set(mm, S + 448); fp();
+    return rip;
   }
   /** The kernel answered; and it may have put the thread into a handler, or taken it from one. */
   function kernel(next, what) {
@@ -181,11 +196,13 @@ export function thread(workerData) {
   }
   const env = {
     m: memory, t: table, miss, syscall, help, wrote,
-    find(s, at) { T.finds++; hear(); const slot = ensure(at), { i32 } = views(), k = (S + FOUND + ((at ^ (at >>> 11)) & 2047) * 8) >> 2; i32[k + 1] = slot; i32[k] = at; return slot; },
+    find(s, at) { T.finds++; hear(); if (Atomics.load(ctl, C + ALARM)) { views().i32[(S + POKED) >>> 2] = at; return 0; } const slot = ensure(at), { i32 } = views(), k = (S + FOUND + ((at ^ (at >>> 11)) & 2047) * 8) >> 2; i32[k + 1] = slot; i32[k] = at; return slot; },
     stop(s, at) { const { u8 } = views(); at >>>= 0; throw new Error(`stopped at ${at.toString(16)}: ${Buffer.from(u8.slice(at, at + 12)).toString("hex")}`); },
   };
   // PROF=<file>: what the first thread did, from its second run on
   if (workerData.pack) load(1);
+  // In place 0: it goes back to the host with the address it was asked for
+  table.set(0, new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0, 1, 7, 1, 96, 2, 127, 127, 1, 127, 2, 11, 1, 1, 101, 1, 109, 2, 3, 0, 128, 128, 4, 3, 2, 1, 0, 7, 5, 1, 1, 98, 0, 0, 10, 10, 1, 8, 0, 32, 0, 40, 2, 140, 4, 11)), { e: { m: memory } }).exports.b);
   parentPort.postMessage({ up: me });
   let run = workerData.run, session = null;
   function profile() {
@@ -198,7 +215,7 @@ export function thread(workerData) {
     let left = 0n;
     try {
       let rip = ctl[C + RIP];
-      for (;;) rip = table.get(ensure(rip))(S, ROOM);
+      for (;;) rip = poked(table.get(ensure(rip))(S, ROOM));
     } catch (e) {
       const { r } = views();
       if (e instanceof Gone) throw e;
