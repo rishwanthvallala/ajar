@@ -117,23 +117,29 @@ export async function mirrored() {
   throw new Error("the mirror has no python: run pad/scripts/fetch-packages.mjs");
 }
 
-/** An archive of `add`'s, unpacked once under target/: the folder it is in. */
+/**
+ * An archive of `add`'s, unpacked once under target/: the folder it is in. `.whole` says
+ * that all of it is there: CI's cache of target/ leaves the folders and takes the files,
+ * and for a day the build took an empty folder for a Python (1 January).
+ */
 async function unpacked(name, { file, sha256: hash }) {
   const to = `${ROOT}target/pad-${name}/${hash.slice(0, 16)}`;
-  if (!existsSync(to)) {
-    const part = `${to}.${process.pid}`;
+  if (!existsSync(`${to}/.whole`)) {
+    const [part, old] = [`${to}.${process.pid}`, `${to}.${process.pid}.old`];
     await mkdir(part, { recursive: true });
     await run("tar", ["-xzf", PACKAGES + file, "-C", part]);
+    await writeFile(`${part}/.whole`, "");
+    await rename(to, old).catch(() => {});
     // Another build may have been first; its copy is the same.
     await rename(part, to).catch(() => rm(part, { recursive: true, force: true }));
+    await rm(old, { recursive: true, force: true });
   }
   return pathToFileURL(`${to}/`);
 }
 
 /**
  * What is at `url` if it is what its hash says, or else what came instead. Asked again
- * after a moment unless it is not there: three of CI's jobs failed in the build within half
- * a minute (1 January), most likely here, and one answer that is not the file was enough.
+ * after a moment unless it is not there, or one connection that breaks is a failed build.
  */
 export async function get(url, hash, say = () => {}, waits = [2000, 8000, 20000]) {
   for (let n = 0; ; n++) {
