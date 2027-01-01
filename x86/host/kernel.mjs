@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { files } from "./files.mjs";
 import crypto from "node:crypto";
 import { workerData, parentPort } from "node:worker_threads";
-import { AGAIN, ASK, TRANSLATOR, MODULES, ask, make, FILED, over, chan, stateOf, SYS, GO, RIP, CTID, TID, USED, SIGNAL, ALARM, FUTEX, END, OVER, LIVE, KERNEL, SLOTS, THREADS, FS, GS, MXCSR, zero } from "./shared.mjs";
+import { AGAIN, ASK, TRANSLATOR, MODULES, ask, make, FILED, TABLES, over, chan, stateOf, SYS, GO, RIP, CTID, TID, USED, SIGNAL, ALARM, FUTEX, END, OVER, LIVE, KERNEL, SLOTS, THREADS, FS, GS, MXCSR, zero } from "./shared.mjs";
 
 const { ctl, argv, env: begun, root, cwd: begin, trace } = workerData;
 const UID = workerData.uid;
@@ -60,6 +60,23 @@ const room = (len) => { let at = M.low; for (const [a, b] of M.mapped) { if (a -
 
 /** Code from a file is one thing in a 64 KB, or the program's own code is; never both. */
 const filed = (at, len, what) => { const { u8 } = views(); if (what) u8.fill(1 + crypto.createHash("md5").update(what).digest()[0] % 255, FILED + (at >>> 16), FILED + Math.ceil((at + len) / 65536)); else u8.fill(0, FILED + Math.ceil(at / 65536), FILED + ((at + len) >>> 16)); };
+/** Code of the file `b`, from `off` on, is now at `at`: where is its table of functions? */
+function tabled(b, off, at, len) {
+  if (b.length < 64 || b[0] !== 127 || b[1] !== 69) return;
+  const d = new DataView(b.buffer, b.byteOffset, b.length), q = (o) => Number(d.getBigUint64(o, true)), { u32 } = views(), T = TABLES >>> 2;
+  let base = null, head = null;
+  for (let k = 0, p = q(32); k < d.getUint16(56, true) && p + 56 <= b.length; k++, p += 56) {
+    const type = d.getUint32(p, true), from = q(p + 8);
+    if (type === 1 && off >= from && off < from + q(p + 32)) base = at - off + from - q(p + 16);
+    if (type === 0x6474e550) head = q(p + 16);
+  }
+  if (base === null || head === null) return;
+  // In place of what was there before
+  let n = 0;
+  for (let k = 0; k < u32[T]; k++) { const e = T + 1 + k * 3; if (u32[e] < at + len && at < u32[e + 1]) continue; u32.copyWithin(T + 1 + n * 3, e, e + 3); n++; }
+  if (n < 5000) { u32.set([at, at + len, base + head], T + 1 + n * 3); n++; }
+  u32[T] = n;
+}
 
 // ---- names ----
 
@@ -233,7 +250,7 @@ const calls = {
     if (!(flags & 0x10)) at = room(len); else if (at < 0x400000 || at + len > TOP + STACK_SIZE) throw new Fail("ENOMEM");
     take(at, len); clear(at, len);
     filed(at, len, !(flags & 0x20) && prot & 4 ? `${fd(n).name}@${off - at}` : null);
-    if (!(flags & 0x20)) { const f = fd(n); touch(at, len); const { u8 } = views(); if (f.kind === "file") f.read(u8.subarray(at, at + len), off); }
+    if (!(flags & 0x20)) { const f = fd(n); touch(at, len); const { u8 } = views(); if (f.kind === "file") { f.read(u8.subarray(at, at + len), off); if (prot & 4 && !f.node.special) tabled(f.node.bytes.subarray(0, f.node.len), off, at, len); } }
     else if (prot & 2) touch(at, len);
     return at;
   },
@@ -464,7 +481,7 @@ function copied(m, sp) {
   const x = new Space(m.exe), from = m.views().u8, to = x.views().u8;
   const copy = (a, b) => { for (let k = a, e; k < b; k = e) { e = Math.min(b, (Math.floor(k / 65536) + 1) * 65536); const c = Buffer.from(from.buffer, k, e - k); if (c.compare(NONE, 0, e - k)) to.set(c, k); else if (e - k === 65536 && k >= m.brk && k < TOP) x.used[k >>> 16] = 0; } };
   x.brk = m.brk; x.least = m.least; x.low = m.low; x.mapped = m.mapped.map((r) => r.slice()); x.used.set(m.used);
-  copy(FILED, FILED + 65536); copy(0x400000, m.brk); copy(sp < TOP ? TOP : (sp - 256 & ~63) >>> 0, TOP + STACK_SIZE);
+  copy(FILED, 0x400000); copy(0x400000, m.brk); copy(sp < TOP ? TOP : (sp - 256 & ~63) >>> 0, TOP + STACK_SIZE);
   for (const [a, b] of m.mapped) for (let k = a >>> 16; k < b / 65536; k++) if (m.used[k]) copy(Math.max(a, k * 65536), Math.min(b, (k + 1) * 65536));
   return x;
 }
@@ -509,7 +526,7 @@ function place(file, base) {
     if (type === 3) interp = b.subarray(q(p + 8), q(p + 8) + q(p + 32) - 1).toString();
     if (type !== 1) continue;
     const off = q(p + 8), to = base + q(p + 16), len = q(p + 32), size = q(p + 40);
-    u8.set(b.subarray(off, off + len), to); touch(to, size); if (d.getUint32(p + 4, true) & 1) filed(to, size, `${file}@${off - to}`);
+    u8.set(b.subarray(off, off + len), to); touch(to, size); if (d.getUint32(p + 4, true) & 1) filed(to, size, `${file}@${off - to}`), tabled(b, off, to, size);
     if (at >= off && at < off + len) phdr = to + at - off;
     end = Math.max(end, to + size);
   }

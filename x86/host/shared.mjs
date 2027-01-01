@@ -6,6 +6,9 @@ export const stateOf = (i) => 0x10000 + i * 0x8000;
 /** A byte for each 64 KB, not 0: code from a file, which stays as it is, and a hash of what is
  *  there. And emit.rs's WRITTEN. */
 export const FILED = 0x3e0000, WRITTEN = 0xf4000000;
+/** How many files there is code from, then of each [from, to, its `.eh_frame_hdr`]: region.rs finds
+ *  there where a function ends. */
+export const TABLES = 0x3f0000;
 export const FS = 416, GS = 424, MXCSR = 432, FOUND = 1024;
 
 // `ctl`, one for all, in i32: the kernel's bell, and 32 numbers a thread.

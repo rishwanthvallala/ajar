@@ -20,6 +20,8 @@ pub struct Translator {
     next: u32,
     /// Functions that whoever calls them asks for the flags.
     keeps: HashSet<u32>,
+    /// By function: where else than at its beginning it is come to, in that order.
+    middles: HashMap<u32, Vec<u32>>,
     /// Of code the program wrote: where each function's is, and how many are in each 64 bytes.
     own: HashMap<u32, Vec<(u32, u32)>>,
     within: HashMap<u32, Vec<u32>>,
@@ -63,7 +65,7 @@ impl Translator {
     pub fn module(&mut self, mem: &mut dyn Bytes, entry: u32, more: usize, jit: bool) -> Vec<u8> {
         // Alone, so that it can be thrown away alone
         let more = if jit { 0 } else { more };
-        let mut regions = vec![region::find(mem, entry)];
+        let mut regions = vec![self.find(mem, entry)];
         let mut here = HashMap::from([(entry, FIRST)]);
         let mut k = 0;
         while k < regions.len() {
@@ -71,7 +73,7 @@ impl Translator {
             for to in calls {
                 if regions.len() > more || here.contains_key(&to) || self.slot(to).1 == Is::Made { continue }
                 here.insert(to, FIRST + regions.len() as u32);
-                regions.push(region::find(mem, to));
+                regions.push(self.find(mem, to));
             }
             k += 1;
         }
@@ -114,10 +116,26 @@ impl Translator {
         m
     }
 
+    /// How much of the function at `at` to have. One that is come to in its middle, by a loop that went round often or
+    /// a jump from where it was cut off, has a smaller share each time: of a long one there may
+    /// be hundreds, and nearly all of it in every one.
+    fn most(&mut self, mem: &mut dyn Bytes, at: u32) -> usize {
+        match region::bounds(mem, at) {
+            None => region::MOST_UNBOUND,
+            Some((from, _)) if from == at => region::MOST,
+            Some((from, _)) => {
+                let list = self.middles.entry(from).or_default();
+                let n = list.iter().position(|x| *x == at).unwrap_or_else(|| { list.push(at); list.len() - 1 });
+                (region::MOST_UNBOUND / (n + 1)).max(1000)
+            }
+        }
+    }
+    fn find(&mut self, mem: &mut dyn Bytes, at: u32) -> region::Region { let most = self.most(mem, at); region::find(mem, at, most) }
+
     fn keep_flags(&mut self, mem: &mut dyn Bytes, at: u32, regions: &mut Vec<region::Region>, here: &mut HashMap<u32, u32>) {
         if !self.keeps.insert(at) || here.contains_key(&at) || self.slot(at).1 != Is::Made { return }
         here.insert(at, FIRST + regions.len() as u32);
-        regions.push(region::find(mem, at));
+        regions.push(self.find(mem, at));
     }
 
     /// What an earlier translator's `pack` had, and where.
@@ -135,16 +153,20 @@ impl Translator {
     pub fn pack(&mut self, mem: &mut dyn Bytes) -> Vec<u8> {
         self.drop(|_| true, None);
         let mut made: Vec<u32> = self.slots.iter().filter(|(_, s)| s.1 == Is::Made).map(|(a, _)| *a).collect();
+        // Those that were first asked for first have most
+        made.sort_unstable_by_key(|a| self.slots[a].0);
+        self.middles.clear();
+        for &a in &made { self.most(mem, a); }
         made.sort_unstable();
         let here: HashMap<u32, u32> = made.iter().enumerate().map(|(n, a)| (*a, FIRST + n as u32)).collect();
         let (mut new, mut code, mut places) = (Vec::new(), vec![high_unsigned(), high_signed()], Vec::new());
         // Read twice, and not kept between: of a large program it would be gigabytes
         let mut on: HashMap<u32, Vec<u32>> = HashMap::new();
-        for &a in &made { let mut r = region::find(mem, a); self.keeps.extend(r.asks()); on.insert(a, r.keep()); }
+        for &a in &made { let mut r = self.find(mem, a); self.keeps.extend(r.asks()); on.insert(a, r.keep()); }
         let mut more: Vec<u32> = self.keeps.iter().copied().collect();
         while let Some(a) = more.pop() { for &to in on.get(&a).into_iter().flatten() { if self.keeps.insert(to) { more.push(to) } } }
         for &a in &made {
-            let mut r = region::find(mem, a);
+            let mut r = self.find(mem, a);
             if self.keeps.contains(&a) { r.keep(); }
             code.push(func::translate(mem, false, &r, &mut Naming { t: self, here: &here, new: &mut new }).body);
             places.push((self.slot(a).0, here[&a]));
@@ -305,19 +327,24 @@ mod js {
         fn known(at: u32, slot: u32, made: u32);
     }
 
-    /// The program's memory, a page at a time.
-    struct Program { page: u32, have: usize, bytes: Box<[u8; 4096]> }
+    /// The program's memory, a page at a time; some are kept, for it is read here and there.
+    struct Program { pages: Box<[(u32, usize, [u8; 4096]); 16]> }
     impl Program {
-        fn turn(&mut self, page: u32) { if self.page != page { self.have = unsafe { fetch(page << 12, self.bytes.as_mut_ptr(), 4096) } as usize; self.page = page } }
+        fn new() -> Self { Program { pages: Box::new([(u32::MAX, 0, [0; 4096]); 16]) } }
+        fn page(&mut self, page: u32) -> &(u32, usize, [u8; 4096]) {
+            let p = &mut self.pages[page as usize & 15];
+            if p.0 != page { p.1 = unsafe { fetch(page << 12, p.2.as_mut_ptr(), 4096) } as usize; p.0 = page }
+            p
+        }
     }
     impl Bytes for Program {
         fn read(&mut self, at: u32, out: &mut [u8]) -> usize {
             for (n, b) in out.iter_mut().enumerate() {
                 let a = at.wrapping_add(n as u32);
-                self.turn(a >> 12);
+                let p = self.page(a >> 12);
                 let k = a as usize & 4095;
-                if k >= self.have { return n }
-                *b = self.bytes[k];
+                if k >= p.1 { return n }
+                *b = p.2[k];
             }
             out.len()
         }
@@ -329,7 +356,7 @@ mod js {
     /// Its length; `out` is where it is.
     #[no_mangle]
     pub extern "C" fn translate(at: u32, more: u32, jit: u32) -> u32 {
-        let mut p = Program { page: u32::MAX, have: 0, bytes: Box::new([0; 4096]) };
+        let mut p = Program::new();
         let m = T.with_borrow_mut(|t| t.module(&mut p, at, more as usize, jit != 0));
         done(m)
     }
@@ -351,7 +378,7 @@ mod js {
     pub extern "C" fn forget(high: u32) { T.with_borrow_mut(|t| t.forget(high)) }
     #[no_mangle]
     pub extern "C" fn pack() -> u32 {
-        let mut p = Program { page: u32::MAX, have: 0, bytes: Box::new([0; 4096]) };
+        let mut p = Program::new();
         done(T.with_borrow_mut(|t| t.pack(&mut p)))
     }
     #[no_mangle]

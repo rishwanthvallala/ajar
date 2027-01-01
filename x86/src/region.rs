@@ -46,7 +46,9 @@ pub struct Region {
     pub instructions: usize,
 }
 
-const MOST: usize = 5000;
+/// Instructions in one, at most: of a whole function, and where that is not known.
+pub const MOST: usize = 12000;
+pub const MOST_UNBOUND: usize = 5000;
 
 impl Region {
     /// The functions whose flags are asked for here, when they are back.
@@ -148,7 +150,39 @@ fn table(mem: &mut dyn Bytes, before: &[Instruction], jmp: &Instruction, above: 
     (!to.is_empty()).then_some((index, at, to))
 }
 
-pub fn find(mem: &mut dyn Bytes, entry: u32) -> Region {
+/// Where the host lists the files that code is from, as shared.mjs says: how many, then of each
+/// [from, to, its `.eh_frame_hdr`].
+const TABLES: u32 = 0x3f0000;
+fn word(mem: &mut dyn Bytes, at: u32) -> Option<u32> { let mut b = [0; 4]; (mem.read(at, &mut b) == 4).then(|| u32::from_le_bytes(b)) }
+
+/// The function that `at` is in, from and to, by the table its file has for unwinding the stack.
+/// The part of a function that is hardly ever run is elsewhere, with bounds of its own.
+pub fn bounds(mem: &mut dyn Bytes, at: u32) -> Option<(u32, u32)> {
+    let n = word(mem, TABLES)?;
+    let head = (0..n).find_map(|k| {
+        let e = TABLES + 4 + k * 12;
+        (word(mem, e)? <= at && at < word(mem, e + 4)?).then(|| word(mem, e + 8)).flatten()
+    })?;
+    // Sorted, each number from where the table begins: the only kind linkers write
+    if word(mem, head)? != 0x3b031b01 { return None }
+    let (mut a, mut b) = (0, word(mem, head + 8)?);
+    while a < b {
+        let m = (a + b) / 2;
+        if head.wrapping_add(word(mem, head + 12 + m * 8)?) <= at { a = m + 1 } else { b = m }
+    }
+    let e = head + 12 + a.checked_sub(1)? * 8;
+    let (from, fde) = (head.wrapping_add(word(mem, e)?), head.wrapping_add(word(mem, e + 4)?));
+    if (fde + 8).wrapping_add(word(mem, fde + 8)?) != from { return None }
+    let to = from.checked_add(word(mem, fde + 12)?)?;
+    (at < to).then_some((from, to))
+}
+
+pub fn find(mem: &mut dyn Bytes, entry: u32, most: usize) -> Region {
+    // What is not in these is another function, whatever leads there: after a call that never
+    // comes back, the next one begins. Without them it is as far as it goes.
+    let mut parts: Vec<(u32, u32)> = bounds(mem, entry).into_iter().collect();
+    let bound = !parts.is_empty();
+    let within = |parts: &[(u32, u32)], a: u32| !bound || parts.iter().any(|p| p.0 <= a && a < p.1);
     let mut code: HashMap<u32, Instruction> = HashMap::new();
     let mut heads: BTreeSet<u32> = BTreeSet::from([entry]);
     let mut tables: BTreeMap<u32, (Register, u32, Vec<u32>)> = BTreeMap::new();
@@ -159,7 +193,8 @@ pub fn find(mem: &mut dyn Bytes, entry: u32) -> Region {
         let (mut at, mut here) = (head, Vec::new());
         loop {
             if code.contains_key(&at) { break }
-            if code.len() >= MOST { too_long = true; break }
+            if code.len() >= most { too_long = true; break }
+            if !within(&parts, at) { break }
             let Some(i) = decode(mem, at) else { break };
             code.insert(at, i);
             here.push(i);
@@ -168,15 +203,17 @@ pub fn find(mem: &mut dyn Bytes, entry: u32) -> Region {
                 if heads.insert(to) { todo.push(to) }
                 from.entry(to).or_insert(head);
             };
+            // Somewhere else on a condition: most likely its own, for what is hardly ever so
+            let also = |to: u32, parts: &mut Vec<(u32, u32)>, mem: &mut dyn Bytes| if !within(parts, to) { parts.extend(bounds(mem, to)) };
             match i.flow_control() {
                 // A call too, to whoever decodes it
                 _ if i.mnemonic() == Mnemonic::Syscall => go(next, &mut todo, &mut from),
                 FlowControl::Next => { at = next; continue }
-                FlowControl::ConditionalBranch => { go(next, &mut todo, &mut from); go(i.near_branch_target() as u32, &mut todo, &mut from) }
+                FlowControl::ConditionalBranch => { also(i.near_branch_target() as u32, &mut parts, mem); go(next, &mut todo, &mut from); go(i.near_branch_target() as u32, &mut todo, &mut from) }
                 FlowControl::UnconditionalBranch => {
                     let to = i.near_branch_target() as u32;
                     // Far off, it is another function's beginning
-                    if (to as i64 - entry as i64).abs() < 1 << 16 { go(to, &mut todo, &mut from) }
+                    if if bound { within(&parts, to) } else { (to as i64 - entry as i64).abs() < 1 << 16 } { go(to, &mut todo, &mut from) }
                 }
                 FlowControl::Call | FlowControl::IndirectCall => go(next, &mut todo, &mut from),
                 FlowControl::IndirectBranch => {
@@ -216,7 +253,7 @@ pub fn find(mem: &mut dyn Bytes, entry: u32) -> Region {
     for (n, &head) in order.iter().enumerate() {
         let (mut at, mut list) = (head, Vec::new());
         let end = loop {
-            let Some(&i) = code.get(&at) else { break if list.is_empty() || too_long { End::Leave(at, true) } else { End::Stop(at) } };
+            let Some(&i) = code.get(&at) else { break if list.is_empty() || too_long || !within(&parts, at) { End::Leave(at, true) } else { End::Stop(at) } };
             let next = i.next_ip32();
             let mut to = |which: u8, a: u32| number.get(&a).copied().unwrap_or_else(|| { leaves.push((n, which, a)); usize::MAX });
             match i.flow_control() {

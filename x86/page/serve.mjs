@@ -5,8 +5,8 @@ import { createReadStream, existsSync, lstatSync, readFileSync, readdirSync, rea
 import http from "node:http";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { make, OUT } from "./build.mjs";
 
+const OUT = fileURLToPath(new URL("../target/page/", import.meta.url));
 /** What `node.mjs` reads for an image, and where each file is by what is in it. */
 export function image(root) {
   const files = new Map();
@@ -21,7 +21,8 @@ export function image(root) {
 }
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm", ".json": "application/json" };
 export async function serve(root, port = 0) {
-  await make();
+  // BUILT=1: where esbuild is another system's, as in a container
+  if (!process.env.BUILT) await (await import("./build.mjs")).make();
   const { tree, files } = image(root);
   const server = http.createServer((q, r) => {
     const p = new URL(q.url, "http://x").pathname.slice(1) || "index.html", file = p.startsWith("files/") ? files.get(p.slice(6)) : /^[\w.-]+$/.test(p) && existsSync(OUT + p) ? OUT + p : null;

@@ -5,7 +5,7 @@ import { cpSync, mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
-export const OUT = here("../target/page/");
+const OUT = here("../target/page/");
 /** `node:fs` and the others are node.mjs's here. */
 const stand = { name: "node", setup(b) {
   b.onResolve({ filter: /^node:/ }, ({ path }) => ({ path: path.slice(5), namespace: "node" }));
