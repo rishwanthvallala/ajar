@@ -2515,7 +2515,10 @@ export class App {
           // Refused for something in it — a name, a cap: each file on its
           // own, so that it refuses only itself. Until 23 December one such
           // file kept everything typed in every other from being saved.
-          if (!(e instanceof StoreError && contentRefusal(e)) || changes.length === 1) throw e;
+          if (!(e instanceof StoreError && contentRefusal(e))) throw e;
+          // Named when it is the only one too: another file may be on screen by now.
+          const [only, ...others] = changes;
+          if (only && !others.length) throw new StoreError(e.status, `${only.path}: ${e.message}`);
           let refusal: StoreError | null = null;
           const refused: string[] = [];
           for (const change of changes) {

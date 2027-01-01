@@ -336,7 +336,8 @@ const parts = {
     await a.waitForFunction(() => window.__pad.active() === "big.txt");
     await wait(500);
     await a.evaluate(() => window.monaco.editor.getEditors()[0].setValue("0123456789\n".repeat(30_000)));
-    const said = await until(async () => /not being saved/.test(await status(a)), 8000);
+    // Named at once, not only when the next save has been refused with it
+    const said = await until(async () => /not being saved/.test(await status(a)), 8000) && /big\.txt/.test(await status(a));
     await a.locator('#files .row.file[data-path="main.py"]').click();
     await a.waitForFunction(() => window.__pad.active() === "main.py");
     await wait(300);
