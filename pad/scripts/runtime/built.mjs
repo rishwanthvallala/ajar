@@ -130,6 +130,34 @@ async function unpacked(name, { file, sha256: hash }) {
   return pathToFileURL(`${to}/`);
 }
 
+/**
+ * What is at `url` if it is what its hash says, or else what came instead. Asked again
+ * after a moment unless it is not there: three of CI's jobs failed in the build within half
+ * a minute (1 January), most likely here, and one answer that is not the file was enough.
+ */
+export async function get(url, hash, say = () => {}, waits = [2000, 8000, 20000]) {
+  for (let n = 0; ; n++) {
+    let status;
+    try {
+      const res = await fetch(url);
+      if (res.ok) {
+        const bytes = Buffer.from(await res.arrayBuffer());
+        if (sha256(bytes) === hash) return { bytes };
+        status = "is not the file built.json names";
+      } else {
+        status = `answered ${res.status}`;
+        await res.body?.cancel();
+        if (res.status === 404) return { status };
+      }
+    } catch (e) {
+      status = `did not come: ${e.cause?.code ?? e.message}`;
+    }
+    if (n === waits.length) return { status };
+    say(`  ${url} ${status}; again in ${waits[n] / 1000} s`);
+    await new Promise((r) => setTimeout(r, waits[n]));
+  }
+}
+
 /** Every built file in the mirror, fetched if it is not; returns the folders of the engine and of a first Run's Python. */
 export async function runtime(say = () => {}) {
   const built = await list();
@@ -139,11 +167,10 @@ export async function runtime(say = () => {}) {
       const path = PACKAGES + file;
       if (existsSync(path)) return;
       const url = FROM + file;
-      const res = await fetch(url).catch((e) => ({ ok: false, status: e.cause?.code ?? e.message }));
-      const bytes = res.ok ? Buffer.from(await res.arrayBuffer()) : null;
-      if (!bytes || sha256(bytes) !== hash) {
+      const { bytes, status } = await get(url, hash, say);
+      if (!bytes) {
         throw new Error(
-          `the pad's ${name} is not here, and ${url} ${bytes ? "is not the file built.json names" : `answered ${res.status}`}.\n` +
+          `the pad's ${name} is not here, and ${url} ${status}.\n` +
             `Build it (pad/scripts/runtime/build.sh ${name}), or, where it was built, send it: deploy/deploy.sh ajar-relay --runtime`,
         );
       }

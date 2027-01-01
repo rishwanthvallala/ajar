@@ -13,6 +13,7 @@
 # job's own limit: a job that GitHub cancels leaves no annotation, so nobody
 # could say which suite had stopped (22 December). Not for the deploy, which is
 # not to be cut off half way; and macOS has no `timeout`.
+# `-a`: one byte that is no text, and grep said only that the log was binary (1 January).
 set -o pipefail
 title=$1
 shift
@@ -20,8 +21,8 @@ limit=()
 [ -n "${CI_LIMIT:-}" ] && command -v timeout >/dev/null && limit=(timeout -k 30 "$CI_LIMIT")
 ${limit[@]+"${limit[@]}"} "$@" 2>&1 | tee ci.log || {
   status=$?
-  sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' ci.log \
-    | grep -v -E '^dist/|│ gzip|chunks are larger|dynamic import|manualChunks|chunkSizeWarningLimit|codeSplitting|^\s*$' \
+  LC_ALL=C sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' ci.log \
+    | grep -a -v -E '^dist/|│ gzip|chunks are larger|dynamic import|manualChunks|chunkSizeWarningLimit|codeSplitting|^\s*$' \
     | tail -c 3500 | sed 's/%/%25/g' \
     | awk 'BEGIN { ORS = "%0A" } { gsub(/\r/, "%0D"); print }' > ci-tail.txt
   echo "::error title=${title}::$(cat ci-tail.txt)"
