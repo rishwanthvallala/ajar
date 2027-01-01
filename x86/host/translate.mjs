@@ -23,7 +23,7 @@ function look() { const { u8 } = views(); for (let k = 0; k < 65536; k++) if (wa
 function add(len, at, kind) {
   const k = own[MODULES];
   if (!(used + len <= store.length)) throw new Error(`${exe}: ${used} + ${len} of ${store.length}, for ${(at >>> 0).toString(16)} ${kind}`);
-  store.set(new Uint8Array(tr.memory.buffer, tr.out(), len), used);
+  store.set(new Uint8Array(tr.memory.buffer, (tr.out() >>> 0), len), used);
   if (keep) fs.writeFileSync(`${keep}/${k}-${kind}${(at >>> 0).toString(16)}.wasm`, store.slice(used, used + len));
   own[DIR + k * 2] = used; own[DIR + k * 2 + 1] = len; used += len;
   Atomics.store(own, MODULES, k + 1);
@@ -33,7 +33,7 @@ function pack() {
   if (!learn) return;
   // Those that another process of this program asked for, if it is all the same here
   for (let n = 1; n <= Math.min(asked[0], asked.length - 1); n++) if (views().u8[FILED + (asked[n] >>> 16)]) tr.want(asked[n]);
-  const len = tr.pack(), bytes = new Uint8Array(tr.memory.buffer, tr.out(), len).slice();
+  const len = tr.pack(), bytes = new Uint8Array(tr.memory.buffer, (tr.out() >>> 0), len).slice();
   list = newKnown(); asked[0] = 0; tr.list();
   new Uint8Array(list.buffer, KNOWN * 8).set(views().u8.subarray(FILED, FILED + 65536));
   parentPort.postMessage({ packed: { exe, bytes, known: list } });

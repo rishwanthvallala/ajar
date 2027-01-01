@@ -1,5 +1,6 @@
 // Runs an x86-64 Linux program under Node, translated: node run.mjs [-v] [-t] <program> [arguments]
 // ROOT: the folder that is / to it. GUEST: what is in its environment, NAME=value, a line each.
+// UID_: whose it is, and every file with it; root's without.
 // RUNS: how often, from the second on with what the runs before had translated.
 import fs from "node:fs";
 import { Worker } from "node:worker_threads";
@@ -50,4 +51,4 @@ function heard(m) {
     setTimeout(async () => { others.forEach((w, n) => stop(n)); await Promise.all(ended); ended = []; run++; go(1); }, 100 + REST);
   }
 }
-new Worker(here("kernel.mjs"), { workerData: { ctl, trace, argv, env, runs: RUNS, root: process.env.ROOT ?? "", cwd: process.env.CWD ?? (process.env.ROOT ? "/root" : process.cwd()) } }).on("error", failed).on("message", heard);
+new Worker(here("kernel.mjs"), { workerData: { ctl, trace, argv, env, runs: RUNS, uid: +(process.env.UID_ ?? 0), root: process.env.ROOT ?? "", cwd: process.env.CWD ?? (process.env.ROOT ? "/root" : process.cwd()) } }).on("error", failed).on("message", heard);

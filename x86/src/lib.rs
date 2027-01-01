@@ -7,7 +7,7 @@ mod wasm;
 
 use emit::{FIRST, MULHS};
 pub use region::Bytes;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use wasm::*;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -18,6 +18,8 @@ enum Is { Named, Asked, Made }
 pub struct Translator {
     slots: HashMap<u32, (u32, Is)>,
     next: u32,
+    /// Functions that whoever calls them asks for the flags.
+    keeps: HashSet<u32>,
     /// Of code the program wrote: where each function's is, and how many are in each 64 bytes.
     own: HashMap<u32, Vec<(u32, u32)>>,
     within: HashMap<u32, Vec<u32>>,
@@ -73,6 +75,15 @@ impl Translator {
             }
             k += 1;
         }
+        // One that is there already is made again, if its flags were not kept
+        let mut k = 0;
+        while k < regions.len() && !jit {
+            let asks: Vec<u32> = regions[k].asks().collect();
+            for to in asks { self.keep_flags(mem, to, &mut regions, &mut here) }
+            if self.keeps.contains(&regions[k].entry) { for to in regions[k].keep() { self.keep_flags(mem, to, &mut regions, &mut here) } }
+            k += 1;
+        }
+        for r in &mut regions { if self.keeps.contains(&r.entry) { r.keep(); } }
         let mut new = Vec::new();
         let none = HashMap::new();
         let mut code: Vec<Vec<u8>> = vec![high_unsigned(), high_signed()];
@@ -103,6 +114,12 @@ impl Translator {
         m
     }
 
+    fn keep_flags(&mut self, mem: &mut dyn Bytes, at: u32, regions: &mut Vec<region::Region>, here: &mut HashMap<u32, u32>) {
+        if !self.keeps.insert(at) || here.contains_key(&at) || self.slot(at).1 != Is::Made { return }
+        here.insert(at, FIRST + regions.len() as u32);
+        regions.push(region::find(mem, at));
+    }
+
     /// What an earlier translator's `pack` had, and where.
     pub fn learn(&mut self, at: u32, slot: u32, made: bool) {
         self.slots.insert(at, (slot, if made { Is::Made } else { Is::Asked }));
@@ -121,8 +138,14 @@ impl Translator {
         made.sort_unstable();
         let here: HashMap<u32, u32> = made.iter().enumerate().map(|(n, a)| (*a, FIRST + n as u32)).collect();
         let (mut new, mut code, mut places) = (Vec::new(), vec![high_unsigned(), high_signed()], Vec::new());
+        // Read twice, and not kept between: of a large program it would be gigabytes
+        let mut on: HashMap<u32, Vec<u32>> = HashMap::new();
+        for &a in &made { let mut r = region::find(mem, a); self.keeps.extend(r.asks()); on.insert(a, r.keep()); }
+        let mut more: Vec<u32> = self.keeps.iter().copied().collect();
+        while let Some(a) = more.pop() { for &to in on.get(&a).into_iter().flatten() { if self.keeps.insert(to) { more.push(to) } } }
         for &a in &made {
-            let r = region::find(mem, a);
+            let mut r = region::find(mem, a);
+            if self.keeps.contains(&a) { r.keep(); }
             code.push(func::translate(mem, false, &r, &mut Naming { t: self, here: &here, new: &mut new }).body);
             places.push((self.slot(a).0, here[&a]));
         }

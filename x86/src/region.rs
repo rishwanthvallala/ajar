@@ -1,6 +1,7 @@
 //! One function's code, found by following its jumps, as blocks.
 
 use iced_x86::{ConditionCode, Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
+use crate::emit::flag_bits;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Where the program's bytes come from.
@@ -22,7 +23,8 @@ pub enum End {
     /// A jump table: the register that is its index, and a block for each entry.
     Table { index: Register, at: usize, to: Vec<usize> },
     Syscall { back: usize, next: u64 },
-    Return,
+    /// Whether whoever called it asks for the flags: no compiler does, but by hand it is done.
+    Return(bool),
     /// On elsewhere: this function is too long, when the flags go too, or it ends in a `jmp` to another.
     Leave(u32, bool),
     /// What cannot be run.
@@ -45,6 +47,22 @@ pub struct Region {
 }
 
 const MOST: usize = 5000;
+
+impl Region {
+    /// The functions whose flags are asked for here, when they are back.
+    pub fn asks(&self) -> impl Iterator<Item = u32> + '_ {
+        self.blocks.iter().filter_map(|b| match b.end {
+            End::Call { to, back, .. } => self.blocks[back].code.iter().find(|i| flag_bits(i.rflags_read() | i.rflags_modified()) != 0).filter(|i| flag_bits(i.rflags_read()) != 0).map(|_| to),
+            _ => None,
+        })
+    }
+    /// The flags go back with it, and on to where it goes instead: those are given.
+    pub fn keep(&mut self) -> Vec<u32> {
+        let mut on = Vec::new();
+        for b in &mut self.blocks { match &mut b.end { End::Return(f) => *f = true, End::Leave(to, f) => { *f = true; on.push(*to) } _ => {} } }
+        on
+    }
+}
 
 impl End {
     pub fn next(&self) -> Vec<usize> {
@@ -229,7 +247,7 @@ pub fn find(mem: &mut dyn Bytes, entry: u32) -> Region {
                     list.push(i);
                     break End::JumpAt(flags);
                 }
-                FlowControl::Return => { list.push(i); break End::Return }
+                FlowControl::Return => { list.push(i); break End::Return(false) }
                 _ => break End::Stop(at),
             }
         };

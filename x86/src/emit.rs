@@ -17,6 +17,8 @@ pub mod state {
     pub const FS: u32 = 416;
     pub const GS: u32 = 424;
     pub const MXCSR: u32 = 432;
+    /// MMX's eight, apart from the x87's, with which a real one shares them: programs say `emms` between.
+    pub const MM: u32 = 448;
     /// Where the functions called by address were last found: an address and a place in the table.
     pub const FOUND: u32 = 1024;
     pub const FOUND_MASK: i32 = 2047;
@@ -501,7 +503,7 @@ impl<'a> Emit<'a> {
                 self.c.op(0xa7).set(l);
                 true
             }
-            End::Return => {
+            End::Return(_) => {
                 let sp = self.r(RSP);
                 let l = self.to;
                 self.c.get(sp).op(0xa7).mem(0x28, 0).set(l);
@@ -1044,7 +1046,7 @@ impl<'a> Emit<'a> {
         use Mnemonic::*;
         let m = i.mnemonic();
         match m {
-            Nop | Endbr64 | Pause | Prefetcht0 | Prefetcht1 | Prefetcht2 | Prefetchnta | Prefetchw | Clflush | Wait | Lfence | Rdsspq | Fnop => {}
+            Nop | Endbr64 | Pause | Prefetcht0 | Prefetcht1 | Prefetcht2 | Prefetchnta | Prefetchw | Clflush | Wait | Lfence | Rdsspq | Fnop | Emms => {}
             Sfence | Mfence => { self.c.0.extend([0xfe, 0x03, 0x00]); }
             Mov | Movnti => {
                 let w = Self::width(i, 0);
@@ -1330,10 +1332,19 @@ impl<'a> Emit<'a> {
     // ---- xmm ----
 
     fn x(&mut self, r: Register) -> u32 { self.r(16 + r.number()) }
-    fn set_x(&mut self, r: Register) { let l = self.w(16 + r.number()); self.c.set(l); }
-    /// All of an operand's 128 bits.
+    fn set_x(&mut self, r: Register) {
+        if r.is_mm() { let t = self.tmp(V128); self.c.set(t).get(S).get(t).simd_mem(0x5b, state::MM + r.number() as u32 * 8).0.push(0); return }
+        let l = self.w(16 + r.number());
+        self.c.set(l);
+    }
+    /// All of an operand's 128 bits; MMX's 64 with zeros above, where what is done to lanes does no harm.
     fn whole(&mut self, i: &Instruction, k: u32) {
-        if i.op_kind(k) == OpKind::Register { let l = self.x(i.op_register(k)); self.c.get(l); } else { let off = self.address(i); self.c.simd_mem(0, off); }
+        if i.op_kind(k) == OpKind::Register && i.op_register(k).is_mm() { self.c.get(S).simd_mem(0x5d, state::MM + i.op_register(k).number() as u32 * 8); }
+        else if i.op_kind(k) != OpKind::Register && is_mmx(i) {
+            let off = self.address(i);
+            self.c.simd_mem(if matches!(i.mnemonic(), Mnemonic::Movd | Mnemonic::Punpcklbw | Mnemonic::Punpcklwd | Mnemonic::Punpckldq) { 0x5c } else { 0x5d }, off);
+        }
+        else if i.op_kind(k) == OpKind::Register { let l = self.x(i.op_register(k)); self.c.get(l); } else { let off = self.address(i); self.c.simd_mem(0, off); }
     }
     /// The lowest number of an operand, as a float.
     fn lowest(&mut self, i: &Instruction, k: u32, w: u32) {
@@ -1364,23 +1375,62 @@ impl<'a> Emit<'a> {
         let r = i.op0_register();
         if i.op1_kind() == OpKind::Immediate8 {
             let n = i.immediate(1) as i64;
-            if n >= bits && !sign { self.c.v128(0); } else { let l = self.x(r); self.c.get(l).i32(n.min(bits - 1) as i32).simd(op); }
+            if n >= bits && !sign { self.c.v128(0); } else { self.whole(i, 0); self.c.i32(n.min(bits - 1) as i32).simd(op); }
             return self.set_x(r);
         }
         self.whole(i, 1);
         let n = self.tmp(I64);
         self.c.lane(0x1d, 0).set(n);
-        let l = self.x(r);
-        if sign { self.c.get(l).get(n).i64(bits - 1).get(n).i64(bits).op(0x54).op(0x1b).op(0xa7).simd(op); }
-        else { self.c.get(l).get(n).op(0xa7).simd(op).v128(0).get(n).i64(bits).op(0x54).op(0x1b); }
+        self.whole(i, 0);
+        if sign { self.c.get(n).i64(bits - 1).get(n).i64(bits).op(0x54).op(0x1b).op(0xa7).simd(op); }
+        else { self.c.get(n).op(0xa7).simd(op).v128(0).get(n).i64(bits).op(0x54).op(0x1b); }
         self.set_x(r);
+    }
+
+    /// What MMX does otherwise than SSE with only half as much; the rest is SSE's.
+    fn mmx(&mut self, i: &Instruction) -> bool {
+        use Mnemonic::*;
+        let (m, r0) = (i.mnemonic(), i.op0_register());
+        let size = match m { Punpckhbw => 1, Punpckhwd => 2, Punpckhdq => 4, _ => 0 };
+        match m {
+            Movq | Movd | Movntq if i.op0_kind() == OpKind::Memory => { let off = self.address(i); self.whole(i, 1); self.c.simd_mem(if m == Movd { 0x5a } else { 0x5b }, off).0.push(0); }
+            Movq | Movd if i.op1_kind() == OpKind::Register && !i.op1_register().is_mm() => { let w = if m == Movq { 8 } else { 4 }; self.c.v128(0); self.read(i, 1, w); self.c.lane(if w == 8 { 0x1e } else { 0x1c }, 0); self.set_x(r0) }
+            Movq | Movd if !r0.is_mm() => { let w = if m == Movq { 8 } else { 4 }; self.whole(i, 1); self.c.lane(if w == 8 { 0x1d } else { 0x1b }, 0); self.set_reg(r0, w) }
+            Movq | Movd | Movq2dq | Movdq2q => { self.whole(i, 1); self.set_x(r0) }
+            Packsswb | Packuswb | Packssdw => {
+                self.whole(i, 0);
+                self.whole(i, 1);
+                let t = self.tmp(V128);
+                self.c.shuffle([0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23]).set(t).get(t).get(t).simd(match m { Packsswb => 0x65, Packuswb => 0x66, _ => 0x85 });
+                self.set_x(r0);
+            }
+            _ if size != 0 => {
+                let mut s = [0u8; 16];
+                for k in 0..8 { let e = k / size; s[k] = (e / 2 * size + k % size + 4 + e % 2 * 16) as u8 }
+                self.whole(i, 0);
+                self.whole(i, 1);
+                self.c.shuffle(s);
+                self.set_x(r0);
+            }
+            Pshufw => {
+                let n = i.immediate(2) as usize;
+                let mut s = [0u8; 16];
+                for k in 0..8 { s[k] = ((n >> (k / 2 * 2) & 3) * 2 + k % 2) as u8 }
+                self.whole(i, 1);
+                self.c.v128(0).shuffle(s);
+                self.set_x(r0);
+            }
+            _ => return false,
+        }
+        true
     }
 
     fn vector(&mut self, i: &Instruction, need: u8) -> bool {
         use Mnemonic::*;
         let m = i.mnemonic();
         let r0 = i.op0_register();
-        if (0..i.op_count()).any(|k| i.op_kind(k) == OpKind::Register && (i.op_register(k).is_mm() || i.op_register(k).is_ymm() || i.op_register(k).is_zmm())) { return false }
+        if (0..i.op_count()).any(|k| i.op_kind(k) == OpKind::Register && (i.op_register(k).is_ymm() || i.op_register(k).is_zmm())) { return false }
+        if is_mmx(i) && self.mmx(i) { return true }
         // Two operands, one instruction
         let plain = match m {
             Addps => 0xe4, Subps => 0xe5, Mulps => 0xe6, Divps => 0xe7, Addpd => 0xf0, Subpd => 0xf1, Mulpd => 0xf2, Divpd => 0xf3,
@@ -1479,7 +1529,7 @@ impl<'a> Emit<'a> {
                 if i.op0_kind() != OpKind::Memory { self.set_x(r0) }
             }
             Movhlps | Movlhps => { self.whole(i, 0); self.whole(i, 1); self.c.shuffle(if m == Movhlps { [24, 25, 26, 27, 28, 29, 30, 31, 8, 9, 10, 11, 12, 13, 14, 15] } else { [0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23] }); self.set_x(r0) }
-            Movmskps | Movmskpd | Pmovmskb => { let l = self.x(i.op1_register()); self.c.get(l).simd(match m { Movmskps => 0xa4, Movmskpd => 0xc4, _ => 0x64 }); self.set_reg(r0, 4) }
+            Movmskps | Movmskpd | Pmovmskb => { self.whole(i, 1); self.c.simd(match m { Movmskps => 0xa4, Movmskpd => 0xc4, _ => 0x64 }); self.set_reg(r0, 4) }
             Andnps | Andnpd | Pandn => { self.whole(i, 1); self.whole(i, 0); self.c.simd(0x4f); self.set_x(r0) }
             Minps | Maxps | Minpd | Maxpd => { self.whole(i, 1); self.whole(i, 0); self.c.simd(match m { Minps => 0xea, Maxps => 0xeb, Minpd => 0xf6, _ => 0xf7 }); self.set_x(r0) }
             Sqrtps | Sqrtpd => { self.whole(i, 1); self.c.simd(if m == Sqrtps { 0xe3 } else { 0xef }); self.set_x(r0) }
@@ -1575,8 +1625,8 @@ impl<'a> Emit<'a> {
                 self.c.v128(0).shuffle(s);
                 self.set_x(r0);
             }
-            Pextrw => { let l = self.x(i.op1_register()); self.c.get(l).lane(0x19, i.immediate(2) as u8 & 7); if i.op0_kind() == OpKind::Memory { return false } self.set_reg(r0, 4) }
-            Pinsrw => { self.whole(i, 0); self.read(i, 1, if i.op1_kind() == OpKind::Memory { 2 } else { 4 }); self.c.lane(0x1a, i.immediate(2) as u8 & 7); self.set_x(r0) }
+            Pextrw => { self.whole(i, 1); self.c.lane(0x19, i.immediate(2) as u8 & if is_mmx(i) { 3 } else { 7 }); if i.op0_kind() == OpKind::Memory { return false } self.set_reg(r0, 4) }
+            Pinsrw => { self.whole(i, 0); self.read(i, 1, if i.op1_kind() == OpKind::Memory { 2 } else { 4 }); self.c.lane(0x1a, i.immediate(2) as u8 & if is_mmx(i) { 3 } else { 7 }); self.set_x(r0) }
             Pmulhw | Pmulhuw => {
                 let (a, b) = (self.tmp(V128), self.tmp(V128));
                 self.whole(i, 0);
@@ -1607,6 +1657,7 @@ impl<'a> Emit<'a> {
     }
 }
 
+fn is_mmx(i: &Instruction) -> bool { (0..i.op_count()).any(|k| i.op_kind(k) == OpKind::Register && i.op_register(k).is_mm()) }
 fn is_x87(i: &Instruction) -> bool {
     let of = |f: fn(Register) -> bool| (0..i.op_count()).any(|k| i.op_kind(k) == OpKind::Register && f(i.op_register(k)));
     of(Register::is_st) || !of(Register::is_xmm) && format!("{:?}", i.mnemonic()).starts_with('F')

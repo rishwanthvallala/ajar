@@ -62,6 +62,7 @@ for code in ("cbw", "cwde", "cdqe", "cwd", "cdq", "cqo", "mov ah,cl", "mov cl,ah
     t(code, None, ALL if code.startswith(("test", "add", "xor", "sub")) else 0)
 t("clc", None, C); t("stc", None, C); t("cmc", None, C); t("sahf", None, C | P | Z | S); t("popcnt rax,rcx", None, Z) ; t("popcnt eax,ecx", None, Z); t("popcnt ax,cx", None, Z)
 t("lahf by hand", "pushfq; pop rax; and eax,0xcd5"); t("loop", "mov ecx,3; 1: add rax,rdx; loop 1b", ALL); t("jrcxz", "jrcxz 1f; inc rax; 1:", Z)
+t("flags back from a call", "call 1f; mov edx,1; ja 3f; mov edx,2; jmp 3f; 1: cmp rax,rcx; ret; 3:"); t("flags back past a jump", "call 1f; mov edx,1; jl 3f; mov edx,2; jmp 3f; 1: cmp rax,rcx; jmp 2f; 2: lea rdi,[rax]; ret; 3:")
 t("enter leave", "push rbp; mov rbp,rsp; push rax; leave"); t("call and ret", "call 1f; jmp 2f; 1: add rax,5; ret; 2:")
 # Every condition, after each thing that sets the flags in a way of its own
 CC = "o no b ae e ne be a s ns p np l ge le g".split()
@@ -92,6 +93,18 @@ for op in "add sub mul div min max sqrt".split():
 for s, w in (("ss", 4), ("sd", 8)):
     for r in ("eax", "rax"): t(f"cvtsi2{s} xmm0,{r}"); t(f"cvt{s}2si {r},xmm0"); t(f"cvtt{s}2si {r},xmm0"); t(f"cvtt{s}2si {r},{m(w)}")
     t(f"mov{s} xmm0,xmm1"); t(f"mov{s} xmm0,{m(w)}"); t(f"mov{s} {m(w)},xmm1")
+# MMX: into two of its own and back, for what is printed
+def mmx(name, code): t(f"mmx {name}", f"movq mm0,qword ptr in[rip+32]; movq mm1,qword ptr in[rip+48]; {code}; movq rax,mm0; movq rdx,mm1; emms")
+for op in """pand por pxor pandn paddb paddw paddd paddq psubb psubw psubd psubq paddsb paddusb psubsb psubusb paddsw paddusw psubsw psubusw pmullw pmaddwd pmulhw pmulhuw pmuludq psadbw
+pminub pmaxub pminsw pmaxsw pavgb pavgw pcmpeqb pcmpeqw pcmpeqd pcmpgtb pcmpgtw pcmpgtd packsswb packuswb packssdw punpckhbw punpckhwd punpckhdq""".split(): mmx(op, f"{op} mm0,mm1"); mmx(f"{op} of memory", f"{op} mm0,{m(8)}")
+for op in "punpcklbw punpcklwd punpckldq".split(): mmx(op, f"{op} mm0,mm1"); mmx(f"{op} of memory", f"{op} mm0,{m(4)}")
+for op in "psllw pslld psllq psrlw psrld psrlq psraw psrad".split():
+    mmx(f"{op} by mm1", f"{op} mm0,mm1")
+    for i in (0, 1, 7, 15, 16, 31, 33, 63, 64, 200): mmx(f"{op} {i}", f"{op} mm0,{i}"); mmx(f"{op} by {i} in mm1", f"mov eax,{i}; movd mm1,eax; {op} mm0,mm1")
+for op in ("pxor", "pcmpeqb", "psubw"): mmx(f"{op} itself", f"{op} mm0,mm0")
+for i in (0x1b, 0xe4, 0x39, 0xd8, 0x4e): mmx(f"pshufw {i}", f"pshufw mm0,mm1,{i}"); mmx(f"pshufw {i} of memory", f"pshufw mm0,{m(8)},{i}")
+for i in (0, 1, 3): mmx(f"pextrw {i}", f"pextrw ecx,mm1,{i}"); mmx(f"pinsrw {i}", f"pinsrw mm0,ecx,{i}"); mmx(f"pinsrw {i} of memory", f"pinsrw mm0,{m(2)},{i}")
+for c in ("pmovmskb ecx,mm0", "movd mm0,ecx", "movd mm0,dword ptr [rsi]", "movd dword ptr [rsi],mm1", "movd ecx,mm1", "movq mm0,rcx", "movq mm0,mm1", "movq mm0,qword ptr [rsi+8]", "movq qword ptr [rsi+8],mm1", "movntq qword ptr [rsi],mm0", "movq2dq xmm0,mm1", "movdq2q mm0,xmm1"): mmx(c, c)
 t("cvtsd2ss xmm0,xmm1"); t("cvtss2sd xmm0,xmm1"); t("cvtsi2sd xmm0,qword ptr [rsi]"); t("cvtsi2ss xmm0,dword ptr [rsi]")
 for c in ("movd xmm0,eax", "movq xmm0,rax", "movd eax,xmm0", "movq rax,xmm1", "movq xmm0,xmm1", "movd xmm0,dword ptr [rsi]", "movq xmm0,qword ptr [rsi]", "movd dword ptr [rsi],xmm0", "movq qword ptr [rsi],xmm0", "movaps xmm0,xmm1", "movups xmm0,[rsi+3]", "movups [rsi+3],xmm0", "movdqa xmm0,[rsi]", "movntdq [rsi],xmm0", "movhps xmm0,qword ptr [rsi]", "movlps xmm0,qword ptr [rsi]", "movhpd qword ptr [rsi],xmm0", "movlpd qword ptr [rsi],xmm0", "movhlps xmm0,xmm1", "movlhps xmm0,xmm1", "movmskps eax,xmm0", "movmskpd eax,xmm0", "pmovmskb eax,xmm0", "pextrw eax,xmm0,3", "pinsrw xmm0,ecx,5", "pinsrw xmm0,word ptr [rsi],2", "movnti [rsi],rcx"): t(c)
 t("cmpxchg16b", "mov rbx,rcx; mov rdi,rdx; movaps xmm1,[rsi]; lock cmpxchg16b [rsi]", Z)

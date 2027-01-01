@@ -53,7 +53,7 @@ fn flags_wanted(blocks: &[Block]) -> (Vec<Vec<u8>>, Vec<u8>) {
     };
     let mut start = vec![0u8; blocks.len()];
     let after = |b: &Block, start: &[u8]| match &b.end {
-        End::Leave(_, true) | End::JumpAt(true) => 0x1f,
+        End::Leave(_, true) | End::JumpAt(true) | End::Return(true) => 0x1f,
         End::Jump(_) | End::If(..) | End::Table { .. } => b.end.next().iter().fold(0, |m, &t| m | start[t]),
         _ => 0,
     };
@@ -106,7 +106,7 @@ pub fn translate(mem: &mut dyn Bytes, jit: bool, r: &Region, names: &mut dyn Nam
             let mut live = 0;
             if !calls(&blocks[b].end) { for &t in &next { live |= wanted[t] } }
             if calls(&blocks[b].end) || next.is_empty() || matches!(blocks[b].end, End::Table { .. }) || next.iter().any(|&t| shape.place[t] <= shape.place[b]) { live |= (dirty[b] | bodies[b].set) & regs }
-            if let End::Leave(_, true) | End::JumpAt(true) = blocks[b].end { live |= FLAGS }
+            if let End::Leave(_, true) | End::JumpAt(true) | End::Return(true) = blocks[b].end { live |= FLAGS }
             if let End::Table { .. } = blocks[b].end { live |= (after[b] as u64) << 32 }
             let new = bodies[b].used | live & !bodies[b].set;
             if new != wanted[b] { wanted[b] = new; changed = true }
@@ -279,7 +279,7 @@ impl Whole<'_, '_> {
                 self.go(b, back);
             }
             End::JumpAt(flags) => self.by_address(all | if flags { FLAGS } else { 0 }),
-            End::Return => { self.put(all); let to = self.e.to; self.out.get(to).op(0x0f); }
+            End::Return(flags) => { self.put(all | if flags { FLAGS } else { 0 }); let to = self.e.to; self.out.get(to).op(0x0f); }
             End::Leave(at, flags) => { self.put(all | if flags { FLAGS } else { 0 }); self.leave(at) }
             End::Stop(at) => self.stop(all, at),
         }
