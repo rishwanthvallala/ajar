@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Runs commands in a real browser: node x86/page/check.mjs <folder> <runs> <command> [<command> ...]
 // BROWSER: chromium, firefox or webkit; CHANNEL: an installed one, as chrome. CWD, ROOT_ENV: where,
-// and NAME=value, a line each; UID_: as whom. SHOW: how much of what it says; LOUD=1: what was translated; TRACE=1: every call.
+// and NAME=value, a line each; UID_: as whom. SHOW: how much of what it says; KEEP=1: what it writes stays for the next; LOUD=1: what was translated; TRACE=1: every call.
 // VISITS: how often all of it, with the browser closed between.
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,7 +10,7 @@ import { chromium, firefox, webkit } from "playwright";
 import { serve } from "./serve.mjs";
 
 const [root, runs, ...commands] = process.argv.slice(2), { BROWSER = "chromium", CHANNEL, ROOT_ENV, VISITS = 1 } = process.env;
-const given = { docker: process.env.IMAGE, runs: +runs, env: (ROOT_ENV ?? "").split("\n").filter(Boolean), loud: !!process.env.LOUD, trace: !!process.env.TRACE, cwd: process.env.CWD, uid: +(process.env.UID_ ?? 0) };
+const given = { docker: process.env.IMAGE, runs: +runs, env: (ROOT_ENV ?? "").split("\n").filter(Boolean), loud: !!process.env.LOUD, trace: !!process.env.TRACE, cwd: process.env.CWD, keep: !!process.env.KEEP, uid: +(process.env.UID_ ?? 0) };
 const { server, url } = await serve(root), profile = mkdtempSync(join(tmpdir(), "x86-check-"));
 let bad = 0;
 for (let v = 1; v <= +VISITS; v++) {

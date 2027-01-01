@@ -5,6 +5,9 @@ export const layers = {
     const c = await all, [list, tar] = await Promise.all([c.match(`/x86-layer/${id}.json`), c.match(`/x86-layer/${id}.tar`)]);
     return list && tar ? { list: await list.json(), body: await tar.blob() } : null;
   },
+  /** What is small and called by its digest: what an image says of itself. */
+  async doc(digest) { return (await (await all).match(`/x86-doc/${digest}`))?.arrayBuffer() ?? null; },
+  async keep(digest, b) { await (await all).put(`/x86-doc/${digest}`, new Response(b)).catch(() => {}); },
   /** The list after the rest, so that what was cut short is not there. With no room it is only this page's. */
   async put(id, stream, list) {
     const [keep, use] = stream.tee(), body = new Response(use).blob();

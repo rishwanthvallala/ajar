@@ -2,6 +2,7 @@
 // ROOT: the folder that is / to it. GUEST: what is in its environment, NAME=value, a line each.
 // IMAGE: instead of that, an image from a registry, and then the arguments are its command, if any.
 // UID_: whose it is, and every file with it; root's without.
+// KEPT: a file to keep what it writes in, for the next time.
 // TTY=1: it has this terminal. RUNS: how often, from the second on with what the runs before had translated.
 import fs from "node:fs";
 import { Worker } from "node:worker_threads";
@@ -29,7 +30,7 @@ const h = host({
   clock: () => { const was = cpu; cpu = process.cpuUsage(); return `, ${JSON.stringify(process.cpuUsage(was))}`; },
 }, {
   argv, runs, tty, room: +(env.ROOM ?? 40 << 20), loud, trace, rest: +(env.REST ?? 0), more: +(env.MORE ?? 40), keep: env.KEEP, uid: +(env.UID_ ?? 0), root: env.ROOT ?? "", cwd: env.CWD ?? (env.ROOT ? "/root" : process.cwd()),
-  ...(im && { argv: its.argv, root: "/", cwd: env.CWD ?? its.cwd, user: env.USER_ ?? its.user, image: { tree: im.tree, layers: im.layers } }),
+  ...(im && { argv: its.argv, root: "/", cwd: env.CWD ?? its.cwd, user: env.USER_ ?? its.user, image: { tree: im.tree, layers: im.layers }, its: im.id }), store: env.KEPT, its: im?.id ?? env.ROOT, saved: ({ ms, error }) => { if (error) console.error(`-- not kept: ${error}`); else if (loud) console.error(`-- kept, in ${ms.toFixed(0)} ms`); },
   env: im ? [...its.env, "HOSTNAME=pad", ...(tty ? ["TERM=xterm-256color"] : []), ...(env.GUEST ?? "").split("\n").filter(Boolean)] : ["PATH=/opt/node/bin:/usr/bin:/bin", "HOME=/root", "LANG=C.UTF-8", ...(env.GUEST ?? "").split("\n").filter(Boolean)],
   translator: new WebAssembly.Module(fs.readFileSync(here("../target/wasm32-unknown-unknown/release/x86.wasm"))),
 });

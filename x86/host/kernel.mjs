@@ -2,12 +2,13 @@
 // one that has to wait is asked again whenever something has changed.
 import fs from "node:fs";
 import { files, live } from "./files.mjs";
+import { Keep, disk } from "./keep.mjs";
 import crypto from "node:crypto";
 import { workerData, parentPort } from "node:worker_threads";
 import { reader } from "./image.mjs";
 import { ADDRESS, net } from "./net.mjs";
 import { Tty, ROWS, COLS } from "./tty.mjs";
-import { AGAIN, ASK, TRANSLATOR, MODULES, ask, make, FILED, TABLES, mark, SPIN, DIR, OWNER, STATS, over, chan, stateOf, SYS, GO, RIP, CTID, TID, USED, SIGNAL, ALARM, FUTEX, END, OVER, LIVE, KERNEL, SLOTS, THREADS, FS, GS, MXCSR, FOUND, POKE, zero } from "./shared.mjs";
+import { AGAIN, SAVE, ASK, TRANSLATOR, MODULES, ask, make, FILED, TABLES, mark, SPIN, DIR, OWNER, STATS, over, chan, stateOf, SYS, GO, RIP, CTID, TID, USED, SIGNAL, ALARM, FUTEX, END, OVER, LIVE, KERNEL, SLOTS, THREADS, FS, GS, MXCSR, FOUND, POKE, zero } from "./shared.mjs";
 
 const { ctl, argv, env: begun, root, cwd: begin, trace, image } = workerData;
 const UID = workerData.uid, HOST = begun.find((x) => x.startsWith("HOSTNAME="))?.slice(9) ?? "pad";
@@ -299,11 +300,11 @@ function locked(f, what, at) {
   if (type !== 2) all.push({ p: P, type, from, to }); changed = true; return 0;
 }
 const unlock = (p, node) => { if (node?.locks?.length) { node.locks = node.locks.filter((l) => l.p !== p); changed = true; } };
-const chmod = (n, m) => { if (!n) throw new Fail("EINVAL"); if (P.ids[1] && n.uid !== P.ids[1]) throw new Fail("EPERM"); n.mode = n.mode & ~0o7777 | m & 0o7777; return 0; };
+const chmod = (n, m) => { if (!n) throw new Fail("EINVAL"); if (P.ids[1] && n.uid !== P.ids[1]) throw new Fail("EPERM"); n.mode = n.mode & ~0o7777 | m & 0o7777; vfs.changed(); return 0; };
 const chown = (n, u, g) => {
   if (!n) return 0; u |= 0; g |= 0; const [, e, , , eg] = P.ids;
   if (e && (n.uid !== e || u !== -1 && u !== e || g !== -1 && g !== eg && !P.groups.includes(g))) throw new Fail("EPERM");
-  if (u !== -1) n.uid = u; if (g !== -1) n.gid = g; if (n.isFile && e) n.mode &= ~0o6000; return 0;
+  vfs.changed(); if (u !== -1) n.uid = u; if (g !== -1) n.gid = g; if (n.isFile && e) n.mode &= ~0o6000; return 0;
 };
 /** Its user's three from 0 on, or its group's from 3 on: -1 leaves one. Who is not root may only be who they were. */
 const become = (from, to) => { const was = P.ids.slice(from, from + 3); to = to.slice(0, 3).map((x) => x | 0); if (P.ids[1] && to.some((x) => x !== -1 && !was.includes(x))) throw new Fail("EPERM"); to.forEach((x, k) => { if (x !== -1) P.ids[from + k] = x; }); return 0; };
@@ -515,7 +516,7 @@ const calls = {
   273: () => 0, 318: (at, n) => { random(span(at, n)); return n; },
   280: (d, p, at, flags) => {
     const { dv } = views(), n = p ? find(d, p, !(flags & 0x100)) : fd(d).node, t = Date.now(), set = (o, k) => { const ns = at ? dv.getUint32(at + o + 8, true) : 0x3fffffff; if (ns !== 0x3ffffffe) n[k] = ns === 0x3fffffff ? BigInt(t) * 1000000n : dv.getBigInt64(at + o, true) * 1000000000n + BigInt(ns); };
-    set(0, "atimeNs"); set(16, "mtimeNs"); return 0;
+    set(0, "atimeNs"); set(16, "mtimeNs"); vfs.changed(); return 0;
   },
   283: (id, flags) => add(new Timer(flags), 0, !!(flags & 0x80000)), 286: (n, flags, at) => { const { dv } = views(), ms = (o) => Number(dv.getBigInt64(at + o, true)) * 1000 + Number(dv.getBigInt64(at + o + 8, true)) / 1e6, f = fd(n); f.every = ms(0); const t = ms(16); f.at = t ? (flags & 1 ? t - Number(process.hrtime.bigint()) / 1e6 : t) + performance.now() : Infinity; f.turns++; changed = true; return 0; },
   289: (n, at, _3, flags) => { const mask = views().dv.getBigUint64(at, true); if ((n | 0) === -1) return add(new Signals(mask, flags), 0, !!(flags & 0x80000)); fd(n).mask = mask; return n; }, 282: (n, at) => calls[289](n, at, 8, 0),
@@ -705,7 +706,7 @@ function end(p, status) {
   p.fds.forEach((f) => { if (f) unlock(p, f.node); if (f && !--f.users) f.close(); }); p.fds = [];
   for (const c of p.children) { c.parent = null; if (c.status !== null) processes.delete(c.pid); } p.children.clear();
   changed = true;
-  if (p.pid === first) { for (const x of [...processes.values()]) if (x.status === null) end(x, 9); cost(); ending = true; parentPort.postMessage({ exit: status & 127 ? 128 + (status & 127) : status >> 8 }); return; }
+  if (p.pid === first) { for (const x of [...processes.values()]) if (x.status === null) end(x, 9); cost(); saved(runs <= 1); ending = true; parentPort.postMessage({ exit: status & 127 ? 128 + (status & 127) : status >> 8 }); return; }
   if (!p.parent) processes.delete(p.pid); else send(p.parent, 17, null, status & 127 ? 2 : 1);
 }
 
@@ -778,6 +779,23 @@ function person(said) {
   const group = g === undefined ? null : all.find((r) => r[0] === g || r[2] === g), gid = g === undefined ? +(who?.[3] ?? 0) : group ? +group[2] : /^\d+$/.test(g) ? +g : null; if (gid === null) throw new Error(`the image has no group ${g}`);
   return { ids: [uid, uid, uid, gid, gid, gid], groups: g === undefined && who ? all.filter((r) => r[3]?.split(",").includes(who[0])).map((r) => +r[2]).filter((x, k, l) => l.indexOf(x) === k) : [], home: who?.[5] || "/" };
 }
+// ---- what is kept for the next time (keep.mjs) ----
+
+let store = null, kept = 0, since = 0, took = 0, rest = 0;
+if (workerData.store) { store = new Keep(typeof workerData.store === "string" ? disk(fs, workerData.store) : workerData.store, workerData.its); vfs.restore(store); }
+/** A second after something was changed, and seldom enough to be a twentieth of the time at most; of much,
+ *  a part, and the programs' calls between. Gives when it wants to be asked again. */
+function save(all) {
+  if (!store || vfs.changes === kept) return Infinity;
+  const t = performance.now(); since ||= t; const at = Math.max(since + 1000, rest); if (!all && t < at) return at;
+  let more = false; const n = vfs.changes;
+  try { more = !vfs.keep(all ? Infinity : 30); } catch (e) { since = 0; rest = performance.now() + 30000; parentPort.postMessage({ kept: { error: /quota|room|space/i.test(`${e.name} ${e.message}`) ? "there is no more room for it" : e.message } }); return rest; }
+  const now = performance.now(); took += now - t; if (more) { rest = now + 5; return rest; }
+  parentPort.postMessage({ kept: { ms: took } }); rest = now + took * 20; took = since = 0; kept = n; return vfs.changes === n ? Infinity : now + 1000;
+}
+/** All of it, now; and to the end of it, if that is what is asked. */
+function saved(last) { save(true); if (last && store) { store.disk.close(); store = null; } }
+
 /** The program, or the same again: as in a page where it ran before, its files' code is there in
  *  one module, and workers wait for its threads. The main thread sees to those. */
 function start(warm) {
@@ -790,8 +808,9 @@ function start(warm) {
   if (!name.includes("/")) name = begun.find((x) => x.startsWith("PATH=")).slice(5).split(":").map((d) => `${d}/${name}`).find((p) => { try { return vfs.get(p); } catch { return false; } }) ?? name;
   warming = !!warm;
   // What Docker itself puts in
-  if (image?.layers) for (const [p, s] of [["/etc/hosts", `127.0.0.1\tlocalhost\n${ADDRESS.join(".")}\t${HOST}\n`], ["/etc/hostname", `${HOST}\n`], ["/etc/resolv.conf", "nameserver 127.0.0.11\noptions ndots:0\n"]]) try { vfs.open(p, 0x241, 0o644).node.write(Buffer.from(s), 0); } catch {}
+  if (image?.layers) for (const [p, s] of [["/etc/hosts", `127.0.0.1\tlocalhost\n${ADDRESS.join(".")}\t${HOST}\n`], ["/etc/hostname", `${HOST}\n`], ["/etc/resolv.conf", "nameserver 127.0.0.11\noptions ndots:0\n"]]) try { const { node } = vfs.open(p, 0x241, 0o644); node.write(Buffer.from(s), 0); node.ours = true; } catch {}
   if (who) { try { vfs.get(begin); } catch { let d = ""; for (const x of begin.split("/").filter(Boolean)) { d += `/${x}`; try { vfs.mkdir(d, 0o755); } catch {} } } }
+  kept = vfs.changes;
   exec(full(-100, name), name, argv, vars);
 }
 let warming = false;
@@ -800,6 +819,7 @@ for (;;) {
   if (ending) { ending = false; if (--runs < 1) break; Atomics.wait(ctl, AGAIN, 0); ctl[AGAIN] = 0; start(true); }
   const bell = Atomics.load(ctl, KERNEL);
   if (tty?.listen()) changed = true;
+  if (ctl[SAVE]) { saved(ctl[SAVE] === 2); Atomics.store(ctl, SAVE, 0); }
   for (let n = 0; n < threads.length; n++) {
     const what = threads[n] ? Atomics.load(ctl, chan(n) + SYS) : 0;
     if (what && threads[n].p.stopped) continue;
@@ -822,6 +842,7 @@ for (;;) {
   // Asleep on something of the program's own: woken until it has asked
   for (const t of pokes) if (threads[t.n] !== t || !ctl[chan(t.n) + ALARM]) pokes.delete(t); else { const at = ctl[chan(t.n) + FUTEX]; if (at) Atomics.notify(t.m.views().i32, at >>> 2); by = Math.min(by, performance.now() + 2); }
   if (changed || ending) continue;
+  by = Math.min(by, save(false));
   let k = SPIN; while (k && Atomics.load(ctl, KERNEL) === bell) k--; if (k) continue;
   Atomics.wait(ctl, KERNEL, bell, by === Infinity ? Infinity : Math.max(0, by - performance.now()));
 }

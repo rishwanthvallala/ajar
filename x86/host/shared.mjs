@@ -17,6 +17,8 @@ export const FS = 416, GS = 424, MXCSR = 432, FOUND = 1024, POKE = 520, POKED = 
 // `own`, one to a memory: its translator's bell, how many modules there are, whether it is OVER,
 // how many workers are LIVE in it, and the same.
 /** POKE, in a thread's state: there is a signal. POKED: where it was when it saw that. */
+/** In `ctl`: what was written is to be kept now, by the kernel; 2, and then it is done with that. 0 again when it is. */
+export const SAVE = 7;
 export const KERNEL = 0, TRANSLATOR = 1, MODULES = 2, DEAD = 3, AGAIN = 4, OVER = 5, LIVE = 6, STATS = 8;
 export const chan = (n) => 64 + n * 32;
 export const SYS = 0, ASK = 8, AT = 9, SLOT = 10, GO = 16, RIP = 17, CTID = 18, TID = 19;

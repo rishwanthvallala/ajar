@@ -1,7 +1,7 @@
 // The main thread's part, under Node and in a page: the only one that is never asleep, so
 // the one that makes the workers, ends them, and takes in what was translated as one module.
 import { newKeys, typing } from "./tty.mjs";
-import { AGAIN, KERNEL, USED, LIVE, newCtl, chan, STATS, MODULES } from "./shared.mjs";
+import { AGAIN, SAVE, KERNEL, USED, LIVE, newCtl, chan, STATS, MODULES } from "./shared.mjs";
 
 /** Threads' workers that wait for a program that was here before. */
 const POOL = 8;
@@ -15,10 +15,11 @@ const POOL = 8;
  * `packs`: by what is in a program, one module of all that was asked for of it so far, and where
  * its functions are: for the next run, or the next of its processes. `kept`, if there is one,
  * has them for longer: {load(key), a promise of {module, known} or null, save(key, bytes, known)}.
+ * `store`: where what it writes is kept (keep.mjs), and `its`, the image that lies on; `saved({ms} or {error})` is told of it.
  * `tty`, {rows, cols}: its three are a terminal, and what is given back has `type(text)` and
  * `resize(rows, cols)`.
  */
-export function host({ spawn, compile, write, say, exit, failed, clock = () => "" }, { argv, env, cwd, root, uid = 0, user, runs = 1, rest = 0, loud = false, trace = false, more = 40, keep, translator, image, room, learn = true, packs = new Map(), kept = null, tty = null }) {
+export function host({ spawn, compile, write, say, exit, failed, clock = () => "" }, { argv, env, cwd, root, uid = 0, user, runs = 1, rest = 0, loud = false, trace = false, more = 40, keep, translator, image, room, learn = true, packs = new Map(), kept = null, store, its, saved = () => {}, tty = null }) {
   const ctl = newCtl(), keys = tty && newKeys(tty.rows ?? 24, tty.cols ?? 80);
   const go = (x) => { Atomics.store(ctl, AGAIN, x); Atomics.notify(ctl, AGAIN); };
   const asked = new Map(), spaces = new Map(), others = [];
@@ -53,6 +54,7 @@ export function host({ spawn, compile, write, say, exit, failed, clock = () => "
   function heard(m) {
     if (over) return;
     if (m.say) say(m.say);
+    if (m.kept) saved(m.kept);
     if (m.out) write(m.fd, m.out);
     if (m.space) {
       const s = m.space; spaces.set(s.id, s);
@@ -92,12 +94,17 @@ export function host({ spawn, compile, write, say, exit, failed, clock = () => "
       setTimeout(async () => { await settle(); run++; go(1); }, 100 + rest);
     }
   }
-  const kernel = spawn("kernel", heard, failed, { ctl, keys, trace, argv, env, runs, uid, user, root, cwd, image });
+  const kernel = spawn("kernel", heard, failed, { ctl, keys, trace, argv, env, runs, uid, user, root, cwd, image, store, its });
   /** Its threads are over, and what was learnt is where it is kept. */
   async function settle() { for (let n = 0; n < ended.length; n++) await ended[n]; for (const j of jobs) await (j.kind === "thread" ? stop(j) : j.over); for (let n = 0; n < ended.length; n++) await ended[n]; ended = []; }
   let told = null;
   /** All its workers, whatever they are doing. */
   function end() { over = true; kernel.end(); for (const w of idle) w.end(); for (const j of jobs) j.w.end(); }
   const hands = keys && typing(keys, () => { Atomics.add(ctl, KERNEL, 1); Atomics.notify(ctl, KERNEL); });
-  return { ...hands, end, settled: () => told };
+  /** What it wrote is kept, and if it is the `last` time, nothing after it. */
+  async function save(last) {
+    if (over) return; Atomics.store(ctl, SAVE, last ? 2 : 1); Atomics.add(ctl, KERNEL, 1); Atomics.notify(ctl, KERNEL);
+    for (const t = performance.now(); !over && Atomics.load(ctl, SAVE) && performance.now() - t < 10000;) await new Promise((r) => setTimeout(r, 5));
+  }
+  return { ...hands, save, end, settled: () => told };
 }

@@ -103,9 +103,9 @@ export function merge(layers) {
 
 const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
 /**
- * {config, tree, layers}. `get(path)` is a response for `<host>/<repo>/manifests/<ref>` or
+ * {id, config, tree, layers}; `id` is its digest, by which it is the same image another time. `get(path)` is a response for `<host>/<repo>/manifests/<ref>` or
  * `…/blobs/<digest>`; `store` has {get(id): null or {list, body}, put(id, stream, list: once it
- * is through)}, unpacked layers, where a `body` is whatever the kernel's `part` takes.
+ * is through), and doc(digest), keep(digest, bytes) for what is small}, unpacked layers, where a `body` is whatever the kernel's `part` takes.
  * `say({got, of})`, bytes as they come.
  */
 export async function pull(name, { get, store, say = () => {} }) {
@@ -113,14 +113,18 @@ export async function pull(name, { get, store, say = () => {} }) {
   const ask = async (what) => { const r = await get(`${at}/${what}`); if (!r.ok) throw new Error(r.status === 404 || r.status === 401 || r.status === 403 ? `there is no ${name}, or it is not for everybody` : r.status === 429 ? `${host} has given this address all it gives for now` : `${host} says ${r.status}`); return r; };
   /** Nothing is taken that is not what its name says. */
   const sure = async (bytes, digest) => { if (`sha256:${hex(await crypto.subtle.digest("SHA-256", bytes))}` !== digest) throw new Error(`${digest.slice(0, 19)} did not come as it should`); return bytes; };
-  const json = async (what, digest) => { const b = await (await ask(what)).arrayBuffer(); if (digest) await sure(b, digest); return JSON.parse(text.decode(b)); };
-  let m = await json(`manifests/${ref}`, ref.startsWith("sha256:") ? ref : null);
+  /** With its name, it is the same for ever: then it may be here. */
+  const json = async (what, digest) => {
+    const had = digest && await store.doc?.(digest), b = had || await (await ask(what)).arrayBuffer(); if (digest && !had) { await sure(b, digest); await store.keep?.(digest, b); }
+    return [JSON.parse(text.decode(b)), digest ?? `sha256:${hex(await crypto.subtle.digest("SHA-256", b))}`];
+  };
+  let [m, id] = await json(`manifests/${ref}`, ref.startsWith("sha256:") ? ref : null);
   if (m.manifests) {
     const x = m.manifests.find((x) => x.platform?.os === "linux" && x.platform.architecture === "amd64"); if (!x) throw new Error(`${name} is not made for amd64`);
-    m = await json(`manifests/${x.digest}`, x.digest);
+    [m, id] = await json(`manifests/${x.digest}`, x.digest);
   }
   if (!m.layers) throw new Error(`${name} is of a kind from before 2017`);
-  const config = await json(`blobs/${m.config.digest}`, m.config.digest); if (config.architecture !== "amd64") throw new Error(`${name} is for ${config.architecture}`);
+  const [config] = await json(`blobs/${m.config.digest}`, m.config.digest); if (config.architecture !== "amd64") throw new Error(`${name} is for ${config.architecture}`);
   const have = await Promise.all(m.layers.map((l) => store.get(l.digest))), of = m.layers.reduce((s, l, k) => s + (have[k] ? 0 : l.size), 0); let got = 0; say({ got, of });
   async function layer(l) {
     const r = await ask(`blobs/${l.digest}`), b = new Uint8Array(l.size); let n = 0;
@@ -133,7 +137,7 @@ export async function pull(name, { get, store, say = () => {} }) {
   const jobs = new Map(), todo = m.layers.filter((l, k) => !have[k] && !jobs.has(l.digest) && jobs.set(l.digest, null)).sort((a, b) => b.size - a.size);
   await Promise.all([0, 1, 2].map(async () => { for (let l; (l = todo.shift());) jobs.set(l.digest, await layer(l)); }));
   const all = m.layers.map((l, k) => ({ id: l.digest.slice(7, 23), ...(have[k] ?? jobs.get(l.digest)) }));
-  return { config: config.config ?? {}, tree: merge(all), layers: all.map((l) => l.body) };
+  return { id, config: config.config ?? {}, tree: merge(all), layers: all.map((l) => l.body) };
 }
 
 /** What `docker run <image> [args]` would: {argv, env, cwd, user}. */
