@@ -10,12 +10,14 @@ export const FS = 416, GS = 424, MXCSR = 432, FOUND = 1024;
 
 // `ctl`, one for all, in i32: the kernel's bell, and 32 numbers a thread.
 // `own`, one to a memory: its translator's bell, how many modules there are, and the same.
-export const KERNEL = 0, TRANSLATOR = 1, MODULES = 2, DEAD = 3, AGAIN = 4, STATS = 8;
+export const KERNEL = 0, TRANSLATOR = 1, MODULES = 2, DEAD = 3, AGAIN = 4, OVER = 5, STATS = 8;
 export const chan = (n) => 64 + n * 32;
 export const SYS = 0, ASK = 8, AT = 9, SLOT = 10, UPTO = 11, GO = 16, RIP = 17, CTID = 18, TID = 19;
 /** SIGNAL: what the kernel's answer did beside answering (1: back from a handler, 2: into one, 3: from one into
- *  another). ALARM: there is a signal, ask. FUTEX: what the thread sleeps on. USED: it has a worker. */
-export const SIGNAL = 20, ALARM = 21, FUTEX = 22, USED = 23;
+ *  another). ALARM: there is a signal, ask. FUTEX: what the thread sleeps on. USED: it has a worker.
+ *  END: it is over, whatever it was at. A browser lets a worker that was terminated go on for two
+ *  seconds, and even wake, so each looks for itself after every wait, and says so in USED. */
+export const SIGNAL = 20, ALARM = 21, FUTEX = 22, USED = 23, END = 24;
 export const DIR = chan(SLOTS + 1); // [offset, length] of each module in `code`
 export const MOST_MODULES = 200000;
 /** Where the one module's functions are, by address: [address, place * 2 + whether it is made],
@@ -31,9 +33,10 @@ export function over(memory) {
   const v = { dv: null, u8: null, i32: null, u32: null, r: null };
   return () => { if (!v.dv) { const b = memory.buffer; v.dv = new DataView(b); v.u8 = new Uint8Array(b); v.i32 = new Int32Array(b); v.u32 = new Uint32Array(b); v.r = new BigInt64Array(b); } return v; };
 }
-/** Ask at `at`, ring, and wait for it to be 0 again. */
-export function ask(ctl, bell, at, what = 1) {
+/** Ask at `at`, ring, and wait for it to be 0 again. `look` comes before every wait. */
+export function ask(ctl, bell, at, what = 1, look) {
   Atomics.store(ctl, at, what);
+  look?.();
   Atomics.add(ctl, bell, 1);
   Atomics.notify(ctl, bell);
   while (Atomics.load(ctl, at) !== 0) Atomics.wait(ctl, at, what);

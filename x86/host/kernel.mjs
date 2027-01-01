@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { files } from "./files.mjs";
 import crypto from "node:crypto";
 import { workerData, parentPort } from "node:worker_threads";
-import { AGAIN, ASK, TRANSLATOR, MODULES, ask, make, FILED, over, chan, stateOf, SYS, GO, RIP, CTID, TID, USED, SIGNAL, ALARM, FUTEX, KERNEL, SLOTS, THREADS, FS, GS, MXCSR, zero } from "./shared.mjs";
+import { AGAIN, ASK, TRANSLATOR, MODULES, ask, make, FILED, over, chan, stateOf, SYS, GO, RIP, CTID, TID, USED, SIGNAL, ALARM, FUTEX, END, OVER, KERNEL, SLOTS, THREADS, FS, GS, MXCSR, zero } from "./shared.mjs";
 
 const { ctl, argv, env: begun, root, cwd: begin, trace } = workerData;
 const UID = workerData.uid;
@@ -27,7 +27,7 @@ class Space {
     parentPort.postMessage({ space: { id: this.id, exe, memory: this.memory, own: this.own, code: this.code } });
   }
   /** Nobody is in it any more. */
-  leave() { if (--this.users) return; for (const t of threads) if (t?.m === this) threads[t.n] = null; if (workerData.runs > 1) ask(this.own, TRANSLATOR, chan(SLOTS) + ASK, 4); parentPort.postMessage({ end: this.id }); }
+  leave() { if (--this.users) return; for (const t of threads) if (t?.m === this) threads[t.n] = null; if (workerData.runs > 1) ask(this.own, TRANSLATOR, chan(SLOTS) + ASK, 4); parentPort.postMessage({ end: this.id }); this.own[OVER] = 1; Atomics.add(this.own, TRANSLATOR, 1); Atomics.notify(this.own, TRANSLATOR); }
 }
 Space.last = 0;
 class Process {
@@ -455,15 +455,22 @@ function copied(m, sp) {
   for (const [a, b] of m.mapped) for (let k = a >>> 16; k < b / 65536; k++) if (m.used[k]) copy(Math.max(a, k * 65536), Math.min(b, (k + 1) * 65536));
   return x;
 }
+/** To the worker of thread `n`, in `m`: it is over. Wherever it waits, it is woken. */
+function over1(n, m) {
+  const k = chan(n), at = Atomics.load(ctl, k + FUTEX);
+  Atomics.store(ctl, k + END, 1);
+  for (const [a, w, v] of [[ctl, k + SYS, 0], [ctl, k + GO, -1], [ctl, k + ALARM, 1], [m.own, k + ASK, 0]]) { Atomics.store(a, w, v); Atomics.notify(a, w); }
+  if (at) Atomics.notify(m.views().i32, at >>> 2);
+}
 /** The workers of these are over, whatever they were doing. */
 function stop(list) {
-  for (const t of list) { waiting.delete(t.n); pokes.delete(t); threads[t.n] = null; t.m.at.delete(t.i); bound[t.n] = null; }
+  for (const t of list) { waiting.delete(t.n); pokes.delete(t); threads[t.n] = null; t.m.at.delete(t.i); bound[t.n] = null; over1(t.n, t.m); }
   parentPort.postMessage({ stop: list.map((t) => t.n) });
 }
 function leave(p) {
   const m = p.m; p.m = null; stop(threads.filter((t) => t?.p === p));
   if (p.held) { p.held = null; changed = true; }
-  if (m.users === 1) bound.forEach((b, n) => { if (b?.m === m) bound[n] = null; });
+  if (m.users === 1) bound.forEach((b, n) => { if (b?.m === m) { bound[n] = null; over1(n, m); } });
   m.leave();
 }
 function end(p, status) {

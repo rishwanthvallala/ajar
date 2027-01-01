@@ -1,0 +1,22 @@
+#!/usr/bin/env node
+// The page's files, to x86/target/page: node x86/page/build.mjs
+import { build } from "esbuild";
+import { cpSync, mkdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+const here = (p) => fileURLToPath(new URL(p, import.meta.url));
+export const OUT = here("../target/page/");
+/** `node:fs` and the others are node.mjs's here. */
+const stand = { name: "node", setup(b) {
+  b.onResolve({ filter: /^node:/ }, ({ path }) => ({ path: path.slice(5), namespace: "node" }));
+  b.onLoad({ filter: /.*/, namespace: "node" }, ({ path }) => ({ resolveDir: here("."), contents: path === "worker_threads" ? `export { workerData, parentPort } from "./node.mjs"` : `export { ${path} as default } from "./node.mjs"` }));
+} };
+export async function make() {
+  mkdirSync(OUT, { recursive: true });
+  const all = { bundle: true, outdir: OUT, target: "es2022", logLevel: "warning", minify: true, keepNames: true };
+  await build({ ...all, entryPoints: ["kernel", "thread", "translate"].map((n) => here(`../host/${n}.mjs`)), format: "iife", plugins: [stand], inject: [here("globals.mjs")] });
+  await build({ ...all, entryPoints: [here("main.mjs")], format: "esm" });
+  for (const f of ["index.html", "worker.js"]) cpSync(here(f), OUT + f);
+  cpSync(here("../target/wasm32-unknown-unknown/release/x86.wasm"), `${OUT}x86.wasm`);
+}
+if (process.argv[1] === fileURLToPath(import.meta.url)) await make();

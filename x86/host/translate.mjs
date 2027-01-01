@@ -2,7 +2,7 @@
 // where it is in the table, and how many of the modules have to be there first.
 import fs from "node:fs";
 import { workerData, parentPort } from "node:worker_threads";
-import { DEAD, FOUND, stateOf, FILED, WRITTEN, chan, ASK, AT, SLOT, UPTO, SLOTS, THREADS, TRANSLATOR, MODULES, STATS, DIR, KNOWN, home, newKnown, over } from "./shared.mjs";
+import { DEAD, OVER, FOUND, stateOf, FILED, WRITTEN, chan, ASK, AT, SLOT, UPTO, SLOTS, THREADS, TRANSLATOR, MODULES, STATS, DIR, KNOWN, home, newKnown, over } from "./shared.mjs";
 
 const { memory, own, code, exe, known, asked, learn, translator, more, keep } = workerData;
 const views = over(memory), store = new Uint8Array(code), gone = [];
@@ -83,5 +83,6 @@ for (;;) {
     own[c + SLOT] = p >> 1;
     reply(c);
   }
+  if (own[OVER]) break;
   Atomics.wait(own, TRANSLATOR, bell);
 }

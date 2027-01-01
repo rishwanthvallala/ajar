@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>An amd64 Linux image in a tab</title>
+<style>
+  :root { color-scheme: light dark; font: 15px/1.5 ui-monospace, monospace; }
+  body { max-width: 60rem; margin: 2rem auto; padding: 0 1rem; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+  .ask { font-weight: 600; } .err { color: light-dark(#a02020, #ff9a8a); } .say { opacity: .65; }
+  form { display: flex; gap: .5rem; } input { flex: 1; } input, button { font: inherit; padding: .4rem .6rem; }
+</style>
+<pre aria-live="polite"></pre>
+<form><input aria-label="Command" value="python3 -c 'import sys; print(sys.version)'" autofocus spellcheck="false" autocapitalize="off"><button disabled>Run</button></form>
+<script type="module" src="main.js"></script>
+</html>

@@ -1,6 +1,6 @@
 // A worker for one of the program's threads at a time.
 import { workerData, parentPort } from "node:worker_threads";
-import { DEAD, FILED, over, ask, chan, stateOf, SYS, ASK, AT, SLOT, UPTO, GO, RIP, CTID, TID, SIGNAL, ALARM, FUTEX, KERNEL, TRANSLATOR, DIR, FOUND, WRITTEN, KNOWN, home } from "./shared.mjs";
+import { DEAD, FILED, over, ask, chan, stateOf, SYS, ASK, AT, SLOT, UPTO, GO, RIP, CTID, TID, SIGNAL, ALARM, FUTEX, USED, END, KERNEL, TRANSLATOR, DIR, FOUND, WRITTEN, KNOWN, home } from "./shared.mjs";
 import inspector from "node:inspector";
 import fs from "node:fs";
 import { x87 } from "./x87.mjs";
@@ -9,6 +9,10 @@ const { memory, ctl, own, code, known, n: me, i: place, trace, loud } = workerDa
 const C = chan(me), S = stateOf(place), G = S / 8, views = over(memory);
 const table = new WebAssembly.Table({ initial: 4096, element: "anyfunc" });
 class Over extends Error {}
+class Gone extends Error {}
+/** Was this thread ended, by another or with its process? Then it does nothing more. */
+const look = () => { if (Atomics.load(ctl, C + END)) throw new Gone(); };
+const wonder = (c, bell, at, what) => { ask(c, bell, at, what, look); look(); };
 const say = (s) => { parentPort.postMessage({ say: s }); };
 
 let have = 0;
@@ -29,7 +33,7 @@ const slots = new Map(), was = known && new Uint8Array(known.buffer, KNOWN * 8, 
 function miss(at) {
   const t = tick(); T.misses++;
   own[C + AT] = at;
-  ask(own, TRANSLATOR, C + ASK);
+  wonder(own, TRANSLATOR, C + ASK);
   T.ask += tick() - t;
   const slot = own[C + SLOT];
   load(own[C + UPTO]);
@@ -57,7 +61,7 @@ function wrote(at, len) {
   }
   own[C + AT] = at; own[C + SLOT] = len;
   const t = tick(); T.wrotes++;
-  ask(own, TRANSLATOR, C + ASK, 2);
+  wonder(own, TRANSLATOR, C + ASK, 2);
   T.wrote += tick() - t;
   load(own[C + UPTO]);
 }
@@ -150,7 +154,7 @@ function handler(next) {
 /** The kernel answered; and it may have put the thread into a handler, or taken it from one. */
 function kernel(next, what) {
   const t = tick(); T.calls++;
-  ask(ctl, KERNEL, C + SYS, what);
+  wonder(ctl, KERNEL, C + SYS, what);
   T.sys += tick() - t;
   const did = ctl[C + SIGNAL]; if (!did) return 0;
   ctl[C + SIGNAL] = 0;
@@ -163,7 +167,7 @@ function call(s, next) {
   ctl[C + RIP] = next;
   if (f) {
     const a = (k) => Number(BigInt.asUintN(32, r[G + k]));
-    r[G] = BigInt(f(a(7), a(6), a(2), a(10), a(8), a(9)));
+    r[G] = BigInt(f(a(7), a(6), a(2), a(10), a(8), a(9))); look();
     if (trace && nr !== 228) say(`${ctl[C + TID]}: ${nr}(${[7, 6, 2, 10, 8, 9].map((k) => a(k).toString(16)).join(", ")}) = ${r[G]}`);
     return Atomics.load(ctl, C + ALARM) ? kernel(next, 2) : 0;
   }
@@ -184,8 +188,8 @@ function profile() {
   if (!process.env.PROF || me) return;
   if (run === +(process.env.AT ?? 4)) { session = new inspector.Session(); session.connect(); session.post("Profiler.enable"); session.post("Profiler.setSamplingInterval", { interval: 500 }); session.post("Profiler.start"); }
 }
-for (;;) {
-  Atomics.wait(ctl, C + GO, 0); profile();
+try { for (;;) {
+  Atomics.wait(ctl, C + GO, 0); look(); profile();
   ctid = ctl[C + CTID]; back = false;
   let left = 0n;
   try {
@@ -193,17 +197,19 @@ for (;;) {
     for (;;) rip = table.get(ensure(rip))(S);
   } catch (e) {
     const { r } = views();
+    if (e instanceof Gone) throw e;
     if (e instanceof Over) left = r[G + 7];
     else {
       say(`thread ${ctl[C + TID]}: ${e.stack}\n${["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"].map((x, k) => `${x}=${u64(r[G + k]).toString(16)}`).join(" ")}`);
       if (process.env.CHECK) ask(own, TRANSLATOR, C + ASK, 3);
       r[G] = 231n; r[G + 7] = 139n;
-      ask(ctl, KERNEL, C + SYS);
+      wonder(ctl, KERNEL, C + SYS);
     }
   }
   if (ctid) { const { i32 } = views(); Atomics.store(i32, ctid >>> 2, 0); Atomics.notify(i32, ctid >>> 2); }
   Atomics.store(ctl, C + GO, 0);
   // It is free again
   const { r } = views(); r[G] = 60n; r[G + 7] = left;
-  ask(ctl, KERNEL, C + SYS);
-}
+  wonder(ctl, KERNEL, C + SYS);
+} } catch (e) { if (!(e instanceof Gone)) throw e; }
+Atomics.store(ctl, C + USED, 0);
