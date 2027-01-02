@@ -19,7 +19,7 @@ const POOL = 8;
  * `tty`, {rows, cols}: its three are a terminal, and what is given back has `type(text)` and
  * `resize(rows, cols)`.
  */
-export function host({ spawn, compile, write, say, exit, failed, clock = () => "" }, { argv, env, cwd, root, uid = 0, user, runs = 1, rest = 0, loud = false, trace = false, more = 40, keep, translator, image, room, learn = true, packs = new Map(), kept = null, store, its, saved = () => {}, tty = null }) {
+export function host({ spawn, compile, write, say, exit, failed, clock = () => "" }, { argv, env, cwd, root, uid = 0, user, runs = 1, rest = 0, loud = false, trace = false, more = 40, keep, translator, image, room, learn = true, packs = new Map(), kept = null, store, its, saved = () => {}, tty = null, late = 100 }) {
   const ctl = newCtl(), keys = tty && newKeys(tty.rows ?? 24, tty.cols ?? 80);
   const go = (x) => { Atomics.store(ctl, AGAIN, x); Atomics.notify(ctl, AGAIN); };
   const asked = new Map(), spaces = new Map(), others = [];
@@ -31,25 +31,26 @@ export function host({ spawn, compile, write, say, exit, failed, clock = () => "
   /** A thread or a translator in the memory of `own`. */
   function start1(kind, data, space, used = 1) {
     let w = idle.pop();
-    if (!w) { w = spawn("worker", (m) => { if (m.free) { const j = w.job; w.job = null; if (idle.length < 24) idle.push(w); else w.end(); j.done(); } else heard(m); }, failed); }
+    if (!w) { w = spawn("worker", (m) => { if (m.free) { const j = w.job; w.job = null; if (!w.ending) { if (idle.length < 24) idle.push(w); else w.end(); } j.done(); } else heard(m); }, failed); }
     const j = { w, space, own: data.own, n: data.n, used, kind }; j.over = new Promise((done) => { j.done = () => { jobs.delete(j); done(); }; });
     w.job = j; jobs.add(j); w.post({ kind, ...data });
     return j;
   }
   /** It should be over: it looks for itself wherever it waits, but it may be in a loop of the program's. */
   async function stop(j) {
-    const late = setTimeout(async () => {
+    const then = setTimeout(async () => {
       const { w } = j; if (w.job !== j) return;
-      await w.end(); if (w.job !== j) return; w.job = null;
+      // It may say that it is free just now: what it was given after that nobody would do
+      w.ending = true; await w.end(); if (w.job !== j) return; w.job = null;
       // It may have said so itself, and the place be another's by now. Its memory is not used again
       if (j.kind === "thread") Atomics.compareExchange(ctl, chan(j.n) + USED, j.used, 0);
       j.done();
-    }, 100);
-    await j.over; clearTimeout(late);
+    }, late);
+    await j.over; clearTimeout(then);
   }
 
   function thread({ space, n, i, used }, s) {
-    others[n] = start1("thread", { room, ctl, trace, loud, n, i, run, memory: s.memory, own: s.own, code: s.code, known: s.pack?.known, pack: s.pack?.module }, space, used);
+    others[n] = start1("thread", { room, ctl, trace, loud, n, i, run, memory: s.memory, common: s.common, own: s.own, code: s.code, known: s.pack?.known, pack: s.pack?.module }, space, used);
   }
   function heard(m) {
     if (over) return;

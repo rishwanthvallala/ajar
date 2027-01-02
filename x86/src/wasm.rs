@@ -31,12 +31,14 @@ pub fn sleb(out: &mut Vec<u8>, mut v: i64) {
     }
 }
 
-/// Instructions, written straight to their bytes.
+/// Instructions, written straight to their bytes; how many blocks are open in them; and whether what
+/// touches memory now means the second one.
 #[derive(Default, Clone)]
-pub struct Code(pub Vec<u8>);
+pub struct Code(pub Vec<u8>, pub u32, pub bool);
 
 impl Code {
     pub fn op(&mut self, b: u8) -> &mut Self {
+        match b { 0x02..=0x04 => self.1 += 1, 0x0b => self.1 = self.1.wrapping_sub(1), _ => {} }
         self.0.push(b);
         self
     }
@@ -75,11 +77,14 @@ impl Code {
     pub fn tee(&mut self, l: u32) -> &mut Self {
         self.opn(0x22, l)
     }
+    fn access(&mut self, align: u8, offset: u32) {
+        if self.2 { self.0.extend([align | 0x40, 1]) } else { self.0.push(align) }
+        uleb(&mut self.0, offset as u64);
+    }
     /// A load or a store. Nothing is promised of how the address is aligned.
     pub fn mem(&mut self, b: u8, offset: u32) -> &mut Self {
         self.0.push(b);
-        self.0.push(0);
-        uleb(&mut self.0, offset as u64);
+        self.access(0, offset);
         self
     }
     /// The instructions after the prefix FC: saturating conversions, copy, fill.
@@ -88,14 +93,15 @@ impl Code {
         uleb(&mut self.0, n as u64);
         self
     }
-    pub fn copy(&mut self) -> &mut Self {
+    /// Between which memories, and in which.
+    pub fn copy(&mut self, to: u8, from: u8) -> &mut Self {
         self.fc(10);
-        self.0.extend([0, 0]);
+        self.0.extend([to, from]);
         self
     }
-    pub fn fill(&mut self) -> &mut Self {
+    pub fn fill(&mut self, to: u8) -> &mut Self {
         self.fc(11);
-        self.0.push(0);
+        self.0.push(to);
         self
     }
     pub fn simd(&mut self, n: u32) -> &mut Self {
@@ -105,8 +111,7 @@ impl Code {
     }
     pub fn simd_mem(&mut self, n: u32, offset: u32) -> &mut Self {
         self.simd(n);
-        self.0.push(0);
-        uleb(&mut self.0, offset as u64);
+        self.access(0, offset);
         self
     }
     pub fn lane(&mut self, n: u32, lane: u8) -> &mut Self {
@@ -126,11 +131,12 @@ impl Code {
     }
     /// An atomic: its access has to be aligned, and says to what.
     pub fn atomic(&mut self, n: u8, align: u8, offset: u32) -> &mut Self {
-        self.0.extend([0xfe, n, align]);
-        uleb(&mut self.0, offset as u64);
+        self.0.extend([0xfe, n]);
+        self.access(align, offset);
         self
     }
     pub fn if_(&mut self, ty: u8) -> &mut Self {
+        self.1 += 1;
         self.0.extend([0x04, ty]);
         self
     }

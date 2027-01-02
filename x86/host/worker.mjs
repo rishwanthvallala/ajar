@@ -6,6 +6,7 @@ import { thread } from "./thread.mjs";
 import { translate } from "./translate.mjs";
 
 const kinds = { thread, translate };
+parentPort.on("messageerror", (e) => { parentPort.postMessage({ say: `-- lost: ${e?.stack ?? e}` }); });
 parentPort.on("message", (given) => {
   kinds[given.kind](given);
   Atomics.sub(given.own, LIVE, 1);

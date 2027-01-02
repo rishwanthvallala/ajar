@@ -5,7 +5,7 @@ import { parentPort } from "node:worker_threads";
 import { DEAD, OVER, FOUND, stateOf, FILED, WRITTEN, chan, ASK, AT, SLOT, SLOTS, THREADS, TRANSLATOR, MODULES, STATS, DIR, OWNER, MOST_PLACES, KNOWN, home, newKnown, over } from "./shared.mjs";
 
 export function translate(workerData) {
-  const { memory, own, code, exe, key, known, asked, learn, translator, more, keep } = workerData;
+  const { memory, own, code, exe, key, known, asked, learn, translator, more, keep, guard } = workerData;
   const views = over(memory), store = new Uint8Array(code), gone = [], marked = new Set();
   const T0 = performance.now();
   let list = null;
@@ -15,6 +15,7 @@ export function translate(workerData) {
     dead(at) { gone.push(at); },
     known(at, slot, made) { if (asked && made) { const n = Atomics.add(asked, 0, 1); if (n + 1 < asked.length) asked[n + 1] = at; } if (list) { let k = home(at); while (list[k * 2]) k = (k + 1) & (KNOWN - 1); list[k * 2] = at; list[k * 2 + 1] = slot * 2 + made; } },
   } }).exports;
+  if (guard) tr.guard(guard);
   if (process.env.PROF) tr.names();
   let used = 0, spent = 0, had = 0;
   if (known) { own[MODULES] = 1; for (let k = 0; k < KNOWN; k++) if (known[k * 2]) { had += known[k * 2 + 1] & 1; tr.learn(known[k * 2], known[k * 2 + 1] >> 1, known[k * 2 + 1] & 1); } }

@@ -1,7 +1,7 @@
 //! A function: its blocks' code, in the nesting WebAssembly wants, with the
 //! registers brought in and put away around it.
 
-use crate::emit::{flag_bits, state, Body, Emit, FIND, FLAGS, LEFT, S, STOP, SYSCALL};
+use crate::emit::{Guard, flag_bits, state, Body, Emit, FIND, FLAGS, LEFT, S, STOP, SYSCALL};
 use crate::region::{self, Block, Bytes, End, Region, Shape};
 use crate::wasm::*;
 use iced_x86::Mnemonic;
@@ -40,6 +40,7 @@ struct Whole<'a, 'b> {
     around: Vec<Around>,
     turns: u32,
     pc: u32,
+    stops: u64,
 }
 
 /// Which flags are wanted after each instruction, and at each block's end.
@@ -81,16 +82,27 @@ fn flags_wanted(blocks: &[Block]) -> (Vec<Vec<u8>>, Vec<u8>) {
     (each, ends)
 }
 
-pub fn translate(mem: &mut dyn Bytes, jit: bool, r: &Region, names: &mut dyn Names) -> Func {
+pub fn translate(mem: &mut dyn Bytes, jit: bool, guard: Guard, r: &Region, names: &mut dyn Names) -> Func {
     let (need, after) = flags_wanted(&r.blocks);
-    let mut e = Emit::new(mem, jit);
-    let bodies: Vec<Body> = r.blocks.iter().enumerate().map(|(n, b)| e.block(b, &need[n], after[n])).collect();
+    let mut e = Emit::new(mem, jit, guard);
+    let mut from = vec![vec![]; r.blocks.len()];
+    for (n, b) in r.blocks.iter().enumerate() { for t in b.end.next() { from[t].push(n) } }
+    let mut bodies: Vec<Body> = Vec::new();
+    for (n, b) in r.blocks.iter().enumerate() {
+        // Of one that is come to from further down, or back in from a call, nothing is known
+        let all = n > 0 && from[n].iter().all(|&f| f < n && !calls(&r.blocks[f].end));
+        let looked = if all { from[n].iter().fold(!0, |m, &f| m & bodies[f].looked) } else { 0 };
+        bodies.push(e.block(b, &need[n], after[n], looked));
+    }
     let blocks: Vec<Block> = r.blocks.iter().zip(&bodies).map(|(b, y)| Block { at: b.at, code: vec![], end: y.end.clone() }).collect();
     let shape = region::shape(&blocks);
 
     // What may have been changed since it was put away, on the way to each block
     let n = blocks.len();
     let regs = !FLAGS;
+    // And what of it is put away when it stops in the middle. Go's handler asks where it was and for its stack, and
+    // for the rest of them only to print them when it can't be helped; and it stops at so many places.
+    let stops = if guard == Guard::Nulls { 1 << 4 | 1 << 5 } else { regs };
     let mut dirty = vec![0u64; n];
     loop {
         let mut changed = false;
@@ -112,7 +124,8 @@ pub fn translate(mem: &mut dyn Bytes, jit: bool, r: &Region, names: &mut dyn Nam
             if calls(&blocks[b].end) || next.is_empty() || matches!(blocks[b].end, End::Table { .. }) || next.iter().any(|&t| shape.place[t] <= shape.place[b]) { live |= (dirty[b] | bodies[b].set) & regs }
             if let End::Leave(_, true) | End::JumpAt(true) | End::Return(true) = blocks[b].end { live |= FLAGS }
             if let End::Table { .. } = blocks[b].end { live |= (after[b] as u64) << 32 }
-            let new = bodies[b].used | live & !bodies[b].set;
+            // Where it may stop on the way, what is put away there has to be there from the beginning
+            let new = bodies[b].used | live & !bodies[b].set | if bodies[b].faults { (dirty[b] | bodies[b].set) & stops } else { 0 };
             if new != wanted[b] { wanted[b] = new; changed = true }
         }
         if !changed { break }
@@ -122,13 +135,20 @@ pub fn translate(mem: &mut dyn Bytes, jit: bool, r: &Region, names: &mut dyn Nam
     let pc = if shape.tangled { e.types.push(I32); e.types.len() as u32 + LEFT } else { 0 };
     // What a call from here takes of it: every local has a place before the host has optimised it
     let takes = 160 + e.types.iter().map(|&t| if t == V128 { 16 } else { 8 }).sum::<i32>();
-    let mut w = Whole { takes, e, after, names, blocks: &blocks, bodies, shape, wanted, dirty, out: Code::default(), around: vec![], todo: vec![], turns, pc };
+    let mut w = Whole { takes, e, after, names, blocks: &blocks, bodies, shape, wanted, dirty, out: Code::default(), around: vec![], todo: vec![], turns, pc, stops };
+    let faults = w.bodies.iter().any(|b| b.faults);
+    if faults { w.out.op(0x02).op(VOID); }
     if w.shape.looped.iter().any(|&l| l) { w.out.i32(TURNS).set(turns); }
     let first = w.wanted[0];
     w.bring(first);
     if w.shape.tangled { w.by_number() } else { w.tree(0) }
     w.rest();
     w.out.op(0x00).end();
+    if faults {
+        let (at, to) = (w.e.fault, w.e.to);
+        w.out.get(S).i32(1).mem(0x36, state::FAULT).get(S).get(at + 1).get(at).i32(4095).op(0x71).op(0x6a).mem(0x36, state::WHERE);
+        w.out.get(at).i32(12).op(0x76).get(to).op(0x6a).end();
+    }
     let mut body = Vec::new();
     locals(&mut body, &w.e.types);
     body.extend_from_slice(&w.out.0);
@@ -228,9 +248,14 @@ impl Whole<'_, '_> {
     /// The block's own code, and how it goes on.
     fn fill(&mut self, b: usize) {
         let code = std::mem::take(&mut self.bodies[b].code);
-        self.out.add(&code);
         let end = self.blocks[b].end.clone();
         let all = self.changed(b);
+        if self.bodies[b].faults {
+            let (to, start, d) = (self.e.to, self.blocks[b].at, self.around.len() as u32 + 1);
+            self.out.op(0x02).op(VOID).op(0x02).op(VOID).add(&code).opn(0x0c, 1).end();
+            self.put(all & self.stops);
+            self.out.i32(start as i32).set(to).opn(0x0c, d).end();
+        } else { self.out.add(&code); }
         match end {
             End::Jump(t) => self.go(b, t),
             End::If(t, f) => {

@@ -29,7 +29,7 @@ const h = host({
   failed,
   clock: () => { const was = cpu; cpu = process.cpuUsage(); return `, ${JSON.stringify(process.cpuUsage(was))}`; },
 }, {
-  argv, runs, tty, room: +(env.ROOM ?? 40 << 20), loud, trace, rest: +(env.REST ?? 0), more: +(env.MORE ?? 40), keep: env.KEEP, uid: +(env.UID_ ?? 0), root: env.ROOT ?? "", cwd: env.CWD ?? (env.ROOT ? "/root" : process.cwd()),
+  argv, runs, tty, room: +(env.ROOM ?? 40 << 20), loud, trace, rest: +(env.REST ?? 0), more: +(env.MORE ?? 40), keep: env.KEEP, late: +(env.LATE ?? 100), uid: +(env.UID_ ?? 0), root: env.ROOT ?? "", cwd: env.CWD ?? (env.ROOT ? "/root" : process.cwd()),
   ...(im && { argv: its.argv, root: "/", cwd: env.CWD ?? its.cwd, user: env.USER_ ?? its.user, image: { tree: im.tree, layers: im.layers }, its: im.id }), store: env.KEPT, its: im?.id ?? env.ROOT, saved: ({ ms, error }) => { if (error) console.error(`-- not kept: ${error}`); else if (loud) console.error(`-- kept, in ${ms.toFixed(0)} ms`); },
   env: im ? [...its.env, "HOSTNAME=pad", ...(tty ? ["TERM=xterm-256color"] : []), ...(env.GUEST ?? "").split("\n").filter(Boolean)] : ["PATH=/opt/node/bin:/usr/bin:/bin", "HOME=/root", "LANG=C.UTF-8", ...(env.GUEST ?? "").split("\n").filter(Boolean)],
   translator: new WebAssembly.Module(fs.readFileSync(here("../target/wasm32-unknown-unknown/release/x86.wasm"))),

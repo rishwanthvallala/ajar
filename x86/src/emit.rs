@@ -23,6 +23,9 @@ pub mod state {
     pub const POKE: u32 = 520;
     /// Two flags that are only kept, AC and ID: whether they can be changed says what processor it is.
     pub const ODD: u32 = 528;
+    /// Not 0: it is back at the host because what is at that address asked for what is nowhere; and where that was.
+    pub const FAULT: u32 = 532;
+    pub const WHERE: u32 = 536;
     /// Where the functions called by address were last found: an address and a place in the table.
     pub const FOUND: u32 = 1024;
     pub const FOUND_MASK: i32 = 2047;
@@ -42,7 +45,16 @@ pub const FIRST: u32 = 8;
 
 /// A byte for every 64 of the program's, above where it has any: whether code it
 /// wrote itself was translated there.
-pub const WRITTEN: u32 = 0xf400_0000;
+pub const WRITTEN: u32 = 0xec00_0000;
+/// From here up is memory that processes have in common, but for the last 64 KB. In a `guarded` program it is
+/// another WebAssembly memory, and every address that may be there is looked at. So is whether it is
+/// under 64 KB, where nothing ever is: what comes after the last address is the first, so that one question asks both.
+pub const COMMON: u32 = 0xf400_0000;
+const SPAN: i32 = COMMON.wrapping_neg() as i32;
+/// What is looked at: nothing; whether it is under 64 KB, in code that the program made as it ran (in Java no other asks
+/// for what is nowhere) or in all of it (Go's); or both.
+#[derive(Default, Clone, Copy, PartialEq)]
+pub enum Guard { #[default] None, Made, Nulls, All }
 
 pub mod help {
     pub const CPUID: i32 = 0;
@@ -99,6 +111,10 @@ pub struct Body {
     pub used: u64,
     pub set: u64,
     pub end: End,
+    /// It may stop on the way: with `Emit::fault` the address it was at.
+    pub faults: bool,
+    /// The registers that are surely no null after it, nor near one.
+    pub looked: u64,
 }
 
 /// The locals of one function, and the block being written.
@@ -118,6 +134,19 @@ pub struct Emit<'a> {
     mem: &'a mut dyn Bytes,
     /// Code the program wrote as it ran, and may write again.
     jit: bool,
+    guard: Guard,
+    /// Of the instruction there is: what it asks for is surely where the program's own things are.
+    plain: bool,
+    at: u32,
+    start: u32,
+    /// Where it stopped, if it did: how far into the block, times 4096, and `off`; and after that the address without it.
+    pub fault: u32,
+    faults: bool,
+    /// What is added to the address by the access itself; the one register the address is from, and the registers that
+    /// were looked at since they were written: what is near them needs no look any more.
+    off: u32,
+    base: Option<usize>,
+    looked: u64,
 }
 
 pub fn flag_bits(iced: u32) -> u8 {
@@ -131,8 +160,8 @@ pub fn flag_bits(iced: u32) -> u8 {
 fn num(r: Register) -> usize { r.full_register().number() }
 
 impl<'a> Emit<'a> {
-    pub fn new(mem: &'a mut dyn Bytes, jit: bool) -> Self {
-        Emit { c: Code::default(), types: vec![I32, I32, I32], place: [None; 48], used: 0, set: 0, flags: Flags::Kept, free: vec![], held: vec![], to: 2, cond: 3, index: 4, mem, jit }
+    pub fn new(mem: &'a mut dyn Bytes, jit: bool, guard: Guard) -> Self {
+        Emit { c: Code::default(), types: vec![I32; if guard == Guard::None { 3 } else { 5 }], place: [None; 48], used: 0, set: 0, flags: Flags::Kept, free: vec![], held: vec![], to: 2, cond: 3, index: 4, mem, jit, guard, plain: false, at: 0, start: 0, fault: 5, faults: false, off: 0, base: None, looked: 0 }
     }
 
     // ---- locals ----
@@ -155,6 +184,8 @@ impl<'a> Emit<'a> {
     }
     fn w(&mut self, bit: usize) -> u32 {
         self.set |= 1 << bit;
+        self.looked &= !(1 << bit);
+        if self.base == Some(bit) { self.base = None }
         self.local(bit)
     }
     /// A number for as long as this instruction, or as the flags that need it.
@@ -212,6 +243,9 @@ impl<'a> Emit<'a> {
     fn address(&mut self, i: &Instruction) -> u32 {
         let mut any = false;
         let disp = i.memory_displacement64();
+        self.off = if disp < 4096 { disp as u32 } else { 0 };
+        let one = i.memory_base() != Register::None && !i.is_ip_rel_memory_operand() && i.memory_index() == Register::None && i.segment_prefix() == Register::None;
+        self.base = (one && (disp as i64).unsigned_abs() < 4096).then(|| num(i.memory_base()));
         if i.memory_base() != Register::None && !i.is_ip_rel_memory_operand() {
             self.put_reg32(i.memory_base());
             any = true;
@@ -241,11 +275,111 @@ impl<'a> Emit<'a> {
         self.c.set(l);
         Place::Mem(l, off)
     }
+    /// Whether what an instruction names needs no look: by the stack pointer, a thread's own, or an address that is written there.
+    fn is_plain(i: &Instruction) -> bool {
+        let (base, seg) = (i.memory_base(), i.segment_prefix());
+        if i.is_string_instruction() { return false }
+        if matches!(seg, Register::FS | Register::GS) { return true }
+        if i.memory_index() != Register::None { return false }
+        base == Register::RSP || (base == Register::None || i.is_ip_rel_memory_operand()) && (0x10000..COMMON as u64).contains(&(i.memory_displacement64() & 0xffff_ffff))
+    }
+    /// One thing done to the program's memory: `access` writes it, for an address and then `args` on the stack, and leaves a `res`.
+    fn on(&mut self, args: &[u8], res: u8, access: impl Fn(&mut Code)) {
+        if self.guard == Guard::None || self.plain { access(&mut self.c); return }
+        if matches!(self.guard, Guard::Nulls | Guard::Made) {
+            if let Some(b) = self.base { if self.looked >> b & 1 == 1 { access(&mut self.c); return } self.looked |= 1 << b }
+            let held: Vec<u32> = args.iter().map(|&t| self.tmp(t)).collect();
+            for &l in held.iter().rev() { self.c.set(l); }
+            let t = self.fault + 1;
+            self.c.tee(t);
+            self.null();
+            self.c.get(t);
+            for &l in &held { self.c.get(l); }
+            access(&mut self.c);
+            return;
+        }
+        let held: Vec<u32> = args.iter().map(|&t| self.tmp(t)).collect();
+        for &l in held.iter().rev() { self.c.set(l); }
+        let (t, z) = (self.tmp(I32), self.tmp(I32));
+        self.c.tee(t);
+        self.look(z);
+        self.c.if_(res);
+        self.nowhere(t, z);
+        self.c.get(z);
+        for &l in &held { self.c.get(l); }
+        self.c.2 = true;
+        access(&mut self.c);
+        self.c.2 = false;
+        self.c.else_().get(t);
+        for &l in &held { self.c.get(l); }
+        access(&mut self.c);
+        self.c.end();
+    }
+    /// Is the address on the stack one of the two kinds? `z` is where it is in the memory in common, if it is there.
+    fn look(&mut self, z: u32) { self.c.i32(SPAN).op(0x6a).tee(z).i32(SPAN + 0x10000).op(0x49); }
+    /// Is the address on the stack under 64 KB? It is in its own local too. Then this is as far as it goes.
+    fn null(&mut self) { self.here(); let d = self.c.1; self.c.i32(0x10000).op(0x49).opn(0x0d, d); }
+    fn here(&mut self) { self.faults = true; let (k, l) = ((self.at - self.start) << 12 | self.off, self.fault); self.c.i32(k as i32).set(l); }
+    /// It is one of them, `t`. If of the first 64 KB, this is as far as it goes.
+    fn nowhere(&mut self, t: u32, z: u32) {
+        self.here();
+        let (d, l) = (self.c.1, self.fault + 1);
+        self.c.get(t).set(l).get(z).i32(SPAN).op(0x4f).opn(0x0d, d);
+    }
     fn load_op(&mut self, w: u32, off: u32) {
-        self.c.mem(match w { 1 => 0x2d, 2 => 0x2f, 4 => 0x28, _ => 0x29 }, off);
+        self.on(&[], Self::ty(w), |c| { c.mem(match w { 1 => 0x2d, 2 => 0x2f, 4 => 0x28, _ => 0x29 }, off); });
     }
     fn store_op(&mut self, w: u32, off: u32) {
-        self.c.mem(match w { 1 => 0x3a, 2 => 0x3b, 4 => 0x36, _ => 0x37 }, off);
+        self.on(&[Self::ty(w)], VOID, |c| { c.mem(match w { 1 => 0x3a, 2 => 0x3b, 4 => 0x36, _ => 0x37 }, off); });
+    }
+    /// `n` bytes from one place to another, all at once; or, with no `from`, the byte `of` over and over.
+    fn bulk(&mut self, n: u32, back: Option<u32>, of: Option<u32>) {
+        let (to, from) = (self.tmp(I32), self.tmp(I32));
+        for (l, r) in [(to, RDI), (from, RSI)] {
+            if l == from && of.is_some() { break }
+            self.get_low(r, 4);
+            if let Some(b) = back { self.c.get(b).op(0xa7).op(0x6b); }
+            self.c.set(l);
+        }
+        let write = |e: &mut Self, a: u32, b: u32, x: u8, y: u8| { e.c.get(a).get(b).get(n).op(0xa7); if of.is_some() { e.c.fill(x); } else { e.c.copy(x, y); } };
+        let src = of.unwrap_or(from);
+        if matches!(self.guard, Guard::Nulls | Guard::Made) {
+            self.c.get(n).op(0x50).op(0x45).if_(VOID).get(to);
+            let l = self.fault + 1;
+            self.c.tee(l);
+            self.null();
+            if of.is_none() { self.c.get(from).tee(l); self.null(); }
+            self.c.end();
+        }
+        if self.guard != Guard::All { write(self, to, src, 0, 0); return }
+        let (z, y) = (self.tmp(I32), self.tmp(I32));
+        // Of nothing no address matters
+        self.c.get(n).op(0x50).op(0x45).if_(VOID).get(to);
+        self.look(z);
+        self.c.if_(VOID);
+        self.nowhere(to, z);
+        if of.is_none() {
+            self.c.get(from);
+            self.look(y);
+            self.c.if_(VOID);
+            self.nowhere(from, y);
+            write(self, z, y, 1, 1);
+            self.c.else_();
+        }
+        write(self, z, src, 1, 0);
+        if of.is_none() { self.c.end(); }
+        self.c.else_();
+        if of.is_none() {
+            self.c.get(from);
+            self.look(y);
+            self.c.if_(VOID);
+            self.nowhere(from, y);
+            write(self, to, y, 0, 1);
+            self.c.else_();
+        }
+        write(self, to, src, 0, 0);
+        if of.is_none() { self.c.end(); }
+        self.c.end().end();
     }
     fn get_reg(&mut self, r: Register, w: u32) {
         let l = self.r(num(r));
@@ -453,14 +587,19 @@ impl<'a> Emit<'a> {
 
     // ---- blocks ----
 
-    pub fn block(&mut self, b: &Block, need: &[u8], after: u8) -> Body {
+    /// `looked`: what was looked at on every way here.
+    pub fn block(&mut self, b: &Block, need: &[u8], after: u8, looked: u64) -> Body {
         self.c = Code::default();
-        (self.used, self.set, self.flags) = (0, 0, Flags::Kept);
+        (self.used, self.set, self.flags, self.faults) = (0, 0, Flags::Kept, false);
+        (self.looked, self.start) = (looked, b.at);
         self.end_instruction();
         let mut end = b.end.clone();
         let table = match b.end { End::Table { index, at, .. } => Some((index, at)), _ => None };
         for (n, i) in b.code.iter().enumerate() {
             if let Some((index, at)) = table { if at == n { self.table_index(index) } }
+            // Go's compiler asks for itself whether a pointer is null before it goes into what is there by a number
+            let plain = Self::is_plain(i) || self.guard == Guard::Nulls && i.memory_index() != Register::None && !i.is_string_instruction();
+            (self.at, self.plain, self.off, self.base) = (i.ip32(), plain, 0, None);
             let last = n + 1 == b.code.len();
             if last && self.ending(i, &b.end) { self.end_instruction(); continue }
             if !self.instruction(i, need[n]) {
@@ -476,7 +615,7 @@ impl<'a> Emit<'a> {
         }
         self.settle(after);
         self.end_instruction();
-        Body { code: std::mem::take(&mut self.c), used: self.used, set: self.set, end }
+        Body { code: std::mem::take(&mut self.c), used: self.used, set: self.set, end, faults: self.faults, looked: self.looked }
     }
     fn table_index(&mut self, r: Register) {
         self.put_reg32(r);
@@ -545,7 +684,8 @@ impl<'a> Emit<'a> {
     /// An atomic on memory, by its number for i32; the others are at fixed steps from it.
     fn rmw(&mut self, base: u8, w: u32, off: u32) {
         let (n, align) = match w { 1 => (base + 2, 0), 2 => (base + 3, 1), 4 => (base, 2), _ => (base + 1, 3) };
-        self.c.atomic(n, align, off);
+        let ty = Self::ty(w);
+        self.on(&[ty, ty][base as usize / 0x48 ^ 1..], ty, |c| { c.atomic(n, align, off); });
     }
 
     /// add, or, adc, sbb, and, sub, xor, cmp, test
@@ -929,10 +1069,7 @@ impl<'a> Emit<'a> {
             self.r(RSI);
             self.c.get(cx).i64(w.trailing_zeros() as i64).op(0x86).set(n).get(n).i64(w as i64).op(0x7d).set(back);
             self.c.get(S).mem(0x28, state::DF).if_(VOID);
-            self.get_low(RDI, 4);
-            self.c.get(back).op(0xa7).op(0x6b);
-            self.get_low(RSI, 4);
-            self.c.get(back).op(0xa7).op(0x6b).get(n).op(0xa7).copy();
+            self.bulk(n, Some(back), None);
             if !self.jit { self.get_low(RDI, 4); self.c.get(back).op(0xa7).op(0x6b).get(n).op(0xa7).opn(0x10, WROTE); }
             for r in [RSI, RDI] { let l = self.w(r); self.c.get(l).get(n).op(0x7d).set(l); }
             let cx = self.w(RCX);
@@ -982,8 +1119,7 @@ impl<'a> Emit<'a> {
             self.c.if_(VOID).get(n).op(0x50).op(0x45).if_(VOID).op(0x03).op(VOID);
             step(self);
             self.c.end().end().else_();
-            self.get_low(RDI, 4);
-            if what == 0 { self.get_low(RSI, 4); self.c.get(n).op(0xa7).copy(); } else { self.get_low(RAX, 1); self.c.get(n).op(0xa7).fill(); }
+            if what == 0 { self.bulk(n, None, None); } else { let of = self.tmp(I32); self.get_low(RAX, 1); self.c.set(of); self.bulk(n, None, Some(of)); }
             if !self.jit { self.get_low(RDI, 4); self.c.get(n).op(0xa7).opn(0x10, WROTE); }
             for r in if what == 0 { &[RSI, RDI][..] } else { &[RDI][..] } { let l = self.w(*r); self.c.get(l).get(n).op(0x7c).set(l); }
             self.c.end();
@@ -1350,14 +1486,15 @@ impl<'a> Emit<'a> {
         if i.op_kind(k) == OpKind::Register && i.op_register(k).is_mm() { self.c.get(S).simd_mem(0x5d, state::MM + i.op_register(k).number() as u32 * 8); }
         else if i.op_kind(k) != OpKind::Register && is_mmx(i) {
             let off = self.address(i);
-            self.c.simd_mem(if matches!(i.mnemonic(), Mnemonic::Movd | Mnemonic::Punpcklbw | Mnemonic::Punpcklwd | Mnemonic::Punpckldq) { 0x5c } else { 0x5d }, off);
+            let half = matches!(i.mnemonic(), Mnemonic::Movd | Mnemonic::Punpcklbw | Mnemonic::Punpcklwd | Mnemonic::Punpckldq);
+            self.on(&[], V128, |c| { c.simd_mem(if half { 0x5c } else { 0x5d }, off); });
         }
-        else if i.op_kind(k) == OpKind::Register { let l = self.x(i.op_register(k)); self.c.get(l); } else { let off = self.address(i); self.c.simd_mem(0, off); }
+        else if i.op_kind(k) == OpKind::Register { let l = self.x(i.op_register(k)); self.c.get(l); } else { let off = self.address(i); self.on(&[], V128, |c| { c.simd_mem(0, off); }); }
     }
     /// The lowest number of an operand, as a float.
     fn lowest(&mut self, i: &Instruction, k: u32, w: u32) {
         if i.op_kind(k) == OpKind::Register { let l = self.x(i.op_register(k)); self.c.get(l).lane(if w == 8 { 0x21 } else { 0x1f }, 0); }
-        else { let off = self.address(i); self.c.mem(if w == 8 { 0x2b } else { 0x2a }, off); }
+        else { let off = self.address(i); self.on(&[], if w == 8 { F64 } else { F32 }, |c| { c.mem(if w == 8 { 0x2b } else { 0x2a }, off); }); }
     }
     /// A float from the stack into the lowest place, and the rest as it was.
     fn set_lowest(&mut self, r: Register, w: u32) {
@@ -1401,7 +1538,7 @@ impl<'a> Emit<'a> {
         let (m, r0) = (i.mnemonic(), i.op0_register());
         let size = match m { Punpckhbw => 1, Punpckhwd => 2, Punpckhdq => 4, _ => 0 };
         match m {
-            Movq | Movd | Movntq if i.op0_kind() == OpKind::Memory => { let off = self.address(i); self.whole(i, 1); self.c.simd_mem(if m == Movd { 0x5a } else { 0x5b }, off).0.push(0); }
+            Movq | Movd | Movntq if i.op0_kind() == OpKind::Memory => { let off = self.address(i); self.whole(i, 1); self.on(&[V128], VOID, |c| c.simd_mem(if m == Movd { 0x5a } else { 0x5b }, off).0.push(0)); }
             Movq | Movd if i.op1_kind() == OpKind::Register && !i.op1_register().is_mm() => { let w = if m == Movq { 8 } else { 4 }; self.c.v128(0); self.read(i, 1, w); self.c.lane(if w == 8 { 0x1e } else { 0x1c }, 0); self.set_x(r0) }
             Movq | Movd if !r0.is_mm() => { let w = if m == Movq { 8 } else { 4 }; self.whole(i, 1); self.c.lane(if w == 8 { 0x1d } else { 0x1b }, 0); self.set_reg(r0, w) }
             Movq | Movd | Movq2dq | Movdq2q => { self.whole(i, 1); self.set_x(r0) }
@@ -1505,23 +1642,23 @@ impl<'a> Emit<'a> {
                     let at = self.tmp(I32);
                     self.c.tee(at);
                     self.whole(i, 1);
-                    self.c.simd_mem(0x0b, off);
+                    self.on(&[V128], VOID, |c| { c.simd_mem(0x0b, off); });
                     self.wrote(at, off, 16);
                 } else { self.whole(i, 1); self.set_x(r0) }
             }
             Movss | Movsd => {
                 let w = if m == Movsd { 8 } else { 4 };
                 match (i.op0_kind(), i.op1_kind()) {
-                    (OpKind::Memory, _) => { let off = self.address(i); let l = self.x(i.op1_register()); self.c.get(l).simd_mem(if w == 8 { 0x5b } else { 0x5a }, off); self.c.0.push(0); }
-                    (_, OpKind::Memory) => { let off = self.address(i); self.c.simd_mem(if w == 8 { 0x5d } else { 0x5c }, off); self.set_x(r0) }
+                    (OpKind::Memory, _) => { let off = self.address(i); let l = self.x(i.op1_register()); self.c.get(l); self.on(&[V128], VOID, |c| c.simd_mem(if w == 8 { 0x5b } else { 0x5a }, off).0.push(0)); }
+                    (_, OpKind::Memory) => { let off = self.address(i); self.on(&[], V128, |c| { c.simd_mem(if w == 8 { 0x5d } else { 0x5c }, off); }); self.set_x(r0) }
                     _ => { self.lowest(i, 1, w); self.set_lowest(r0, w) }
                 }
             }
             Movd | Movq => {
                 let w = if m == Movq { 8 } else { 4 };
                 match (i.op0_kind(), i.op1_kind()) {
-                    (OpKind::Memory, _) => { let off = self.address(i); let l = self.x(i.op1_register()); self.c.get(l).simd_mem(if w == 8 { 0x5b } else { 0x5a }, off); self.c.0.push(0); }
-                    (OpKind::Register, OpKind::Memory) if r0.is_xmm() => { let off = self.address(i); self.c.simd_mem(if w == 8 { 0x5d } else { 0x5c }, off); self.set_x(r0) }
+                    (OpKind::Memory, _) => { let off = self.address(i); let l = self.x(i.op1_register()); self.c.get(l); self.on(&[V128], VOID, |c| c.simd_mem(if w == 8 { 0x5b } else { 0x5a }, off).0.push(0)); }
+                    (OpKind::Register, OpKind::Memory) if r0.is_xmm() => { let off = self.address(i); self.on(&[], V128, |c| { c.simd_mem(if w == 8 { 0x5d } else { 0x5c }, off); }); self.set_x(r0) }
                     _ if r0.is_xmm() && i.op1_register().is_xmm() => { let l = self.x(i.op1_register()); self.c.v128(0).get(l).lane(0x1d, 0).lane(0x1e, 0); self.set_x(r0) }
                     _ if r0.is_xmm() => { self.c.v128(0); self.read(i, 1, w); self.c.lane(if w == 8 { 0x1e } else { 0x1c }, 0); self.set_x(r0) }
                     _ => { let l = self.x(i.op1_register()); self.c.get(l).lane(if w == 8 { 0x1d } else { 0x1b }, 0); self.set_reg(r0, w) }
@@ -1532,8 +1669,9 @@ impl<'a> Emit<'a> {
                 let off = self.address(i);
                 let x = if i.op0_kind() == OpKind::Memory { i.op1_register() } else { r0 };
                 let l = self.x(x);
-                self.c.get(l).simd_mem(if i.op0_kind() == OpKind::Memory { 0x5b } else { 0x57 }, off);
-                self.c.0.push(lane);
+                self.c.get(l);
+                let out = i.op0_kind() == OpKind::Memory;
+                self.on(&[V128], if out { VOID } else { V128 }, |c| c.simd_mem(if out { 0x5b } else { 0x57 }, off).0.push(lane));
                 if i.op0_kind() != OpKind::Memory { self.set_x(r0) }
             }
             Movhlps | Movlhps => { self.whole(i, 0); self.whole(i, 1); self.c.shuffle(if m == Movhlps { [24, 25, 26, 27, 28, 29, 30, 31, 8, 9, 10, 11, 12, 13, 14, 15] } else { [0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23] }); self.set_x(r0) }
@@ -1604,7 +1742,7 @@ impl<'a> Emit<'a> {
             Cvtsd2ss => { self.lowest(i, 1, 8); self.c.op(0xb6); self.set_lowest(r0, 4) }
             Cvtss2sd => { self.lowest(i, 1, 4); self.c.op(0xbb); self.set_lowest(r0, 8) }
             Cvtdq2ps => { self.whole(i, 1); self.c.simd(0xfa); self.set_x(r0) }
-            Cvtdq2pd | Cvtps2pd => { if i.op1_kind() == OpKind::Memory { let off = self.address(i); self.c.simd_mem(0x5d, off); } else { self.whole(i, 1) } self.c.simd(if m == Cvtdq2pd { 0xfe } else { 0x5f }); self.set_x(r0) }
+            Cvtdq2pd | Cvtps2pd => { if i.op1_kind() == OpKind::Memory { let off = self.address(i); self.on(&[], V128, |c| { c.simd_mem(0x5d, off); }); } else { self.whole(i, 1) } self.c.simd(if m == Cvtdq2pd { 0xfe } else { 0x5f }); self.set_x(r0) }
             Cvtpd2ps => { self.whole(i, 1); self.c.simd(0x5e); self.set_x(r0) }
             Cvttps2dq | Cvtps2dq => {
                 self.whole(i, 1);

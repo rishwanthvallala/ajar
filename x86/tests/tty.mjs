@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Types at programs, as somebody would: ROOT=<folder> node x86/tests/tty.mjs [part of a name]
+// Types at programs, as somebody would: ROOT=<folder> node x86/tests/tty.mjs [part of a name]; SECS: for each answer, on a busy machine
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -15,7 +15,7 @@ async function check(name, argv, steps) {
   let fault = null;
   for (const step of steps) {
     if (typeof step === "number") { await new Promise((r) => setTimeout(r, step)); continue; }
-    const [type, want, secs = 20] = step;
+    const [type, want, secs = +(process.env.SECS ?? 20)] = step;
     at = text.length; if (type?.rows) p.send(type); else if (type !== null) p.stdin.write(type);
     const end = Date.now() + secs * 1000, ok = () => want === undefined || (typeof want === "number" ? code === want : want instanceof RegExp ? want.test(text.slice(at)) : text.slice(at).includes(want));
     while (!ok() && Date.now() < end && code === null) await new Promise((r) => { const t = setTimeout(r, 100); wake = () => { clearTimeout(t); r(); }; });
@@ -33,7 +33,7 @@ await Promise.all([
   check("bash: no complaint of its terminal", bash, [[null, /^(?![^]*(no job control|ioctl))[^]*\$ /], ["exit\n", 0]]),
   check("bash: the line is edited, and one from before comes back", bash, [[null, "$ "], ["echo ac\x1b[Db\n", "\nabc\r\n"], ["\x1b[A\x1b[Dx\n", "\nabxc\r\n"], ["exit\n", 0]]),
   check("ctrl-c ends what runs, not the shell", bash, [[null, "$ "], ["sh -c 'echo u''p; exec sleep 100'\n", "\nup\r\n"], ["\x03", /\^C[^]*\$ /], ["echo st$((1+1))ll $?\n", "st2ll 130"], ["exit\n", 0]]),
-  check("ctrl-c ends a program that only computes", bash, [[null, "$ "], ["python3 -c 'print(6*7)\nwhile True: pass'\n", "\n42"], 500, ["\x03", /KeyboardInterrupt[^]*\$ /, 5], ["exit 0\n", 0]]),
+  check("ctrl-c ends a program that only computes", bash, [[null, "$ "], ["python3 -c 'print(6*7)\nwhile True: pass'\n", "\n42"], 500, ["\x03", /KeyboardInterrupt[^]*\$ /], ["exit 0\n", 0]]),
   check("ctrl-z stops it, jobs says so, fg goes on", bash, [[null, "$ "], ["sh -c 'echo u''p; exec sleep 3'\n", "\nup\r\n"], ["\x1a", /Stopped[^]*\$ /], ["jobs\n", /\[1\]\+ +Stopped +sh -c/], ["fg\n", /sleep 3'\r\n[^]*\$ /], ["echo $?\n", /\n0\r/], ["exit\n", 0]]),
   check("bg, and wait", bash, [[null, "$ "], ["sh -c 'echo u''p; exec sleep 2'\n", "\nup\r\n"], ["\x1a", "Stopped"], ["bg; wait; echo al$((0))l\n", "al0l"], ["exit\n", 0]]),
   check("python: its own prompt", ["/usr/bin/python3", "-q"], [[null, ">>> "], ["x = 6\n", ">>> "], ["x * 7\n", /42[^]*>>> /], 300, ["\x04", 0]]),

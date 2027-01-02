@@ -5,13 +5,17 @@ export const THREADS = 120, SLOTS = 500;
 export const stateOf = (i) => 0x10000 + i * 0x8000;
 /** A number for each 64 KB, not 0: code from a file, which stays as it is, and `mark` of what is
  *  there. And emit.rs's WRITTEN. */
-export const FILED = 0xf8000000, WRITTEN = 0xf4000000;
+export const FILED = 0xf0000000, WRITTEN = 0xec000000;
+/** emit.rs's: from here up, memory in common, 192 MB but for the last 64 KB. */
+export const COMMON = 0xf4000000;
+/** A memory's `guard`, as emit.rs has it. */
+export const MADE = 1, NULLS = 2, ALL = 3;
 /** A number for some words: FNV-1a, and what it gives for other words is another. */
 export const mark = (s, h = 0x811c9dc5) => { for (let k = 0; k < s.length; k++) h = Math.imul(h ^ s.charCodeAt(k), 0x01000193); return (h ^ h >>> 15) | 1; };
 /** How many files there is code from, then of each [from, to, its `.eh_frame_hdr`]: region.rs finds
  *  there where a function ends. */
 export const TABLES = 0x3f0000;
-export const FS = 416, GS = 424, MXCSR = 432, FOUND = 1024, POKE = 520, POKED = 524;
+export const FS = 416, GS = 424, MXCSR = 432, FOUND = 1024, POKE = 520, POKED = 524, FAULT = 532, WHERE = 536, X87 = 544, X87_END = 688;
 
 // `ctl`, one for all, in i32: the kernel's bell, and 32 numbers a thread.
 // `own`, one to a memory: its translator's bell, how many modules there are, whether it is OVER,

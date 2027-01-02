@@ -6,6 +6,18 @@ export function x87(views) {
   let top = 0, cw = 0x37f, sw = 0;
   /** As it is now, to be had again: a signal's handler has it meanwhile. */
   const hold = () => { const a = st.slice(), b = whole.slice(), c = [top, cw, sw]; return () => { st.set(a); b.forEach((x, k) => { whole[k] = x; }); [top, cw, sw] = c; }; };
+  /** Written to `k`, where the one who goes on in another worker finds it; 0 there is one that begins. */
+  let used = false;
+  const store = (k) => {
+    if (!used) return;
+    const { dv } = views(); let all = 1; for (let j = 0; j < 8; j++) { dv.setFloat64(k + 16 + j * 8, st[j], true); if (whole[j] !== null) { all |= 2 << j; dv.setBigInt64(k + 80 + j * 8, whole[j], true); } }
+    [all, top, cw, sw].forEach((x, j) => dv.setInt32(k + j * 4, x, true));
+  };
+  const load = (k) => {
+    const { dv } = views(), all = dv.getInt32(k, true); if (!all) { st.fill(0); whole.fill(null); [top, cw, sw] = [0, 0x37f, 0]; return; }
+    for (let j = 0; j < 8; j++) { st[j] = dv.getFloat64(k + 16 + j * 8, true); whole[j] = all & 2 << j ? dv.getBigInt64(k + 80 + j * 8, true) : null; }
+    [top, cw, sw] = [4, 8, 12].map((j) => dv.getInt32(k + j, true));
+  };
   const get = (n) => st[(top + n) & 7];
   const set = (n, v, w = null) => { st[(top + n) & 7] = v; whole[(top + n) & 7] = w; };
   const push = (v, w) => { top = (top - 1) & 7; set(0, v, w); };
@@ -32,8 +44,9 @@ export function x87(views) {
     let tags = 0; if (all) dv.setInt32(a, cw | 0xffff0000, true);
     dv.setUint32(a, cw, true); dv.setUint32(a + 4, sw & ~0x3800 | top << 11, true); dv.setUint32(a + 8, tags, true); for (let k = 12; k < 28; k += 4) dv.setUint32(a + k, 0, true);
   };
-  function run(x, a) {
-    const dv = views().dv, o = x >> 8 & 7, b = x & 0xff, n = b >> 3 & 7;
+  function run(x, a, where) {
+    used = true;
+    const dv = (where ?? views()).dv, o = x >> 8 & 7, b = x & 0xff, n = b >> 3 & 7;
     if (b < 0xc0) {
       const arith = (v) => { if (n === 2 || n === 3) { compare(get(0), v); if (n === 3) pop(); } else set(0, op(n, get(0), v)); };
       switch (o) {
@@ -99,5 +112,5 @@ export function x87(views) {
     }
     throw new Error(`x87: ${x.toString(16)} is not known`);
   }
-  return { hold, run, get cw() { return cw; }, set cw(v) { cw = v; } };
+  return { hold, store, load, run, get cw() { return cw; }, set cw(v) { cw = v; used = true; } };
 }

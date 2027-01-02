@@ -1,7 +1,7 @@
 // What the workers use of Node, in a page: put in its place by build.mjs, so that they are
 // the same files in both.
 export const workerData = self.given;
-export const parentPort = { postMessage: (m, t) => self.postMessage(m, t), on(what, heard) { self.onmessage = (e) => heard(e.data); } };
+export const parentPort = { postMessage: (m, t) => self.postMessage(m, t), on(what, heard) { self[`on${what}`] = (e) => heard(e.data); } };
 
 const said = new TextEncoder(), read = new TextDecoder();
 export class Buffer extends Uint8Array {

@@ -5,7 +5,7 @@ mod func;
 mod region;
 mod wasm;
 
-use emit::{FIRST, MULHS};
+use emit::{Guard, COMMON, FIRST, MULHS};
 pub use region::Bytes;
 use std::collections::{HashMap, HashSet};
 use wasm::*;
@@ -29,6 +29,7 @@ pub struct Translator {
     pub changed: Vec<(u32, u8)>,
     /// Functions that are no more, since this was last asked for.
     pub dead: Vec<u32>,
+    pub guard: Guard,
     /// Say in each module where its functions come from: for a profile.
     pub names: bool,
     /// Instructions read, functions made and bytes written.
@@ -99,7 +100,7 @@ impl Translator {
         let mut code: Vec<Vec<u8>> = vec![high_unsigned(), high_signed()];
         let mut places: Vec<(u32, u32)> = Vec::new();
         for r in &regions {
-            let f = func::translate(mem, jit, r, &mut Naming { t: self, here: if jit { &none } else { &here }, new: &mut new, seen: &mut seen });
+            let f = func::translate(mem, jit, if self.guard == Guard::Made && !jit { Guard::None } else { self.guard }, r, &mut Naming { t: self, here: if jit { &none } else { &here }, new: &mut new, seen: &mut seen });
             code.push(f.body);
             self.counts[0] += r.instructions as u32;
         }
@@ -118,7 +119,7 @@ impl Translator {
         }
         self.placed = vec![regions.len() as u32, std::mem::take(&mut self.again) as u32];
         self.placed.extend(places.iter().map(|p| p.0));
-        let mut m = write(&code, &places);
+        let mut m = write(&code, &places, self.guard == Guard::All);
         if self.names {
             named(&mut m, &regions.iter().map(|r| r.entry).collect::<Vec<_>>(), jit)
         }
@@ -180,7 +181,7 @@ impl Translator {
         for &a in &made {
             let mut r = self.find(mem, a);
             if self.keeps.contains(&a) { r.keep(); }
-            code.push(func::translate(mem, false, &r, &mut Naming { t: self, here: &here, new: &mut new, seen: &mut seen }).body);
+            code.push(func::translate(mem, false, if self.guard == Guard::Made { Guard::None } else { self.guard }, &r, &mut Naming { t: self, here: &here, new: &mut new, seen: &mut seen }).body);
             places.push((self.slot(a).0, here[&a]));
         }
         let rest: Vec<(u32, u32)> = self.slots.iter().filter(|(_, s)| s.1 != Is::Made).map(|(a, s)| (*a, s.0)).collect();
@@ -189,7 +190,7 @@ impl Translator {
             places.push((slot, FIRST + (code.len() - 2) as u32));
             code.push(stand_in(at, slot));
         }
-        let mut m = write(&code, &places);
+        let mut m = write(&code, &places, self.guard == Guard::All);
         if self.names { named(&mut m, &made, false) }
         m
     }
@@ -252,7 +253,7 @@ impl Translator {
         self.look(spans.into_iter());
         self.placed = vec![places.len() as u32, 1];
         self.placed.extend(places.iter().map(|p| p.0));
-        Some(write(&code, &places))
+        Some(write(&code, &places, self.guard == Guard::All))
     }
 }
 
@@ -281,15 +282,16 @@ fn stand_in(at: u32, slot: u32) -> Vec<u8> {
     body
 }
 
-fn write(code: &[Vec<u8>], places: &[(u32, u32)]) -> Vec<u8> {
+fn write(code: &[Vec<u8>], places: &[(u32, u32)], guard: bool) -> Vec<u8> {
     let mut m = b"\0asm\x01\0\0\0".to_vec();
     let types: [(&[u8], &[u8]); 6] = [(&[I32, I32], &[I32]), (&[I32, I32], &[I32]), (&[I32, I32, I32, I32], &[I32]), (&[I64, I64], &[I64]), (&[I32], &[]), (&[I32, I32], &[])];
     let mut s = vec![types.len() as u8];
     for (p, r) in types { s.push(0x60); s.push(p.len() as u8); s.extend(p); s.push(r.len() as u8); s.extend(r) }
     section(&mut m, 1, &s);
-    let mut s = vec![8u8];
+    let mut s = vec![8 + guard as u8];
     for (n, k) in [("miss", 4u8), ("find", 1), ("syscall", 1), ("stop", 1), ("help", 2), ("wrote", 5)] { name(&mut s, "e"); name(&mut s, n); s.extend([0, k]) }
     name(&mut s, "e"); name(&mut s, "m"); s.extend([2, 3, 0]); uleb(&mut s, 65536);
+    if guard { name(&mut s, "e"); name(&mut s, "n"); s.extend([2, 3, 1]); uleb(&mut s, (COMMON.wrapping_neg() >> 16) as u64); }
     name(&mut s, "e"); name(&mut s, "t"); s.extend([1, 0x70, 0, 0]);
     section(&mut m, 2, &s);
     let mut s = Vec::new();
@@ -399,6 +401,8 @@ mod js {
         let mut p = Program::new();
         done(T.with_borrow_mut(|t| t.pack(&mut p)))
     }
+    #[no_mangle]
+    pub extern "C" fn guard(how: u32) { T.with_borrow_mut(|t| t.guard = match how { 1 => Guard::Made, 2 => Guard::Nulls, _ => Guard::All }) }
     #[no_mangle]
     pub extern "C" fn names() { T.with_borrow_mut(|t| t.names = true) }
     /// For checking: whether a function is there, and whether a byte is of its instructions.
